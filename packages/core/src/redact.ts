@@ -1944,9 +1944,88 @@ const CTX_KEY_NAME_BLOCKED =
  */
 const CTX_KEY_NAME = `(?<![A-Za-z0-9_-])(?!${CTX_KEY_NAME_BLOCKED}(?=[ _-]key))[A-Za-z0-9_-]+[ _-]key`;
 const CTX_WORDS = `(?:(?:${CTX_WORDS_PART})|${CTX_KEY_NAME})`;
-const CONTEXT = new RegExp(`${CTX_WORDS}[A-Za-z0-9_.-]{0,20}["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`, "i");
+/** Tail after a context word: an ident-ish bridge, quotes, the separators CONTEXT accepts, the optional connective
+ * `is` / `was` / `=>`, and the value-opening quotes. Ends at the candidate token. */
+const CTX_TAIL = `[A-Za-z0-9_.-]{0,20}["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`;
+/**
+ * The context rule: the CTX_WORDS above, plus bare `key` as one more opener. The word `key` alone (case-insensitive;
+ * not preceded by a letter, digit, `_` or `-`, so `monkey: ...` and `hotkey=...` stay), followed by `:`, `=` or the
+ * word `is` (also `was`) opens the context like the other words. `key` followed by a plain space and anything else
+ * does not: the negative lookahead refuses the marker-less tail the tail itself would accept, so `key <token>`
+ * stays closed. A blocked name before `key` (`the key is ...`) does not stop the bare-`key` opener. The bare
+ * branch uses no ident bridge, so `key.` or `key-value` stay closed.
+ */
+const CONTEXT = new RegExp(
+  `${CTX_WORDS}${CTX_TAIL}|(?<![A-Za-z0-9_-])key(?!["']?[ \\t]{0,6}["'\`(<]{0,2}$)["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`,
+  "i",
+);
 const ENT_MIN_CTX = 16;
 const ENT_MIN_FREE = 40;
+/**
+ * A line that ends in a named key (`<name> key`, the CTX_KEY_NAME rule: one name word outside
+ * CTX_KEY_NAME_BLOCKED, then a space, `_` or `-`, then `key`), with or without a trailing `:` or `=`; a blocked
+ * name (`the`, `sort`, ...) does not open it. A line that is just `key` opens only with a trailing `:` or `=`.
+ * Both are tested against a whole (trimmed) line; the value they take is the next line, see redactKeyNextLine.
+ */
+const KEY_NEXT_NAME = new RegExp(
+  "(?<![A-Za-z0-9_-])(?!" + CTX_KEY_NAME_BLOCKED + "(?=[ _-]key(?:[ \t]*[:=][ \t]*)?$))[A-Za-z0-9_-]+[ _-]key(?:[ \t]*[:=][ \t]*)?$",
+  "i",
+);
+/** A line that is a bare `key` followed by `:` or `=` (optionally spaced); plain `key` alone takes no next line. */
+const KEY_NEXT_BARE = /^key[ \t]*[:=][ \t]*$/i;
+
+/**
+ * Phase 2 of redact-bare-key: a line ending in a named key (<name> key, with or without `:` / `=`) or a bare
+ * `key:` / `key=` alone on its line takes the next line as its value when that line, trimmed, is one word that
+ * passes `isStrictValue` and is at least `ENT_MIN_CTX` (16) characters long. Only that word is hidden and only
+ * the next line is rewritten; the opener line and the indent stay byte for byte (`redactNextLine` handles the
+ * secret-named and authorization keys above).
+ */
+function redactKeyNextLine(text: string, st: State): string {
+  if (!text.includes("\n") || !/key/i.test(text)) return text;
+  const n = text.length;
+  let out = "";
+  let from = 0;
+  let start = 0;
+  for (;;) {
+    let lineEnd = start;
+    while (lineEnd < n && text[lineEnd] !== "\r" && text[lineEnd] !== "\n") lineEnd++;
+    const line = text.slice(start, lineEnd).trim();
+    if (line !== "" && (KEY_NEXT_NAME.test(line) || KEY_NEXT_BARE.test(line))) {
+      if (lineEnd >= n) break; // the opener is the last line: no next line to take
+      let after = lineEnd;
+      if (text[after] === "\r") after++;
+      if (after < n && text[after] === "\n") {
+        const valueStart = after + 1;
+        if (valueStart < n) {
+          let valueEnd = valueStart;
+          while (valueEnd < n && text[valueEnd] !== "\r" && text[valueEnd] !== "\n") valueEnd++;
+          const raw = text.slice(valueStart, valueEnd);
+          const trimmed = raw.trim();
+          if (
+            !/\s/.test(trimmed) && // one word
+            !isPlaceholder(trimmed) &&
+            trimmed.length >= ENT_MIN_CTX &&
+            isStrictValue(trimmed)
+          ) {
+            const indent = raw.slice(0, raw.length - raw.trimStart().length);
+            out += text.slice(from, valueStart) + indent + ph("secret");
+            from = valueEnd;
+            st.count++;
+          }
+        }
+      }
+    }
+    if (lineEnd >= n) break;
+    // next line: after \r\n, \n or a lone \r
+    let next = lineEnd;
+    if (text[next] === "\r") next++;
+    if (next < n && text[next] === "\n") next++;
+    if (next >= n) break;
+    start = next;
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
 
 /** Characters of a candidate token: base64 / base64url alphabet; `=` only as trailing padding. */
 function isTokenChar(c: number): boolean {
@@ -2310,6 +2389,7 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
   if (opts.yamlPlainScalars !== false) t = redactPlainScalars(t, st);
   t = redactAssignRegions(t, st);
   t = redactNextLine(t, st);
+  t = redactKeyNextLine(t, st);
   t = redactSecretTableCells(t, st);
   t = pass(t, st, CLI_FLAG, ["--", " -"], false, redactFlag);
   t = redactMysql(t, st);
