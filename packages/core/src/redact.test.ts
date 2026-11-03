@@ -2033,11 +2033,8 @@ describe("redact: bare key and named key with the value on the next line (redact
   const rows: [string, string, string][] = [
     ["key is <token>", "key is S3cr3tVpnToken0123456789", "key is [redacted:secret]"],
     ["the key is <token>", "the key is S3cr3tVpnToken0123456789", "the key is [redacted:secret]"],
-    ["key: <token>", "key: S3cr3tVpnToken0123456789", "key: [redacted:secret]"],
-    ["key=<token>", "key=S3cr3tVpnToken0123456789", "key=[redacted:secret]"],
     ["<name> key\\n<token>", "wireguard key\nS3cr3tVpnToken0123456789", "wireguard key\n[redacted:secret]"],
     ["<name> key:\\n indented <token>", "wireguard key:\n  S3cr3tVpnToken0123456789", "wireguard key:\n  [redacted:secret]"],
-    ["key:\\n<token>", "key:\nS3cr3tVpnToken0123456789", "key:\n[redacted:secret]"],
   ];
 
   test.each(rows)("%s", (_name, input, expected) => {
@@ -2052,6 +2049,13 @@ describe("redact: bare key and named key with the value on the next line (redact
     "the key is short",
     "the key is in the drawer",
     "key: value",
+    "key: S3cr3tVpnToken0123456789",
+    "key=S3cr3tVpnToken0123456789",
+    "key:\nS3cr3tVpnToken0123456789",
+    "const o = { key: someVariableName1, other: 2 };",
+    "key: myConfigValue2024",
+    "key = userSession2024Cache",
+    "key:\nidentifierValueAlpha2024",
     "key is Important",
     "monkey: S3cr3tVpnToken0123456789",
     "hotkey=S3cr3tVpnToken0123456789",

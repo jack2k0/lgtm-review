@@ -12,17 +12,18 @@ The context rule (`CTX_WORDS`, `CONTEXT`, `hasSecretContext`, entropy test with 
 
 In `redactNextLine`: a line that ends in `<name> key` (the `CTX_KEY_NAME` rule: one name word not in the blocked list, then a space, `_` or `-`, then `key`), with or without a trailing `:` or `=`, or a line that ends in a bare `key:` or `key=`, takes the next line as its value when that line, trimmed, is one word that passes `isStrictValue` and is at least 16 characters long. Hide only that word, keep the indent. Only the next line.
 
+## Revision after review, 2026-11-03
+
+Bare `key:` and `key=`, on the same line or with the value on the next line, hid ordinary code and config in Haiku's differential: `{ key: someVariableName1 }`, `key: myConfigValue2024`, `key = userSession2024Cache`. They are dropped: only `key is` / `key was` open the context, and only a named key takes a next-line value. `key: <token>` stays visible, as on main. A technical name before `key` (`primary key is ...`) keeps it closed.
+
 ## Expected output (`\n` is a newline)
 
 | Input | Output |
 |---|---|
 | `key is S3cr3tVpnToken0123456789` | `key is [redacted:secret]` |
 | `the key is S3cr3tVpnToken0123456789` | `the key is [redacted:secret]` |
-| `key: S3cr3tVpnToken0123456789` | `key: [redacted:secret]` |
-| `key=S3cr3tVpnToken0123456789` | `key=[redacted:secret]` |
 | `wireguard key\nS3cr3tVpnToken0123456789` | `wireguard key\n[redacted:secret]` |
 | `wireguard key:\n  S3cr3tVpnToken0123456789` | `wireguard key:\n  [redacted:secret]` |
-| `key:\nS3cr3tVpnToken0123456789` | `key:\n[redacted:secret]` |
 
 If a placeholder kind differs, stop and report the actual output.
 
@@ -33,6 +34,10 @@ Unchanged byte for byte, count 0:
 - `the key is short`
 - `the key is in the drawer`
 - `key: value`
+- `key: S3cr3tVpnToken0123456789`
+- `key=S3cr3tVpnToken0123456789`
+- `key:\nS3cr3tVpnToken0123456789`
+- `const o = { key: someVariableName1, other: 2 };`
 - `key is Important`
 - `monkey: S3cr3tVpnToken0123456789`
 - `hotkey=S3cr3tVpnToken0123456789`

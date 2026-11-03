@@ -1949,17 +1949,16 @@ const CTX_WORDS = `(?:(?:${CTX_WORDS_PART})|${CTX_KEY_NAME})`;
 const CTX_TAIL = `[A-Za-z0-9_.-]{0,20}["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`;
 /**
  * The context rule: the CTX_WORDS above, plus bare `key` as one more opener. The word `key` alone (case-insensitive;
- * not preceded by a letter, digit, `_` or `-`, so `monkey: ...` and `hotkey=...` stay), followed by `:`, `=` or the
- * word `is` (also `was`) opens the context like the other words. `key` followed by a plain space and anything else
- * does not: the negative lookahead refuses the marker-less tail the tail itself would accept, so `key <token>`
- * stays closed. An article or possessive before `key` (`the key is ...`) does not stop the bare-`key` opener, but
+ * not preceded by a letter, digit, `_` or `-`, so `monkey is ...` stays), followed by the word `is` (also `was`)
+ * opens the context like the other words. `key:` and `key =` do not: in code and config they name ordinary
+ * fields (`{ key: someVariableName1 }`, React keys), so `key <token>` and `key: <token>` stay closed. An article or possessive before `key` (`the key is ...`) does not stop the bare-`key` opener, but
  * a technical name does (CTX_KEY_TECH_NAMES: `primary key: ...`, `sort key: ...` stay). The bare branch uses no
  * ident bridge, so `key.` or `key-value` stay closed.
  */
 const CTX_KEY_TECH_NAMES =
   "(?:primary|foreign|unique|composite|sort|partition|hash|cache|lookup|map|dict|object|registry|hot|shortcut|keyboard|press|index)";
 const CONTEXT = new RegExp(
-  `${CTX_WORDS}${CTX_TAIL}|(?<![A-Za-z0-9_-])(?<!(?<![A-Za-z0-9_-])${CTX_KEY_TECH_NAMES}[ _-])key(?!["']?[ \\t]{0,6}["'\`(<]{0,2}$)["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`,
+  `${CTX_WORDS}${CTX_TAIL}|(?<![A-Za-z0-9_-])(?<!(?<![A-Za-z0-9_-])${CTX_KEY_TECH_NAMES}[ _-])key[ \\t]{1,3}(?:is|was)[ \\t:]{1,3}["'\`(<]{0,2}$`,
   "i",
 );
 const ENT_MIN_CTX = 16;
@@ -1967,19 +1966,15 @@ const ENT_MIN_FREE = 40;
 /**
  * A line that ends in a named key (`<name> key`, the CTX_KEY_NAME rule: one name word outside
  * CTX_KEY_NAME_BLOCKED, then a space, `_` or `-`, then `key`), with or without a trailing `:` or `=`; a blocked
- * name (`the`, `sort`, ...) does not open it. A line that is just `key` opens only with a trailing `:` or `=`.
- * Both are tested against a whole (trimmed) line; the value they take is the next line, see redactKeyNextLine.
+ * name (`the`, `sort`, ...) does not open it. A line that is just `key`, `key:` or `key=` opens nothing.
+ * It is tested against a whole (trimmed) line; the value they take is the next line, see redactKeyNextLine.
  */
 const KEY_NEXT_NAME = new RegExp(
   "(?<![A-Za-z0-9_-])(?!" + CTX_KEY_NAME_BLOCKED + "(?=[ _-]key(?:[ \t]*[:=][ \t]*)?$))[A-Za-z0-9_-]+[ _-]key(?:[ \t]*[:=][ \t]*)?$",
   "i",
 );
-/** A line that is a bare `key` followed by `:` or `=` (optionally spaced); plain `key` alone takes no next line. */
-const KEY_NEXT_BARE = /^key[ \t]*[:=][ \t]*$/i;
-
 /**
- * Phase 2 of redact-bare-key: a line ending in a named key (<name> key, with or without `:` / `=`) or a bare
- * `key:` / `key=` alone on its line takes the next line as its value when that line, trimmed, is one word that
+ * Phase 2 of redact-bare-key: a line ending in a named key (<name> key, with or without `:` / `=`) takes the next line as its value when that line, trimmed, is one word that
  * passes `isStrictValue` and is at least `ENT_MIN_CTX` (16) characters long. Only that word is hidden and only
  * the next line is rewritten; the opener line and the indent stay byte for byte (`redactNextLine` handles the
  * secret-named and authorization keys above).
@@ -1994,7 +1989,7 @@ function redactKeyNextLine(text: string, st: State): string {
     let lineEnd = start;
     while (lineEnd < n && text[lineEnd] !== "\r" && text[lineEnd] !== "\n") lineEnd++;
     const line = text.slice(start, lineEnd).trim();
-    if (line !== "" && (KEY_NEXT_NAME.test(line) || KEY_NEXT_BARE.test(line))) {
+    if (line !== "" && KEY_NEXT_NAME.test(line)) {
       if (lineEnd >= n) break; // the opener is the last line: no next line to take
       let after = lineEnd;
       if (text[after] === "\r") after++;
