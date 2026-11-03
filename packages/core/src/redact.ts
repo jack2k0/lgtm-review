@@ -1952,11 +1952,14 @@ const CTX_TAIL = `[A-Za-z0-9_.-]{0,20}["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{
  * not preceded by a letter, digit, `_` or `-`, so `monkey: ...` and `hotkey=...` stay), followed by `:`, `=` or the
  * word `is` (also `was`) opens the context like the other words. `key` followed by a plain space and anything else
  * does not: the negative lookahead refuses the marker-less tail the tail itself would accept, so `key <token>`
- * stays closed. A blocked name before `key` (`the key is ...`) does not stop the bare-`key` opener. The bare
- * branch uses no ident bridge, so `key.` or `key-value` stay closed.
+ * stays closed. An article or possessive before `key` (`the key is ...`) does not stop the bare-`key` opener, but
+ * a technical name does (CTX_KEY_TECH_NAMES: `primary key: ...`, `sort key: ...` stay). The bare branch uses no
+ * ident bridge, so `key.` or `key-value` stay closed.
  */
+const CTX_KEY_TECH_NAMES =
+  "(?:primary|foreign|unique|composite|sort|partition|hash|cache|lookup|map|dict|object|registry|hot|shortcut|keyboard|press|index)";
 const CONTEXT = new RegExp(
-  `${CTX_WORDS}${CTX_TAIL}|(?<![A-Za-z0-9_-])key(?!["']?[ \\t]{0,6}["'\`(<]{0,2}$)["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`,
+  `${CTX_WORDS}${CTX_TAIL}|(?<![A-Za-z0-9_-])(?<!(?<![A-Za-z0-9_-])${CTX_KEY_TECH_NAMES}[ _-])key(?!["']?[ \\t]{0,6}["'\`(<]{0,2}$)["']?[ \\t:=]{0,6}(?:(?:is|was|=>)[ \\t:]{1,3})?["'\`(<]{0,2}$`,
   "i",
 );
 const ENT_MIN_CTX = 16;

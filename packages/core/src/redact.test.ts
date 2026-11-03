@@ -2061,6 +2061,10 @@ describe("redact: bare key and named key with the value on the next line (redact
     "primary key\nUserAccountId20241103",
     "the key\nS3cr3tVpnToken0123456789",
     "sort key:\nS3cr3tVpnToken0123456789",
+    "primary key: createdAt2024Index",
+    "sort key: userAccountId123",
+    "foreign key is userProfile2024Value",
+    "Object key: someLongVariableName1",
     "index key\nS3cr3tVpnToken0123456789",
   ];
 
