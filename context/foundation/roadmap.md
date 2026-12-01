@@ -3,7 +3,7 @@ project: lgtm-review
 version: 1
 status: draft
 created: 2026-10-23
-updated: 2026-10-25
+updated: 2026-12-01
 prd_version: 3
 main_goal: speed
 top_blocker: time
@@ -489,7 +489,7 @@ Push stays the owner's. The gate blocks to read are on merges `b191b13` (S-41, e
 
 | ID   | Change ID            | Outcome (user can …)                                                                                                   | Size | Tier         | Prerequisites       | Source (evidence)                              | PRD refs                     | Status   |
 | ---- | -------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---- | ------------ | ------------------- | ---------------------------------------------- | ---------------------------- | -------- |
-| S-52 | git-no-fsmonitor     | point `--dir` at any repo without git running a program from that repo's config; untrusted branch names stay inert    | S    | High         | —                   | R1 (checked: flag absent; Grok repro), R19     | Guardrail git read-only      | proposed |
+| S-52 | git-no-fsmonitor     | point `--dir` at any repo without git running a program from that repo's config; untrusted branch names stay inert    | S    | High         | —                   | R1 (checked: flag absent; Grok repro), R19     | Guardrail git read-only      | done     |
 | S-53 | status-chain-2       | trust `checked` only when the check actually ran and its exit was observed (`true \|\| T`, `! T`, `T && x &`, `T \| head`, `A && T \| grep`) | M | High + audit | S-42 review rows    | R2 (checked), R3, R4, R5, R17                  | FR-002, FR-004               | proposed |
 | S-54 | status-launch-edge   | see an edit made while a check was running as not covered by that check                                                | S    | High + audit | S-53                | R6                                             | FR-002, FR-004               | proposed |
 | S-55 | redact-cut-3         | rely on display cuts keeping long paths and diff markers, and dropping partial URL passwords and token prefixes       | M    | High         | S-45 review rows    | R7 (checked), R10, R11                         | FR-008, Guardrail no secrets | proposed |
@@ -551,6 +551,7 @@ Moved out of Parked on 2026-10-25 (v0.3 extension):
 - **Parallel worktrees** (was: the MVP chain is strictly sequential; parallel pairs post-MVP, capped at 2 by review capacity) → superseded by "Parallel work rules (v0.3)": at most two slices in flight, schema-first rule.
 
 ## Done
+- **S-52: point `--dir` at any repo without git running a program from that repo's config; untrusted branch names stay inert** — Archived 2026-12-01 → `context/archive/2026-12-01-git-no-fsmonitor/`. Lesson: —.
 - **Review round S-12/S-13/S-14 and import map (2026-10-26)** — fixes incl. fork ownership on real logs and workspace-package imports in the map. Continued agents (SendMessage) now count in the continuing prompt (verified on real logs, 2026-10-26).
 - **v0.2 review round (2026-10-26)** — reviews of S-06 (redaction/export), S-15 (archive), S-16 (doc names) and fixes; no new FR. See `context/ORCHESTRATION.md`.
 - **v0.3 review round (2026-10-26)** — read-only reviews of S-17..S-21 and fixes (no new FR); `turbo`/`nx` task runners recognized as checks (FR-002). See `context/ORCHESTRATION.md`.

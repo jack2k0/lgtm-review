@@ -1,10 +1,10 @@
 ---
 change_id: git-no-fsmonitor
 title: Git calls never run a program from the target repo's config (S-52)
-status: implemented
+status: archived
 created: 2026-12-01
-updated: 2026-12-02
-archived_at: null
+updated: 2026-12-01
+archived_at: 2026-12-01T23:21:34Z
 ---
 
 ## Notes
