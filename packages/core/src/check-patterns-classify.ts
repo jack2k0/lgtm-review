@@ -673,7 +673,11 @@ export function isFilteredCheck(command: string, repo?: RepoScripts): boolean {
     const segs = splitSegments(stripHeredocs(command));
     return segs.some((seg, i) => {
       const rest = segs.slice(i + 1);
-      return seg.op === "|" && rest.length > 0 && matchSegment(seg.text, repo) && rest.every((s, j) => isFilterSegment(s.text) && (j === rest.length - 1 || s.op === "|"));
+      if (!(seg.op === "|" && rest.length > 0 && matchSegment(seg.text, repo) && rest.every((s, j) => isFilterSegment(s.text) && (j === rest.length - 1 || s.op === "|")))) {
+        return false;
+      }
+      // An earlier check (`go vet && go test | grep FAIL`) owns a non-zero exit; `cd x && T | grep` stays filtered.
+      return segs.slice(0, i).every((s) => !matchSegment(s.text, repo));
     });
   } catch {
     return false;

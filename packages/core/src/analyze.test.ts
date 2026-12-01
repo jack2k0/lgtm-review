@@ -1934,3 +1934,52 @@ describe("status-chain-2 (S-53) phase 2: later operator masks discarded output",
     expect(run("pnpm test >/dev/null 2>&1 && echo ok", { output: "" }).status).toBe("checked");
   });
 });
+
+describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
+  const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
+
+  test("true || pnpm test exit 0 is not a pass", () => {
+    expect(run("true || pnpm test")).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test("true || pnpm test exit 0 with a failure line is failing", () => {
+    expect(run("true || pnpm test", { output: "2 failed" })).toMatchObject({ status: "failing" });
+  });
+
+  test("foo || pnpm test with a non-zero exit stays failing (T ran)", () => {
+    expect(run("foo || pnpm test", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
+  });
+
+  test("pnpm test || pnpm lint is unchanged", () => {
+    expect(run("pnpm test || pnpm lint")).toMatchObject({ status: "checked" });
+    expect(run("pnpm test || pnpm lint", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
+  });
+
+  test("npm ci || npm install && npm test is unchanged", () => {
+    expect(run("npm ci || npm install && npm test")).toMatchObject({ status: "checked" });
+  });
+
+  test.each(["false && pnpm test", "exit 1 && pnpm test"])("%j exit 1 is not a failure", (cmd) => {
+    expect(run(cmd, { exit: 1, output: "" })).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test.each(["exit 0 && pnpm test", "return 0 && pnpm test"])("%j does not count", (cmd) => {
+    expect(run(cmd)).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test("true || false && pnpm test exit 1 stays failing (T ran)", () => {
+    expect(run("true || false && pnpm test", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
+  });
+
+  test("go vet && go test | grep FAIL owns a non-zero exit", () => {
+    expect(run("go vet && go test | grep FAIL", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
+  });
+
+  test("cd x && pnpm test | grep FAIL stays filtered", () => {
+    expect(run("cd x && pnpm test | grep FAIL", { exit: 1, output: "" })).toMatchObject({
+      status: "unchecked",
+      reason: "no checks ran",
+    });
+  });
+});

@@ -1187,3 +1187,25 @@ describe("status-chain-2 (S-53) phase 2: later operator masks discarded output",
     expect(resultUnobserved(cmd)).toBe(hidden);
   });
 });
+
+describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
+  test.each([
+    ["true || pnpm test", true],
+    ["foo || pnpm test", true],
+    ["pnpm test || pnpm lint", false],
+    ["npm ci || npm install && npm test", false],
+    ["true || false && pnpm test", false],
+    ["false && pnpm test", false],
+    ["cd x && pnpm test", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+
+  test.each([
+    ["go vet && go test | grep FAIL", false],
+    ["cd x && pnpm test | grep FAIL", true],
+    ["pnpm test | grep FAIL", true],
+  ])("filtered %j -> %s", (cmd, filtered) => {
+    expect(isFilteredCheck(cmd)).toBe(filtered);
+  });
+});

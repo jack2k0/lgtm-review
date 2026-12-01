@@ -1,4 +1,4 @@
-import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, placeCheckScope, resultUnobserved, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
+import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, placeCheckScope, resultExitNotOwned, resultUnobserved, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
 import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, type ShellMutation } from "./shell-edits.js";
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
@@ -128,6 +128,8 @@ interface CheckRec {
   unreliable: boolean;
   /** The output goes into `grep|rg|awk|sed -n`: a non-zero exit is the filter's ("no match"), not the check's. */
   filtered: boolean;
+  /** Neither exit belongs to the check (`false && T`, `exit N && T`; later `! T`): ignore it unless a failure line shows. */
+  exitNotOwned: boolean;
   /** A command after the check may have reverted the edits (`; git checkout file`). */
   probe: boolean;
   /** Exit 0, but the output tail shows failures (the exit code was masked by a pipe or trailing command). */
@@ -758,6 +760,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               unobserved: resultUnobserved(ev.input.command, opts.repo),
               unreliable: cls.unreliable,
               filtered: isFilteredCheck(ev.input.command, opts.repo),
+              exitNotOwned: resultExitNotOwned(ev.input.command, opts.repo),
               probe: cls.mutationProbe,
               masked: false,
               maskedLine: "",
@@ -812,9 +815,11 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         pending.delete(key);
         if (use.check) {
           if (ev.isError) {
-            const filterLine = use.check.filtered && ev.exitCode !== undefined && !isSignalExit(ev.exitCode) ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text)) : null;
-            if (use.check.filtered && ev.exitCode !== undefined && !isSignalExit(ev.exitCode) && filterLine === null) {
-              // The non-zero exit is the filter's ("no match"): the check was not observed, and its output shows no failure.
+            const ignoreOwnedExit =
+              (use.check.filtered || use.check.exitNotOwned) && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
+            const filterLine = ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text)) : null;
+            if (ignoreOwnedExit && filterLine === null) {
+              // The non-zero exit is not the check's (filter no-match, or T never ran): no outcome unless output shows a failure.
               use.check.ignored = true;
               use.check.hidden = true;
             } else if (ev.exitCode === undefined) use.check.ignored = true;
@@ -837,13 +842,14 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             use.check.exit = 0;
             use.check.resultSeq = seq;
             use.check.coveredSeq = seq;
-            const line = use.check.unreliable ? findMaskedFailure(ev.tail ?? ev.text) : null;
+            const line =
+              use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text) : null;
             if (line !== null) {
               use.check.masked = true;
               use.check.maskedLine = line;
             }
             // A result that shows no failure and cannot be observed is no outcome at all: it neither passes nor opens Fix.
-            if (line === null && use.check.unobserved) {
+            if (line === null && (use.check.unobserved || use.check.exitNotOwned)) {
               use.check.completed = false;
               use.check.ignored = true;
               use.check.hidden = true;

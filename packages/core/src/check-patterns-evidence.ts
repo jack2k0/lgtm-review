@@ -58,6 +58,40 @@ function waitedFor(segs: readonly Segment[], i: number): boolean {
   return segs.slice(i + 1).some((s) => /^wait(?:\s|$)/.test(s.text.trim()));
 }
 
+/** Literal `false` / `exit` / `return` (optional numeric status): T after `&&` did not run. */
+function isLiteralShortCircuit(seg: string): boolean {
+  const toks = tokens(normalizeFirstToken(stripPrefixes(seg)));
+  const head = toks[0];
+  if (head === "false") return true;
+  if (head === "exit" || head === "return") {
+    return toks.length === 1 || /^\d+$/.test(toks[1] ?? "");
+  }
+  return false;
+}
+
+/**
+ * `false && T` / `exit N && T` / `return N && T`: T did not run. Skip when that
+ * short-circuit segment is itself preceded by `||` (`true || false && T` runs T).
+ */
+function precededByLiteralAnd(segs: readonly Segment[], i: number): boolean {
+  const prev = segs[i - 1];
+  if (prev === undefined || prev.op !== "&&" || !isLiteralShortCircuit(prev.text)) return false;
+  const before = segs[i - 2];
+  return before === undefined || before.op !== "||";
+}
+
+/** Every check segment of `command` is a check, or none of them own the exit (`resultUnobserved` style). */
+function everyCheck(command: string, repo: RepoScripts | undefined, pred: (i: number, segs: readonly Segment[]) => boolean): boolean {
+  const segs = splitSegments(stripHeredocs(command));
+  let any = false;
+  for (let i = 0; i < segs.length; i++) {
+    if (!matchSegment((segs[i] as Segment).text, repo)) continue;
+    any = true;
+    if (!pred(i, segs)) return false;
+  }
+  return any;
+}
+
 /**
  * Indices (into `splitSegments`) of the check segments whose result cannot be observed: a check that a trailing `&`
  * backgrounds (with the rest of its `&&`/`||`/`|` list) and no later `wait`, one that discards all its output behind
@@ -74,6 +108,8 @@ export function unobservedSegments(command: string, repo?: RepoScripts): Set<num
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i] as Segment;
       if (!isCheck[i]) continue;
+      // `A || T`: T may not have run; only the exit-0 path hides (a non-zero exit means A failed and T ran).
+      if (i > 0 && (segs[i - 1] as Segment).op === "||") out.add(i);
       if (exitMasked(segs, i) && discardsAll(seg.text)) out.add(i);
       if (seg.op === "|" && !pipefail && exitMasked(segs, i)) {
         for (let j = i + 1; j < segs.length; j++) {
@@ -105,7 +141,37 @@ export function resultUnobserved(command: string, repo?: RepoScripts): boolean {
     if (typeof command !== "string" || command === "") return false;
     const hidden = unobservedSegments(command, repo);
     if (hidden.size === 0) return false;
-    return splitSegments(stripHeredocs(command)).every((seg, i) => !matchSegment(seg.text, repo) || hidden.has(i));
+    return everyCheck(command, repo, (i) => hidden.has(i));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Indices of check segments that own neither exit direction (`false && T`, `exit N && T`, `return N && T`).
+ */
+export function exitNotOwnedSegments(command: string, repo?: RepoScripts): Set<number> {
+  const out = new Set<number>();
+  try {
+    if (typeof command !== "string" || command === "") return out;
+    const segs = splitSegments(stripHeredocs(command));
+    for (let i = 0; i < segs.length; i++) {
+      if (!matchSegment((segs[i] as Segment).text, repo)) continue;
+      if (precededByLiteralAnd(segs, i)) out.add(i);
+    }
+  } catch {
+    out.clear();
+  }
+  return out;
+}
+
+/** True when every check segment of `command` owns neither exit (see `exitNotOwnedSegments`). */
+export function resultExitNotOwned(command: string, repo?: RepoScripts): boolean {
+  try {
+    if (typeof command !== "string" || command === "") return false;
+    const owned = exitNotOwnedSegments(command, repo);
+    if (owned.size === 0) return false;
+    return everyCheck(command, repo, (i) => owned.has(i));
   } catch {
     return false;
   }
