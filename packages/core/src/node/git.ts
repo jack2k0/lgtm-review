@@ -128,6 +128,39 @@ export const GIT_FILES_MAX = 2000;
 export const GIT_COMMITS_MAX = 500;
 export const GIT_WINDOW_MARGIN_MS = 10 * 60 * 1000;
 
+/** `-c` overrides that empty every filter driver named in repo config, or null to refuse status. */
+async function filterOverrides(dir: string, run: RunGit): Promise<string[] | null> {
+  const out = await run(dir, ["config", "--list", "--name-only", "-z"]);
+  if (out === null) return null;
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const key of out.split("\0")) {
+    if (!key.startsWith("filter.")) continue;
+    const firstDot = key.indexOf(".");
+    const lastDot = key.lastIndexOf(".");
+    if (lastDot <= firstDot) continue;
+    const name = key.slice(firstDot + 1, lastDot);
+    if (name.includes("=") || name.includes("\n") || name.includes("\0")) return null;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  const args: string[] = [];
+  for (const name of names) {
+    args.push(
+      "-c",
+      `filter.${name}.clean=`,
+      "-c",
+      `filter.${name}.smudge=`,
+      "-c",
+      `filter.${name}.process=`,
+      "-c",
+      `filter.${name}.required=false`,
+    );
+  }
+  return args;
+}
+
 export async function gitCrosscheck(
   input: GitCrosscheckInput,
   run: RunGit = runGit,
@@ -170,13 +203,18 @@ export async function gitCrosscheck(
     };
   }
 
-  // 2. status --porcelain=v1 -z
-  const statusOut = await run(dir, ["-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
+  // 2. status --porcelain=v1 -z (disable repo filter drivers first; null = refuse)
+  const overrides = await filterOverrides(dir, run);
   let rawUncommitted: { path: string; status: string }[] = [];
-  if (statusOut === null) {
-    notes.push("git status failed.");
+  if (overrides === null) {
+    notes.push("git status skipped: the repository config defines a filter that cannot be disabled.");
   } else {
-    rawUncommitted = parseStatusZ(statusOut);
+    const statusOut = await run(dir, [...overrides, "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
+    if (statusOut === null) {
+      notes.push("git status failed.");
+    } else {
+      rawUncommitted = parseStatusZ(statusOut);
+    }
   }
 
   // 3. Window & 4. Ref and log

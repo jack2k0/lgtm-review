@@ -537,6 +537,7 @@ describe("gitCrosscheck status flags", () => {
     const fakeRun: RunGit = async (_dir, args) => {
       const cmd = args[0] === "-c" ? args[2] : args[0];
       if (cmd === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return "";
       if (cmd === "status") {
         statusArgs = args;
         return "";
@@ -632,5 +633,164 @@ describe("gitCrosscheck ignores core.fsmonitor from repo config", () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+});
+
+function statDirtySameContent(path: string, content: string): void {
+  writeFileSync(path, content);
+  const t = new Date(Date.now() + 5000);
+  utimesSync(path, t, t);
+}
+
+describe("gitCrosscheck ignores filter drivers from repo config", () => {
+  it("does not run filter.x.clean or filter.y.process on stat-dirty same-content files", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-filter-")));
+    try {
+      const git = (...a: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(repo, "f.txt"), "same-f\n");
+      writeFileSync(join(repo, "g.txt"), "same-g\n");
+      writeFileSync(join(repo, ".gitattributes"), "f.txt filter=x\ng.txt filter=y\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "init");
+      const marker1 = join(repo, "filter-x-clean-ran");
+      const marker2 = join(repo, "filter-y-process-ran");
+      execFileSync("git", ["-C", repo, "config", "filter.x.clean", `touch ${marker1}; cat`], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "config", "filter.y.process", `touch ${marker2}; false`], { stdio: "ignore" });
+      statDirtySameContent(join(repo, "f.txt"), "same-f\n");
+      statDirtySameContent(join(repo, "g.txt"), "same-g\n");
+      const res = await gitCrosscheck({
+        dir: repo,
+        branch: "main",
+        startedAt: null,
+        endedAtMs: 0,
+        sessionFiles: [],
+      });
+      expect(existsSync(marker1)).toBe(false);
+      expect(existsSync(marker2)).toBe(false);
+      expect(res.available).toBe(true);
+      expect(res.notes).not.toContain("git status failed.");
+      expect(res.uncommitted.map((e) => e.path)).not.toContain("f.txt");
+      expect(res.uncommitted.map((e) => e.path)).not.toContain("g.txt");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("succeeds when filter.z.required is true", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-filter-req-")));
+    try {
+      const git = (...a: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(repo, "z.txt"), "same-z\n");
+      writeFileSync(join(repo, ".gitattributes"), "z.txt filter=z\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "init");
+      execFileSync("git", ["-C", repo, "config", "filter.z.required", "true"], { stdio: "ignore" });
+      statDirtySameContent(join(repo, "z.txt"), "same-z\n");
+      const res = await gitCrosscheck({
+        dir: repo,
+        branch: "main",
+        startedAt: null,
+        endedAtMs: 0,
+        sessionFiles: [],
+      });
+      expect(res.available).toBe(true);
+      expect(res.notes).not.toContain("git status failed.");
+      expect(res.uncommitted.map((e) => e.path)).not.toContain("z.txt");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("gitCrosscheck filterOverrides (fake run)", () => {
+  const skipNote = "git status skipped: the repository config defines a filter that cannot be disabled.";
+
+  it("yields overrides for filter.a and filter.b.c only", async () => {
+    let statusArgs: readonly string[] = [];
+    const fakeRun: RunGit = async (_dir, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return "filter.a.clean\0filter.b.c.process\0core.bare\0";
+      if (args.includes("status")) {
+        statusArgs = args;
+        return "";
+      }
+      return null;
+    };
+    const res = await gitCrosscheck(
+      { dir: "/repo", branch: "unknown", startedAt: null, endedAtMs: 0, sessionFiles: [] },
+      fakeRun,
+    );
+    expect(res.notes).not.toContain(skipNote);
+    expect(statusArgs).toEqual([
+      "-c",
+      "filter.a.clean=",
+      "-c",
+      "filter.a.smudge=",
+      "-c",
+      "filter.a.process=",
+      "-c",
+      "filter.a.required=false",
+      "-c",
+      "filter.b.c.clean=",
+      "-c",
+      "filter.b.c.smudge=",
+      "-c",
+      "filter.b.c.process=",
+      "-c",
+      "filter.b.c.required=false",
+      "-c",
+      "core.quotePath=false",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=all",
+      "--ignore-submodules=dirty",
+    ]);
+  });
+
+  it("skips status when a filter name contains =", async () => {
+    let statusCalled = false;
+    const fakeRun: RunGit = async (_dir, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return "filter.a=b.clean\0";
+      if (args.includes("status")) {
+        statusCalled = true;
+        return "";
+      }
+      return null;
+    };
+    const res = await gitCrosscheck(
+      { dir: "/repo", branch: "unknown", startedAt: null, endedAtMs: 0, sessionFiles: [] },
+      fakeRun,
+    );
+    expect(statusCalled).toBe(false);
+    expect(res.uncommitted).toEqual([]);
+    expect(res.available).toBe(true);
+    expect(res.notes).toContain(skipNote);
+  });
+
+  it("skips status when the config list read is null", async () => {
+    let statusCalled = false;
+    const fakeRun: RunGit = async (_dir, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return null;
+      if (args.includes("status")) {
+        statusCalled = true;
+        return "";
+      }
+      return null;
+    };
+    const res = await gitCrosscheck(
+      { dir: "/repo", branch: "unknown", startedAt: null, endedAtMs: 0, sessionFiles: [] },
+      fakeRun,
+    );
+    expect(statusCalled).toBe(false);
+    expect(res.uncommitted).toEqual([]);
+    expect(res.available).toBe(true);
+    expect(res.notes).toContain(skipNote);
   });
 });

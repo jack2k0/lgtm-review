@@ -203,9 +203,9 @@ schema: no
 
 #### Automated
 
-- [ ] 2.1 Repro test fails on Phase 1 code and passes after
-- [ ] 2.2 pnpm check exits 0
-- [ ] 2.3 Gate exits 0 or 2 with each item explained
+- [x] 2.1 Repro test fails on Phase 1 code and passes after
+- [x] 2.2 pnpm check exits 0
+- [x] 2.3 Gate exits 0 or 2 with each item explained
 
 #### Manual
 
