@@ -1,5 +1,5 @@
 import { splitSegments, stripHeredocs, type Segment } from "./check-patterns-segments.js";
-import { matchSegment, normalizeFirstToken, stripPrefixes, tokens, type RepoScripts } from "./check-patterns-classify.js";
+import { isNegated, matchSegment, normalizeFirstToken, stripPrefixes, tokens, type RepoScripts } from "./check-patterns-classify.js";
 
 /**
  * Whether the result of a check command can be observed at all (S-38). A check whose outcome is hidden does not
@@ -147,8 +147,15 @@ export function resultUnobserved(command: string, repo?: RepoScripts): boolean {
   }
 }
 
+/** Walk back across `|` to the pipeline head (`!` negates the whole pipeline). */
+function pipelineHeadIndex(segs: readonly Segment[], i: number): number {
+  let k = i;
+  while (k > 0 && (segs[k - 1] as Segment).op === "|") k--;
+  return k;
+}
+
 /**
- * Indices of check segments that own neither exit direction (`false && T`, `exit N && T`, `return N && T`).
+ * Indices of check segments that own neither exit direction (`false && T`, `exit N && T`, `return N && T`, `! T`).
  */
 export function exitNotOwnedSegments(command: string, repo?: RepoScripts): Set<number> {
   const out = new Set<number>();
@@ -158,6 +165,8 @@ export function exitNotOwnedSegments(command: string, repo?: RepoScripts): Set<n
     for (let i = 0; i < segs.length; i++) {
       if (!matchSegment((segs[i] as Segment).text, repo)) continue;
       if (precededByLiteralAnd(segs, i)) out.add(i);
+      // `! a | T`: bang on the pipeline head owns neither exit of T.
+      if (isNegated((segs[pipelineHeadIndex(segs, i)] as Segment).text)) out.add(i);
     }
   } catch {
     out.clear();

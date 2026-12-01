@@ -1983,3 +1983,21 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
     });
   });
 });
+
+describe("status-chain-2 (S-53) phase 4: negation", () => {
+  const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
+  const cmds = ["! pnpm test", "time ! pnpm test", "! time pnpm test", "! FOO=1 pnpm test", "! echo x | pnpm test"];
+
+  test.each(cmds)("%j exit 0 clean is not a pass", (cmd) => {
+    expect(run(cmd)).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test.each(cmds)("%j exit 1 clean is not a failure", (cmd) => {
+    expect(run(cmd, { exit: 1, output: "" })).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test.each(cmds)("%j exit 0 with a failure line is failing", (cmd) => {
+    expect(run(cmd, { output: "2 failed" })).toMatchObject({ status: "failing" });
+  });
+});

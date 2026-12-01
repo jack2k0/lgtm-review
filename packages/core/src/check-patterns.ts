@@ -31,6 +31,7 @@ export {
  */
 export {
   stripPrefixes,
+  isNegated,
   normalizeFirstToken,
   matchSegment,
   classifyCommand,

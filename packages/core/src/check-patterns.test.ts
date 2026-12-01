@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { classifyShellMutation } from "./shell-edits.js";
-import { checkFamilies, checkScope, classifyCommand, findMaskedFailure, isFilteredCheck, parseHeredocStarts, placeCheckScope, resultUnobserved, stripHeredocs, treeOps, unobservedSegments, type RepoScripts } from "./check-patterns.js";
+import { checkFamilies, checkScope, classifyCommand, findMaskedFailure, isFilteredCheck, isNegated, parseHeredocStarts, placeCheckScope, resultExitNotOwned, resultUnobserved, stripHeredocs, treeOps, unobservedSegments, type RepoScripts } from "./check-patterns.js";
 
 const repo: RepoScripts = { packageScripts: ["verify"], makeTargets: ["ci"], scriptFiles: ["tools/run-all.sh"] };
 
@@ -1207,5 +1207,33 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
     ["pnpm test | grep FAIL", true],
   ])("filtered %j -> %s", (cmd, filtered) => {
     expect(isFilteredCheck(cmd)).toBe(filtered);
+  });
+});
+
+describe("status-chain-2 (S-53) phase 4: negation", () => {
+  test.each([
+    ["! pnpm test", true],
+    ["time ! pnpm test", true],
+    ["! time pnpm test", true],
+    ["! FOO=1 pnpm test", true],
+    ["! echo x", true],
+    ["pnpm test", false],
+    ["time pnpm test", false],
+    ["FOO=1 pnpm test", false],
+    ["( pnpm test )", false],
+  ])("isNegated %j -> %s", (seg, negated) => {
+    expect(isNegated(seg)).toBe(negated);
+  });
+
+  test.each([
+    ["! pnpm test", true],
+    ["time ! pnpm test", true],
+    ["! time pnpm test", true],
+    ["! FOO=1 pnpm test", true],
+    ["! echo x | pnpm test", true],
+    ["pnpm test", false],
+    ["true || pnpm test", false],
+  ])("exitNotOwned %j -> %s", (cmd, owned) => {
+    expect(resultExitNotOwned(cmd)).toBe(owned);
   });
 });

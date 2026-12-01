@@ -195,8 +195,9 @@ function stripWrapper(s: string): string | null {
   return null;
 }
 
-export function stripPrefixes(seg: string): string {
+function walkPrefixes(seg: string): { stripped: string; negated: boolean } {
   let s = seg.trim();
+  let negated = false;
   for (let guard = 0; guard < 20; guard++) {
     let changed = false;
     const wrapped = stripWrapper(s);
@@ -211,13 +212,24 @@ export function stripPrefixes(seg: string): string {
       if (arithmetic()) break;
       const m = re.exec(s);
       if (m && m[0].length > 0) {
+        // `/^[({!]\s*/` consumes one of `(`, `{`, `!`. Only a sole `!` is negation.
+        if (/^!\s*$/.test(m[0])) negated = true;
         s = s.slice(m[0].length).trimStart();
         changed = true;
       }
     }
     if (!changed) break;
   }
-  return s;
+  return { stripped: s, negated };
+}
+
+export function stripPrefixes(seg: string): string {
+  return walkPrefixes(seg).stripped;
+}
+
+/** True when the PREFIXES walk of `stripPrefixes` consumed a `!` (`time ! T`, `! time T`, `! FOO=1 T`). */
+export function isNegated(seg: string): boolean {
+  return walkPrefixes(seg).negated;
 }
 
 /** Strips "./" and bin directories from the first token ("./node_modules/.bin/vitest" -> "vitest"). */

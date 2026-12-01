@@ -167,8 +167,8 @@ schema: no
 
 #### Automated
 
-- [ ] 4.1 New tests fail on the old code and pass
-- [ ] 4.2 pnpm check and gate
+- [x] 4.1 New tests fail on the old code and pass
+- [x] 4.2 pnpm check and gate
 
 ### Phase 5: pipe sinks head, true, : (R17 partial) + README + audit
 

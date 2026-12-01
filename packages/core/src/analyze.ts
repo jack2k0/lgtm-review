@@ -128,7 +128,7 @@ interface CheckRec {
   unreliable: boolean;
   /** The output goes into `grep|rg|awk|sed -n`: a non-zero exit is the filter's ("no match"), not the check's. */
   filtered: boolean;
-  /** Neither exit belongs to the check (`false && T`, `exit N && T`; later `! T`): ignore it unless a failure line shows. */
+  /** Neither exit belongs to the check (`false && T`, `exit N && T`, `! T`): ignore it unless a failure line shows. */
   exitNotOwned: boolean;
   /** A command after the check may have reverted the edits (`; git checkout file`). */
   probe: boolean;
