@@ -533,6 +533,13 @@ describe("findMaskedFailure", () => {
   test("never throws", () => {
     expect(findMaskedFailure(undefined as unknown as string)).toBeNull();
   });
+
+  test("a flake8 diagnostic line is a failure; a timestamp with E200 is not", () => {
+    expect(findMaskedFailure("src/a.py:1:1: F401 'os' imported but unused")).not.toBeNull();
+    const esc = String.fromCharCode(27);
+    expect(findMaskedFailure(`${esc}[31msrc/a.py:1:1: F401 'os' imported but unused`)).not.toBeNull();
+    expect(findMaskedFailure("2026-12-01T12:34:56: E200 ok")).toBeNull();
+  });
 });
 
 describe("checkScope", () => {

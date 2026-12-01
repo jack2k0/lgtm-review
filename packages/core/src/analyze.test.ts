@@ -1882,6 +1882,18 @@ describe("status-exit-owner (S-42)", () => {
     });
   });
 
+  test("flake8 --exit-zero with a diagnostic line is failing", () => {
+    expect(run("flake8 --exit-zero", { output: "src/a.py:1:1: F401 'os' imported but unused" })).toMatchObject({
+      status: "failing",
+      reason: "flake8 --exit-zero output indicates failures (exit code masked)",
+    });
+    const esc = String.fromCharCode(27);
+    expect(run("flake8 --exit-zero", { output: `${esc}[31msrc/a.py:1:1: F401 'os' imported but unused` })).toMatchObject({
+      status: "failing",
+    });
+  });
+
+
   test.each(["eslint --print-config src/a.ts", "make -q test", "make --question test", "make -qk test"])(
     "%s is not a passing check",
     (cmd) => {
