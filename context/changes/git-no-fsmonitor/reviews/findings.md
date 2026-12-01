@@ -1,6 +1,6 @@
-reviewers: agy (gemini-4-neon-high), sonnet
+reviewers: agy, sonnet
 
-Author: Grok 4.6 (implementation), Opus (orchestrator: listFiles env deviation, verification). Plan review: agy Neon, 6 findings folded into the plan before implementation (`plan-review-agy.md`).
+agy model: gemini-4-neon-high. Author: Grok 4.6 (implementation), Opus (orchestrator: listFiles env deviation, verification). Plan review: agy Neon, 6 findings folded into the plan before implementation (`plan-review-agy.md`).
 
 | # | Tag | file:line | Finding | Reviewer | Cross-check | Verdict | Evidence or reason | Caught late by |
 |---|---|---|---|---|---|---|---|---|
