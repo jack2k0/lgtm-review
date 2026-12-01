@@ -209,4 +209,4 @@ schema: no
 
 #### Manual
 
-- [ ] 2.4 Orchestrator reads the diff
+- [x] 2.4 Orchestrator reads the diff
