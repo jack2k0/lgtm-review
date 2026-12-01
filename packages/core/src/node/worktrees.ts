@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { archiveDirFor } from "./archive.js";
 import { projectDirFor, type SessionRoot } from "./discover.js";
+import { GIT_SAFE_ARGS, gitSafeEnv } from "./git.js";
 
 export interface Worktree {
   /** Absolute path as git reports it. */
@@ -49,14 +50,14 @@ export function parseWorktreeList(stdout: string): WorktreeList {
   return { main, worktrees };
 }
 
-/** `git --no-optional-locks -C <dir> worktree list --porcelain -z`; null on any failure (git missing, not a repository, `dir` missing). */
-export function listWorktrees(dir: string): Promise<WorktreeList | null> {
+/** `git ...GIT_SAFE_ARGS -C <dir> worktree list --porcelain -z`; null on any failure (git missing, not a repository, `dir` missing). `exec` is injectable for tests. */
+export function listWorktrees(dir: string, exec: typeof execFile = execFile): Promise<WorktreeList | null> {
   return new Promise((resolve) => {
     try {
-      execFile(
+      exec(
         "git",
-        ["--no-optional-locks", "-C", dir, "worktree", "list", "--porcelain", "-z"],
-        { timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true, encoding: "utf8" },
+        [...GIT_SAFE_ARGS, "-C", dir, "worktree", "list", "--porcelain", "-z"],
+        { timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true, encoding: "utf8", env: gitSafeEnv() },
         (err, stdout) => resolve(err ? null : parseWorktreeList(stdout)),
       );
     } catch {
