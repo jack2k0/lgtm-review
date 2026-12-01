@@ -128,10 +128,15 @@ export const GIT_FILES_MAX = 2000;
 export const GIT_COMMITS_MAX = 500;
 export const GIT_WINDOW_MARGIN_MS = 10 * 60 * 1000;
 
-/** `-c` overrides that empty every filter driver named in repo config, or null to refuse status. */
-async function filterOverrides(dir: string, run: RunGit): Promise<string[] | null> {
+type FilterOverrideResult =
+  | { status: "ok"; args: string[] }
+  | { status: "unreadable" }
+  | { status: "unusable" };
+
+/** `-c` overrides that empty every filter driver named in repo config, or refuse status. */
+async function filterOverrides(dir: string, run: RunGit): Promise<FilterOverrideResult> {
   const out = await run(dir, ["config", "--list", "--name-only", "-z"]);
-  if (out === null) return null;
+  if (out === null) return { status: "unreadable" };
   const names: string[] = [];
   const seen = new Set<string>();
   for (const key of out.split("\0")) {
@@ -140,7 +145,11 @@ async function filterOverrides(dir: string, run: RunGit): Promise<string[] | nul
     const lastDot = key.lastIndexOf(".");
     if (lastDot <= firstDot) continue;
     const name = key.slice(firstDot + 1, lastDot);
-    if (name.includes("=") || name.includes("\n") || name.includes("\0")) return null;
+    // "\uFFFD": runGit decodes --name-only -z as utf8, so a non-UTF-8 subsection becomes U+FFFD
+    // and `-c filter.�.clean=` would not match the real driver.
+    if (name.includes("=") || name.includes("\n") || name.includes("\0") || name.includes("\uFFFD")) {
+      return { status: "unusable" };
+    }
     if (seen.has(name)) continue;
     seen.add(name);
     names.push(name);
@@ -158,7 +167,7 @@ async function filterOverrides(dir: string, run: RunGit): Promise<string[] | nul
       `filter.${name}.required=false`,
     );
   }
-  return args;
+  return { status: "ok", args };
 }
 
 export async function gitCrosscheck(
@@ -203,13 +212,15 @@ export async function gitCrosscheck(
     };
   }
 
-  // 2. status --porcelain=v1 -z (disable repo filter drivers first; null = refuse)
+  // 2. status --porcelain=v1 -z (disable repo filter drivers first; refuse if config is unusable)
   const overrides = await filterOverrides(dir, run);
   let rawUncommitted: { path: string; status: string }[] = [];
-  if (overrides === null) {
+  if (overrides.status === "unreadable") {
+    notes.push("git status skipped: could not read the repository config.");
+  } else if (overrides.status === "unusable") {
     notes.push("git status skipped: the repository config defines a filter that cannot be disabled.");
   } else {
-    const statusOut = await run(dir, [...overrides, "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
+    const statusOut = await run(dir, [...overrides.args, "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
     if (statusOut === null) {
       notes.push("git status failed.");
     } else {

@@ -559,6 +559,7 @@ describe("gitCrosscheck R19 inert branch names", () => {
       calls.push([...args]);
       const cmd = args[0] === "-c" ? args[2] : args[0];
       if (cmd === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return "";
       if (cmd === "status") return "";
       if (cmd === "log") return "";
       return null;
@@ -585,6 +586,7 @@ describe("gitCrosscheck R19 inert branch names", () => {
     const fakeRun: RunGit = async (_dir, args) => {
       const cmd = args[0] === "-c" ? args[2] : args[0];
       if (cmd === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return "";
       if (cmd === "status") return "";
       if (cmd === "check-ref-format") return null;
       if (cmd === "log") return "";
@@ -704,10 +706,49 @@ describe("gitCrosscheck ignores filter drivers from repo config", () => {
       rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it("skips status when a filter subsection name is not valid UTF-8", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-filter-ff-")));
+    try {
+      const git = (...a: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(repo, "f.txt"), "same-f\n");
+      writeFileSync(join(repo, ".gitattributes"), Buffer.concat([Buffer.from("f.txt filter="), Buffer.from([0xff, 0x0a])]));
+      git("add", ".");
+      git("commit", "-q", "-m", "init");
+      const marker = join(repo, "filter-ff-clean-ran");
+      const cfgPath = join(repo, ".git", "config");
+      writeFileSync(
+        cfgPath,
+        Buffer.concat([
+          readFileSync(cfgPath),
+          Buffer.from('[filter "'),
+          Buffer.from([0xff]),
+          Buffer.from(`"]\n\tclean = touch ${marker}; cat\n`),
+        ]),
+      );
+      statDirtySameContent(join(repo, "f.txt"), "same-f\n");
+      const res = await gitCrosscheck({
+        dir: repo,
+        branch: "main",
+        startedAt: null,
+        endedAtMs: 0,
+        sessionFiles: [],
+      });
+      expect(existsSync(marker)).toBe(false);
+      expect(res.available).toBe(true);
+      expect(res.uncommitted).toEqual([]);
+      expect(res.notes).toContain("git status skipped: the repository config defines a filter that cannot be disabled.");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("gitCrosscheck filterOverrides (fake run)", () => {
   const skipNote = "git status skipped: the repository config defines a filter that cannot be disabled.";
+  const unreadNote = "git status skipped: could not read the repository config.";
 
   it("yields overrides for filter.a and filter.b.c only", async () => {
     let statusArgs: readonly string[] = [];
@@ -791,6 +832,29 @@ describe("gitCrosscheck filterOverrides (fake run)", () => {
     expect(statusCalled).toBe(false);
     expect(res.uncommitted).toEqual([]);
     expect(res.available).toBe(true);
+    expect(res.notes).toContain(unreadNote);
+    expect(res.notes).not.toContain(skipNote);
+  });
+
+  it("skips status when a filter name contains a UTF-8 replacement character", async () => {
+    let statusCalled = false;
+    const fakeRun: RunGit = async (_dir, args) => {
+      if (args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (args[0] === "config") return "filter.\uFFFD.clean\0";
+      if (args.includes("status")) {
+        statusCalled = true;
+        return "";
+      }
+      return null;
+    };
+    const res = await gitCrosscheck(
+      { dir: "/repo", branch: "unknown", startedAt: null, endedAtMs: 0, sessionFiles: [] },
+      fakeRun,
+    );
+    expect(statusCalled).toBe(false);
+    expect(res.uncommitted).toEqual([]);
+    expect(res.available).toBe(true);
     expect(res.notes).toContain(skipNote);
+    expect(res.notes).not.toContain(unreadNote);
   });
 });
