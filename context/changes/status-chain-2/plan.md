@@ -179,4 +179,4 @@ schema: no
 
 #### Manual
 
-- [ ] 5.3 Orchestrator reads the audit aggregates
+- [x] 5.3 Orchestrator reads the audit aggregates
