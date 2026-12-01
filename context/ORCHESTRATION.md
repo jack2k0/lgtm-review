@@ -2,6 +2,7 @@
 
 ## Kolejka właściciela
 Każda pozycja: akcja → dowód → ile minut.
+- S-53 (2026-12-02, Opus odłożył, ~2 min): (1) `T && echo ok &` — dziś `checked (exit code not verified)` (`analyze.test.ts:1903`, runda 1 S-42); R4 chce „brak wyniku”. Zgoda na zmianę tego oczekiwania? Rekomendacja: tak (`&` tła całą listę, exit nigdy nie widziany). (2) `T | tail` — dziś `checked` z notką, przypięte przez `masked-exit.labels.json` 3 i 7 i ~12 oczekiwań; R17 chce ukryć. Rekomendacja: zostawić (tail pokazuje podsumowanie runnera).
 - Push lokalnych commitów → bloki bramki w opisach merge od ostatniego pushu (`git log origin/main..main --merges`), High czytać przed pushem → ~5 min na merge High.
 - S-08 LLM: decyzje O-1..O-3 → `context/foundation/prd.md` → ~15 min.
 - Przegląd UI (S-17/S-19/S-21): wstępny przegląd headless zrobiony przez Opusa (`context/archive/prompt-triage/reviews/browser-check-2026-10-26.md`, bez błędów; 4 obserwacje do decyzji: wąskie ekrany, Esc w Steps/Map/Git, szum Git cross-check przy wielu agentach, etykieta worktree niewidoczna bez danych) → zostaje smak/odczucie → ~10 min.
