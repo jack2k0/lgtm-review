@@ -2001,3 +2001,29 @@ describe("status-chain-2 (S-53) phase 4: negation", () => {
     expect(run(cmd, { output: "2 failed" })).toMatchObject({ status: "failing" });
   });
 });
+
+describe("status-chain-2 (S-53) phase 5: pipe sinks head, true, :", () => {
+  const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
+
+  test.each(["pnpm test | head -n 20", "pnpm test | true", "pnpm test | :"])("%j is hidden", (cmd) => {
+    expect(run(cmd, { output: "" })).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test("pnpm test | head -n 20 with a failure line is failing", () => {
+    expect(run("pnpm test | head -n 20", { output: "2 failed" })).toMatchObject({ status: "failing" });
+  });
+
+  test("set -o pipefail leaves a head pipe observed", () => {
+    expect(run("set -o pipefail; pnpm test | head -n 20", { output: "12 passed" })).toMatchObject({
+      status: "checked",
+    });
+  });
+
+  test("a tail pipe stays observed", () => {
+    expect(run("pnpm test | tail -5", { output: "12 passed" })).toMatchObject({
+      status: "checked",
+      reason: expect.stringContaining("(exit code not verified)"),
+    });
+  });
+});

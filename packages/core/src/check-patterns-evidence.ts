@@ -20,11 +20,11 @@ function discardsAll(seg: string): boolean {
   return DISCARD_ALL.some((re) => re.test(seg));
 }
 
-/** `wc`, `wc -l`, `grep -c|-q|-l|-L ...`, `grep --count|--quiet|--silent ...`: the pipe's output is a number or nothing, not the check's output. */
+/** `wc`, `head`, `true`, `:`, `grep -c|-q|-l|-L ...`, `grep --count|--quiet|--silent ...`: the pipe hides the check's exit (`| tail` stays observed). */
 function isCountOnly(seg: string): boolean {
   const toks = tokens(normalizeFirstToken(stripPrefixes(seg)));
   const head = toks[0];
-  if (head === "wc") return true;
+  if (head === "wc" || head === "head" || head === "true" || head === ":") return true;
   if (head === "grep" || head === "egrep" || head === "fgrep" || head === "rg") {
     return toks.some(
       (t) =>

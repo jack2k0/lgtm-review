@@ -174,8 +174,8 @@ schema: no
 
 #### Automated
 
-- [ ] 5.1 New tests fail on the old code and pass
-- [ ] 5.2 pnpm check and gate
+- [x] 5.1 New tests fail on the old code and pass
+- [x] 5.2 pnpm check and gate
 
 #### Manual
 

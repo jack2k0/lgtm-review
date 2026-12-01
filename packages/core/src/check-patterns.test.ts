@@ -1237,3 +1237,18 @@ describe("status-chain-2 (S-53) phase 4: negation", () => {
     expect(resultExitNotOwned(cmd)).toBe(owned);
   });
 });
+
+describe("status-chain-2 (S-53) phase 5: pipe sinks head, true, :", () => {
+  test.each([
+    ["pnpm test | head -n 20", true],
+    ["pnpm test | true", true],
+    ["pnpm test | :", true],
+    ["set -o pipefail; pnpm test | head -n 20", false],
+    ["set -o pipefail; pnpm test | true", false],
+    ["set -o pipefail; pnpm test | :", false],
+    ["pnpm test | tail -5", false],
+    ["pnpm test 2>&1 | tail -5", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+});
