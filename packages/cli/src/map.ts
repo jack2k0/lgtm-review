@@ -23,6 +23,7 @@ import {
   type Status,
   type Step,
 } from "@lgtm/core";
+import { GIT_SAFE_ARGS } from "@lgtm/core/node";
 
 /** Caps of the neighbour scan and the node selection (plan M1/M3); overridable for tests. */
 export interface MapCaps {
@@ -68,7 +69,8 @@ export function listFiles(
     try {
       runner(
         "git",
-        ["--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        // No gitSafeEnv(): ls-files --cached --others reads no blobs, so no lazy fetch; the options object stays as api.map.test.ts pins it.
+        [...GIT_SAFE_ARGS, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         {
           cwd: dir,
           timeout: opts?.timeout ?? DEFAULT_LIST_FILES_TIMEOUT,

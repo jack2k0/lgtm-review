@@ -1,15 +1,36 @@
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative } from "node:path";
+import { cutForDisplay } from "../redact.js";
 import type { GitCrosscheckResponse, GitFileEntry } from "../schema.js";
 
 export type RunGit = (dir: string, args: readonly string[]) => Promise<string | null>;
 
-/** `git --no-optional-locks -C <dir> <args>` via execFile (read-only: no optional index.lock, no stat-cache refresh) (fixed arguments, no shell, timeout 10 s, maxBuffer 32 MB, windowsHide, utf8); stdout, or null on any failure. */
+/**
+ * Fixed flags on every git spawn so a target repo's config cannot run a program
+ * (`core.fsmonitor`, protocol helpers, `gpg.program` via `log.showSignature`).
+ * `--no-optional-locks` stays first (read-only: no optional index.lock, no stat-cache refresh).
+ */
+export const GIT_SAFE_ARGS: readonly string[] = [
+  "--no-optional-locks",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "protocol.allow=never",
+  "-c",
+  "log.showSignature=false",
+];
+
+/** Env for every git spawn: blank protocol allow-list and no lazy fetch (overrides `protocol.<name>.allow`). */
+export function gitSafeEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" };
+}
+
+/** `git ...GIT_SAFE_ARGS -C <dir> <args>` via execFile (read-only; repo config must not run programs) (fixed arguments, no shell, timeout 10 s, maxBuffer 32 MB, windowsHide, utf8, env from gitSafeEnv()); stdout, or null on any failure. */
 export const runGit: RunGit = (dir, args) =>
   new Promise((resolve) => {
     try {
-      execFile("git", ["--no-optional-locks", "-C", dir, ...args], { timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, encoding: "utf8" }, (err, stdout) =>
+      execFile("git", [...GIT_SAFE_ARGS, "-C", dir, ...args], { timeout: 10_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true, encoding: "utf8", env: gitSafeEnv() }, (err, stdout) =>
         resolve(err ? null : stdout),
       );
     } catch {
@@ -150,7 +171,7 @@ export async function gitCrosscheck(
   }
 
   // 2. status --porcelain=v1 -z
-  const statusOut = await run(dir, ["-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const statusOut = await run(dir, ["-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=dirty"]);
   let rawUncommitted: { path: string; status: string }[] = [];
   if (statusOut === null) {
     notes.push("git status failed.");
@@ -177,18 +198,19 @@ export async function gitCrosscheck(
     const hasBranch = branchCandidate !== "" && branchCandidate !== "unknown" && branchCandidate !== "HEAD";
 
     if (hasBranch) {
-      const checkFmt = await run(dir, ["check-ref-format", "--branch", branchCandidate]);
-      const verifyRef = checkFmt !== null
+      const dashBranch = branchCandidate.startsWith("-");
+      const checkFmt = dashBranch ? null : await run(dir, ["check-ref-format", "--branch", branchCandidate]);
+      const verifyRef = !dashBranch && checkFmt !== null
         ? await run(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branchCandidate}^{commit}`])
         : null;
 
-      if (checkFmt !== null && verifyRef !== null) {
+      if (!dashBranch && checkFmt !== null && verifyRef !== null) {
         ref = branchCandidate;
         refArg = `refs/heads/${branchCandidate}`;
       } else {
         ref = "HEAD";
         refArg = "HEAD";
-        notes.push(`Branch "${branchCandidate.slice(0, 60)}" was not found; commits of HEAD were read.`);
+        notes.push(`Branch "${cutForDisplay(branchCandidate, 60)}" was not found; commits of HEAD were read.`);
       }
     } else {
       ref = "HEAD";

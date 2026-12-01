@@ -78,6 +78,8 @@ One constant, three call sites, R19, tests.
 
 **Intent**: Replace the literal `"--no-optional-locks"` with `...GIT_SAFE_ARGS` and pass `env: gitSafeEnv()`. Keep their own timeouts, buffers, `cwd`, injectable `exec`. `listWorktrees` gets an optional last parameter `exec: typeof execFile = execFile` (same pattern as `listFiles`) so its arguments are testable. Do not reroute through `runGit`.
 
+Deviation (implementation, 2026-12-02): `listFiles` gets `GIT_SAFE_ARGS` but no `env`. The existing expectation `packages/cli/src/api.map.test.ts:503` pins its exact options object (`toEqual`), and AGENTS.md forbids changing it. `ls-files --cached --others --exclude-standard` reads no blob contents, so no lazy fetch can start; `-c protocol.allow=never` stays.
+
 #### 3. R19 in `gitCrosscheck`
 
 **File**: `packages/core/src/node/git.ts`
@@ -189,13 +191,13 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail with the old arguments and pass with GIT_SAFE_ARGS
-- [ ] 1.2 pnpm check exits 0
-- [ ] 1.3 Gate exits 0 or 2 with each item explained
+- [x] 1.1 New tests fail with the old arguments and pass with GIT_SAFE_ARGS
+- [x] 1.2 pnpm check exits 0
+- [x] 1.3 Gate exits 0 or 2 with each item explained
 
 #### Manual
 
-- [ ] 1.4 Orchestrator reads the diff
+- [x] 1.4 Orchestrator reads the diff
 
 ### Phase 2: Filter drivers and submodules in git status
 

@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, type execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { discoverRootSessions, projectDirFor, type SessionRoot } from "./discover.js";
+import { GIT_SAFE_ARGS } from "./git.js";
 import { listWorktrees, parseWorktreeList, sessionRoots } from "./worktrees.js";
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-wt-")));
@@ -121,6 +122,29 @@ describe("sessionRoots", () => {
     expect(r[1]?.dir).toBe(symlinkSecondary);
     expect(r[1]?.projectDir).toBe(projectDirFor(realSecondary, pd));
     expect(r[1]?.projectDir).not.toBe(projectDirFor(symlinkSecondary, pd));
+  });
+});
+
+describe("listWorktrees (injected exec)", () => {
+  it("passes GIT_SAFE_ARGS first and env with GIT_ALLOW_PROTOCOL blank", async () => {
+    let seen: readonly string[] = [];
+    let seenEnv: NodeJS.ProcessEnv | undefined;
+    const exec = ((_cmd: string, args: readonly string[], opts: { env?: NodeJS.ProcessEnv }, cb: (e: Error | null, out: string) => void) => {
+      seen = args;
+      seenEnv = opts.env;
+      cb(null, "");
+    }) as unknown as typeof execFile;
+    await listWorktrees("/x", exec);
+    expect([...seen.slice(0, GIT_SAFE_ARGS.length)]).toEqual([
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "log.showSignature=false",
+    ]);
+    expect(seenEnv?.GIT_ALLOW_PROTOCOL).toBe("");
   });
 });
 

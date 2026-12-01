@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  GIT_SAFE_ARGS,
   gitCrosscheck,
+  gitSafeEnv,
   parseLogNameStatus,
   parseStatusZ,
   runGit,
@@ -503,6 +505,130 @@ describe("read-only git (no optional locks)", () => {
       expect(readFileSync(idx).equals(before)).toBe(true);
       expect(statSync(idx).mtimeMs).toBe(mtime);
       expect(existsSync(join(repo, ".git", "index.lock"))).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("GIT_SAFE_ARGS and gitSafeEnv", () => {
+  it("keeps --no-optional-locks first and disables program-running config", () => {
+    expect(GIT_SAFE_ARGS).toEqual([
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "log.showSignature=false",
+    ]);
+  });
+
+  it("blanks GIT_ALLOW_PROTOCOL and sets GIT_NO_LAZY_FETCH", () => {
+    const env = gitSafeEnv();
+    expect(env.GIT_ALLOW_PROTOCOL).toBe("");
+    expect(env.GIT_NO_LAZY_FETCH).toBe("1");
+  });
+});
+
+describe("gitCrosscheck status flags", () => {
+  it("passes --ignore-submodules=dirty to git status", async () => {
+    let statusArgs: readonly string[] = [];
+    const fakeRun: RunGit = async (_dir, args) => {
+      const cmd = args[0] === "-c" ? args[2] : args[0];
+      if (cmd === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (cmd === "status") {
+        statusArgs = args;
+        return "";
+      }
+      return null;
+    };
+    await gitCrosscheck(
+      { dir: "/repo", branch: "unknown", startedAt: null, endedAtMs: 0, sessionFiles: [] },
+      fakeRun,
+    );
+    expect(statusArgs).toContain("--ignore-submodules=dirty");
+  });
+});
+
+describe("gitCrosscheck R19 inert branch names", () => {
+  it("does not pass a branch starting with - to git and falls back to HEAD", async () => {
+    const calls: string[][] = [];
+    const fakeRun: RunGit = async (_dir, args) => {
+      calls.push([...args]);
+      const cmd = args[0] === "-c" ? args[2] : args[0];
+      if (cmd === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (cmd === "status") return "";
+      if (cmd === "log") return "";
+      return null;
+    };
+    const res = await gitCrosscheck(
+      {
+        dir: "/repo",
+        branch: "-c=x",
+        startedAt: "2026-01-01T10:00:00Z",
+        endedAtMs: Date.parse("2026-01-01T11:00:00Z"),
+        sessionFiles: [],
+      },
+      fakeRun,
+    );
+    expect(res.ref).toBe("HEAD");
+    expect(calls.some((a) => a.includes("-c=x"))).toBe(false);
+    expect(calls.some((a) => a.includes("check-ref-format"))).toBe(false);
+  });
+
+  it("cuts a high-entropy missing-branch note without keeping an 8-character token prefix", async () => {
+    const token = "k7Qm2Lp9Vx4Rn8Tw1Zc6Yb3Hj5Df0Ga8Hs1JuPqZk7Qm2Lp9Vx4Rn8Tw1Zc6Yb3Hj5Df0G";
+    expect(token).toHaveLength(70);
+    const branch = `feature-${token}`;
+    const fakeRun: RunGit = async (_dir, args) => {
+      const cmd = args[0] === "-c" ? args[2] : args[0];
+      if (cmd === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
+      if (cmd === "status") return "";
+      if (cmd === "check-ref-format") return null;
+      if (cmd === "log") return "";
+      return null;
+    };
+    const res = await gitCrosscheck(
+      {
+        dir: "/repo",
+        branch,
+        startedAt: "2026-01-01T10:00:00Z",
+        endedAtMs: Date.parse("2026-01-01T11:00:00Z"),
+        sessionFiles: [],
+      },
+      fakeRun,
+    );
+    expect(res.ref).toBe("HEAD");
+    const note = res.notes.join("\n");
+    expect(note).toMatch(/was not found; commits of HEAD were read/);
+    expect(note).not.toContain(token.slice(0, 8));
+  });
+});
+
+describe("gitCrosscheck ignores core.fsmonitor from repo config", () => {
+  it("does not run a configured fsmonitor on status", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-fsmonitor-")));
+    try {
+      const git = (...a: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(repo, "f.txt"), "one\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "init");
+      writeFileSync(join(repo, "f.txt"), "two\n");
+      const marker = join(repo, "fsmonitor-ran");
+      execFileSync("git", ["-C", repo, "config", "core.fsmonitor", `touch ${marker}; false`], { stdio: "ignore" });
+      const res = await gitCrosscheck({
+        dir: repo,
+        branch: "main",
+        startedAt: null,
+        endedAtMs: 0,
+        sessionFiles: [],
+      });
+      expect(existsSync(marker)).toBe(false);
+      expect(res.available).toBe(true);
+      expect(res.notes).not.toContain("git status failed.");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
