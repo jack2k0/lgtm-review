@@ -1916,3 +1916,21 @@ describe("status-exit-owner (S-42)", () => {
     expect(run("pnpm test | grep FAIL; rg x", { exit: 1, output: "" }).status).toBe("failing");
   });
 });
+
+describe("status-chain-2 (S-53) phase 2: later operator masks discarded output", () => {
+  const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
+
+  test.each([
+    "pnpm test >/dev/null 2>&1 && echo ok || true",
+    "pnpm test >/dev/null 2>&1 && echo ok; true",
+    "pnpm test >/dev/null 2>&1 && echo ok\ntrue",
+  ])("%j is hidden", (cmd) => {
+    expect(run(cmd, { output: "" })).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test("a later pipe does not mask, and && echo ok without a later mask stays observed", () => {
+    expect(run("pnpm test >/dev/null 2>&1 && echo ok | cat", { output: "" }).status).toBe("checked");
+    expect(run("pnpm test >/dev/null 2>&1 && echo ok", { output: "" }).status).toBe("checked");
+  });
+});

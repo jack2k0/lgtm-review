@@ -153,8 +153,8 @@ schema: no
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass
+- [x] 2.2 pnpm check and gate
 
 ### Phase 3: a check that may not have run (R2) and isFilteredCheck (R5)
 

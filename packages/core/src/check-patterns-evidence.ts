@@ -39,10 +39,18 @@ function isCountOnly(seg: string): boolean {
   return false;
 }
 
-/** A shell operator that lets the check's own exit code through to the command's exit code, or not. */
+/**
+ * Masked when this segment's own op is `|`, or a later segment that is not the last has op `||`, `;` or `\n`.
+ * A later `|` binds tighter than and-or and cannot mask this check (`T && a | b`).
+ */
 function exitMasked(segs: readonly Segment[], i: number): boolean {
-  const op = (segs[i] as Segment).op;
-  return i < segs.length - 1 && (op === "|" || op === "||" || op === ";" || op === "\n");
+  const own = (segs[i] as Segment).op;
+  if (i < segs.length - 1 && own === "|") return true;
+  for (let j = i; j < segs.length - 1; j++) {
+    const op = (segs[j] as Segment).op;
+    if (op === "||" || op === ";" || op === "\n") return true;
+  }
+  return false;
 }
 
 /** A later segment is `wait`: a backgrounded check is waited for, and `wait` shows its exit code. */

@@ -1175,3 +1175,15 @@ describe("status-exit-owner (S-42)", () => {
     expect(findMaskedFailure(output) !== null).toBe(failing);
   });
 });
+
+describe("status-chain-2 (S-53) phase 2: later operator masks discarded output", () => {
+  test.each([
+    ["pnpm test >/dev/null 2>&1 && echo ok || true", true],
+    ["pnpm test >/dev/null 2>&1 && echo ok; true", true],
+    ["pnpm test >/dev/null 2>&1 && echo ok\ntrue", true],
+    ["pnpm test >/dev/null 2>&1 && echo ok | cat", false],
+    ["pnpm test >/dev/null 2>&1 && echo ok", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+});
