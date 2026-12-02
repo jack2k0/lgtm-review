@@ -1,10 +1,10 @@
 ---
 change_id: redact-after-collapse
 title: Multi-line redaction rules survive one-line display (S-46)
-status: implemented
+status: archived
 created: 2026-12-02
 updated: 2026-12-02
-archived_at: null
+archived_at: 2026-12-02T01:53:25Z
 ---
 
 ## Notes
