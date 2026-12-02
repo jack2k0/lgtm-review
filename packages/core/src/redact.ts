@@ -109,17 +109,28 @@ function redactPem(text: string, st: State): string {
 // ---------------------------------------------------------------- terminal escapes and control characters
 
 /**
- * Complete ESC-introduced sequences: CSI (`ESC [ ... final`), OSC ended by BEL or ST, charset designations
- * (`ESC ( B`, as printed by `tput sgr0`) and ST-terminated DCS/SOS/PM/APC strings. A bare ESC followed by a letter
- * is not a sequence and stays; the 8-bit C1 CSI (U+009B) is not handled. Unterminated strings are left to the control strip.
- * Every alternative starts at an ESC and scans to the next ESC at most, so the cost is linear.
+ * Complete ESC-introduced sequences: CSI (`ESC [ params [intermediate] final`), OSC ended by BEL or ST, charset
+ * designations (`ESC ( B`, as printed by `tput sgr0`) and ST-terminated DCS/SOS/PM/APC strings. A bare ESC followed by
+ * a letter is not a sequence and stays; the 8-bit C1 CSI (U+009B) is not handled. Unterminated strings are left to the
+ * control strip. CSI parameters are bounded and the intermediate byte excludes space, quotes, `-`, `.` and `/`, so a
+ * truncated CSI cannot swallow the first characters of the token behind it. Every alternative starts at an ESC and
+ * scans to the next ESC at most, so one pass costs linear time.
  */
-const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-9A-Za-z]|[PX^_][^\x1b]*\x1b\\)/g;
+const ANSI_RE = /\x1b(?:\[[0-?]{0,64}[!#%&]?[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-9A-Za-z]|[PX^_][^\x1b]*\x1b\\)/g;
+const ANSI_MAX_PASSES = 8;
 
-/** Removes complete terminal escape sequences; the input is returned as is when it holds no ESC. */
+/**
+ * Removes complete terminal escape sequences; the input is returned as is when it holds no ESC. Removal repeats
+ * (bounded) because a sequence nested in another one (`ESC [ ESC [ 0 m 31 m`) only becomes complete once the inner one is gone.
+ */
 export function stripAnsi(s: string): string {
-  if (!s.includes("\x1b")) return s;
-  return s.replace(ANSI_RE, "");
+  let cur = s;
+  for (let i = 0; i < ANSI_MAX_PASSES && cur.includes("\x1b"); i++) {
+    const next = cur.replace(ANSI_RE, "");
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
 }
 
 /**
@@ -728,7 +739,7 @@ function isNonLiteral(v: string, quoted: boolean, secretContext = false): boolea
  * a placeholder, a `<...>` placeholder, `${VAR}`, `$(cmd)`, `%(name)s` or a `{{ }}` template; anything else is
  * redacted (`"{{abc"`, `"${VAR}secret"`). Values without brackets follow `isNonLiteral`.
  */
-const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[^{}]*\}|\$\([^()]*\)|%\([A-Za-z_]\w*\)s|\{\{[\s\S]*\}\})$/;
+const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[A-Za-z_][\w.-]*\}|\$\([^()]*\)|%\([A-Za-z_]\w*\)s|(?:\{\{[^{}]*\}\}\s*)+)$/;
 
 function isNonLiteralQuotedSecret(v: string): boolean {
   if (!/[([{]/.test(v)) return isNonLiteral(v, true, true);
@@ -1951,10 +1962,62 @@ function normalizeJsonEscapes(text: string): string {
   });
 }
 
+const PLACEHOLDER_RE = /\[redacted(?::[A-Za-z0-9_-]+)?\]/g;
+const UNION_MIN_VALUE = 4;
+const UNION_MAX_VALUES = 2_000;
+const UNION_MAX_EATEN = 3;
+
+/** The text of `before` that `after` (a redaction of it) replaced by placeholders, found by aligning the text between placeholders. */
+function redactedValues(before: string, after: string): string[] {
+  const pieces = after.split(PLACEHOLDER_RE);
+  const values = new Set<string>();
+  let pos = 0;
+  if (!before.startsWith(pieces[0] as string)) return [];
+  pos = (pieces[0] as string).length;
+  for (let i = 1; i < pieces.length; i++) {
+    const piece = pieces[i] as string;
+    const last = i === pieces.length - 1;
+    let at: number;
+    if (last) at = before.length - piece.length;
+    else at = piece === "" ? pos : before.indexOf(piece, pos);
+    if (at < pos || !before.startsWith(piece, at)) {
+      // Misaligned (a rule rewrote text beside a secret): give up on the rest; the primary result stands.
+      break;
+    }
+    const v = before.slice(pos, at);
+    if (v.length >= UNION_MIN_VALUE && values.size < UNION_MAX_VALUES) values.add(v);
+    pos = at + piece.length;
+  }
+  return [...values];
+}
+
 export function redact(input: string, opts: RedactOptions = {}): RedactResult {
+  if (!input.includes("\x1b")) return redactCore(input, opts);
   // Terminal escape sequences are removed first: their residue (`[31m`, `]8;;url`) would break the word-boundary
   // lookbehind of the token rules, and a CSI in the middle of a token would split it.
-  input = stripAnsi(input);
+  const primary = redactCore(stripAnsi(input), opts);
+  // Fail closed: stripping a truncated or ambiguous sequence can glue its tail to the following token and hide it
+  // (`ESC [ AKIA...` reads as CSI `A` plus `KIA...`). The text with only the controls removed (how the text was
+  // redacted before ANSI stripping existed) is redacted too, and every value it redacted is redacted in the primary result.
+  const legacyInput = input.replace(DROPPED_CONTROL_CHARS_RE, "");
+  const legacy = redactCore(legacyInput, opts);
+  if (legacy.count === 0) return primary;
+  let { text, count } = primary;
+  for (const value of redactedValues(legacyInput, legacy.text)) {
+    // Stripping may have eaten the first characters of the value (the "final byte" of the sequence), so shorter tails are looked up too.
+    for (let k = 0; k <= UNION_MAX_EATEN && value.length - k >= UNION_MIN_VALUE; k++) {
+      const v = value.slice(k);
+      if (!text.includes(v)) continue;
+      const parts = text.split(v);
+      count += parts.length - 1;
+      text = parts.join(ph("secret"));
+      break;
+    }
+  }
+  return { text, count };
+}
+
+function redactCore(input: string, opts: RedactOptions): RedactResult {
   // A later rule can create the context an earlier one needs (e.g. `<user>` becoming a flag value), so the
   // pipeline is repeated until the text is stable; this is what makes the function idempotent. The normal case is
   // one productive round plus one that finds nothing.

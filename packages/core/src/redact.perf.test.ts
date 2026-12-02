@@ -332,13 +332,23 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     expect(trimPartialSecret(text)).toBe("cmd");
   });
   test.each([
-    ["unterminated CSI", "[" + "1;".repeat(MB / 4)],
-    ["unterminated OSC", "]8;;" + "x".repeat(MB / 2)],
-    ["many ESC openers", "]".repeat(MB / 4)],
+    ["unterminated CSI", "[" + "1;".repeat(MB / 2)],
+    ["unterminated OSC", "]8;;" + "x".repeat(MB)],
+    ["unterminated DCS", "P" + "x".repeat(MB)],
+    ["many ESC openers", "]\x1b".repeat(MB / 2)],
   ])("1 MB of ESC + %s", { timeout: 60_000 }, (_name, tail) => {
-    const text = `${String.fromCharCode(27)}${tail.split("").join(String.fromCharCode(27)).slice(0, MB)}`;
+    const text = "\x1b" + tail;
+    expect(text.length).toBeGreaterThanOrEqual(MB);
     const [ms] = bestTimes([() => void redact(text)]);
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(2_000);
+  });
+
+  test("1 MB unterminated CSI followed by a token", { timeout: 60_000 }, () => {
+    const tok = "gh" + "p_" + body(36, 32);
+    const text = "\x1b[" + "1;".repeat(MB / 2) + ` ${tok}`;
+    const [ms] = bestTimes([() => void redact(text)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(2_000);
+    expect(redact(text).text).not.toContain(tok.slice(4, 16));
   });
 
   test("a long unterminated CSI or OSC before a token does not hide it", () => {
@@ -346,6 +356,8 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     const E = String.fromCharCode(27);
     const r = redact(`${E}[${"1;".repeat(5_000)}\n${tok}`);
     expect(r.text).not.toContain(tok.slice(4, 16));
+    const r2 = redact(`${E}[${"1;".repeat(5_000)} ${tok}`);
+    expect(r2.text).not.toContain(tok.slice(4, 16));
     const o = redact(`${E}]8;;${"x".repeat(5_000)};${tok}`);
     expect(o.text).not.toContain(tok.slice(4, 16));
   });

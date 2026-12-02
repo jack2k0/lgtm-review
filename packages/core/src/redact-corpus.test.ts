@@ -355,7 +355,37 @@ describe("redact through ANSI wrappers", () => {
     const tok = "gh" + "p_" + body(36, 21);
     const r = redact(`${E}]8;;http://x/?t=${tok}${BEL}click${E}]8;;${BEL}`);
     expect(r.text).not.toContain(tok.slice(4, 16));
-    expect(r.text).toContain("click");
+    expect(r.text).toBe("click");
+    const pw = "hunter" + "2xyz9";
+    expect(redact(`${E}]8;;http://x/?t=${pw}${BEL}click${E}]8;;${BEL}`).text).toBe("click");
+  });
+
+  const T = {
+    ghp: "gh" + "p_" + body(36, 41),
+    akia: "AK" + "IA" + body(16, 42, UPPER_DIGIT),
+    sk: "sk" + "-proj-" + body(40, 43, B64URL),
+  };
+  const NESTED: Array<[string, string, string]> = [
+    ["CSI with two semicolons and a space", `${E}[1;1; ${T.ghp}`, T.ghp],
+    ["CSI and a space", `${E}[ ${T.ghp}`, T.ghp],
+    ["CSI with params glued to a token", `${E}[1;1;${T.ghp}`, T.ghp],
+    ["charset designation glued to a token", `${E}(${T.ghp}`, T.ghp],
+    ["CSI final byte eats a key char", `${E}[${T.akia}`, T.akia],
+    ["charset designation eats a key char", `${E}(${T.akia}`, T.akia],
+    ["CSI glued to sk-proj", `${E}[${T.sk}`, T.sk],
+    ["CSI and a quoted value", `${E}[31 "${T.akia}"`, T.akia],
+    ["CSI and a flag", `deploy ${E}[31 --password hunter2xyz9`, "hunter2xyz9"],
+    ["nested CSI", `${E}[${E}[0m31m${T.akia}`, T.akia],
+    ["OSC with a CSI inside", `${E}]8;;http://x${E}[0m${BEL}${T.akia}`, T.akia],
+  ];
+  test.each(NESTED)("%s", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text, JSON.stringify(r.text)).not.toContain(secret.slice(2, 14));
+    expect(r.text).toContain("[redacted");
+    expect(redact(r.text).text).toBe(r.text);
+  });
+  test("stripAnsi removes nested sequences", () => {
+    expect(stripAnsi(`${E}[${E}[0m31mx`)).toBe("x");
   });
 
   test("a bare ESC plus a letter is not a sequence", () => {
@@ -402,6 +432,23 @@ describe("quoted secret values that contain ( [ {", () => {
     ["template", `password: "{{ secrets.db }}"`],
     ["dotted env", `password: "process.env.DB_PASSWORD"`],
     ["command substitution", `password: "$(cat /run/secret)"`],
+  ])("%s stays", (_n, text) => {
+    expect(redact(text).text).toBe(text);
+  });
+
+  test.each([
+    ["template sequence", `password: "{{a}}hunter2xyz9{{b}}"`, "hunter2xyz9"],
+    ["templates around a literal", `password: "{{ x }}hunter2{{ y }}"`, "hunter2"],
+    ["reference with a default", `password: "\${DB_PASS:-p(ss)w0rd9}"`, "p(ss)w0rd9"],
+  ])("%s is redacted", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text).not.toContain(secret);
+    expect(r.text).toContain("[redacted:");
+  });
+  test.each([
+    ["{{ secrets.db }}", `password: "{{ secrets.db }}"`],
+    ["${DB_PASSWORD}", `password: "\${DB_PASSWORD}"`],
+    ["two templates", `password: "{{ a }} {{ b }}"`],
   ])("%s stays", (_n, text) => {
     expect(redact(text).text).toBe(text);
   });
