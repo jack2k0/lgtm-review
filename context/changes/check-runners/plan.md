@@ -76,14 +76,14 @@ schema: no
 
 #### Automated
 
-- [x] 3.1 New tests fail on the old code and pass
-- [x] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass — e8ec3c0
+- [x] 3.2 pnpm check and gate — e8ec3c0
 
 ### Phase 4: README and audit
 
 #### Automated
 
-- [ ] 4.1 pnpm check and gate
+- [x] 4.1 pnpm check and gate
 
 #### Manual
 
