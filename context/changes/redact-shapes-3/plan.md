@@ -41,12 +41,23 @@ Measured on `core/dist`: `.pgpass` lines, docker `"auth"`, `SSHPASS=`, `ldapsear
 ```gate
 allow: ^packages/core/src/(redact|index)(\.test|\.perf\.test)?\.ts$
 allow: ^packages/cli/src/(cli|export|summary|format|paths)(\.test)?\.ts$
-allow: ^packages/cli/src/redact-(corpus|multiline-corpus|outputs)\.test\.ts$
+allow: ^packages/cli/src/redact-(shapes-corpus|multiline-corpus|outputs)\.test\.ts$
+allow: ^packages/core/src/redact-corpus\.test\.ts$
+allow: ^packages/cli/src/api(\.test)?\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/(changes|archive)/redact-shapes-3/
 deps: no
 schema: no
 ```
+
+## Plan review (agy Neon, 2026-12-02): APPROVE WITH CHANGES, all findings accepted (`reviews/plan-review-agy.md`). These override the text above.
+
+1. Corpus files are `packages/core/src/redact-corpus.test.ts` and `packages/cli/src/redact-shapes-corpus.test.ts` (gate updated).
+2. Block scalars: the block branch runs before the blank-line skip (`password: |\n\n  V` redacted); the key must be at line start (optional `- `) with `:`; key indent measured with tab expansion at the key's own line; no cap (the walk is linear) — document it; blank lines stay as they are and are not counted; CRLF preserved; stop before a de-indented sibling; placeholder lines skipped.
+3. `.pgpass`: host = hostname/IP/`*` (no `/`), port = `*` or 1..65535 without leading zeros, `\:` escapes in fields 1-4, password may contain spaces. Negatives: `index.ts:42:5:err:msg`, a MAC, IPv6, `2026-12-02T09:04:42:a:b`.
+4. docker `"auth"`: base64 of length ≥ 12, `% 4 === 0`, decodes to text containing `:` (negative: `"auth": "basicAuthentication"`). htpasswd: `-b`, `-nb`, `-bn`, `-C <cost>`, quoted passwords. ldap: `-w<pw>`, `-w <pw>`, quotes, `ldappasswd -s`/`-a`, flag scan bounded to 300 chars and stopping at `; | & \n`; `grep -w` is not touched. `?key=`: runs after TOKEN_PATTERNS (`redact.test.ts:65` unchanged), case-insensitive, `=` allowed inside the value, `&amp;key=` and `\u0026key=`.
+5. P4 also plumbs `repoDirs` into `packages/cli/src/api.ts` (server mode) and worktree roots; replacement longest-first, deduped. P5 strips controls BEFORE redaction on every untrusted `formatText` field, before colouring; C1 and bidi controls included.
+6. Tests also: P2 benign negatives above; P4 symlinked `--dir` across `--list`, `--json`, `--summary`, `--export`; P5 a token split by NUL/ESC; P2/P3 adversarial inputs in `redact.perf.test.ts`.
 
 ## Progress
 

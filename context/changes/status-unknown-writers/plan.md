@@ -51,11 +51,21 @@ Only Edit, MultiEdit, Write and NotebookEdit are edits (`analyze.ts:63, 995`); t
 allow: ^packages/core/src/(parse|analyze|unknown-writers|index)(\.test)?\.ts$
 allow: ^packages/core/fixtures/sessions/mcp-edit\.(jsonl|labels\.json)$
 allow: ^packages/cli/README\.md$
+allow: ^packages/web/src/viewmodel(\.test)?\.ts$
 allow: ^context/(changes|archive)/status-unknown-writers/
 deps: no
 schema: no
 labels: new-only
 ```
+
+## Plan review (agy Neon, 2026-12-02): APPROVE WITH CHANGES, all findings accepted (`reviews/plan-review-agy.md`). These override the text above.
+
+1. `push_files`: add `push` to WEAK; the shape rule also looks one level into an array value (`files: [{path, content}]`). Phase 1 tests include `push_files`.
+2. An explicit `BUILTIN_TOOLS` skip set (Read, Write, Edit, MultiEdit, NotebookEdit, Bash, Grep, Glob, LS, WebFetch, WebSearch, TodoWrite, Task*, Agent, SendMessage, ExitPlanMode, BashOutput, KillShell, NotebookRead and every tool already handled); `isUnknownWriter` is only consulted outside EDIT_TOOLS/Bash. Negative tests: TodoWrite, Agent, SendMessage, an Edit without `file_path`.
+3. `packages/web/src/viewmodel.ts` `incompleteMarkers` (~129-135) learns the "(mcp edits may be incomplete)" suffix; added to the gate.
+4. Name rule: a STRONG word counts only with a file noun or with no object noun after it (`write`, `edit_file`, `apply_patch`, `replace_symbol_body`); `edit_issue`, `move_issue`, `append_comment` are not edits. The read veto is overridden only by the shape rule (`get_patch`, `get_edit_history` are not edits). Handle >2 `__` segments (tool part = after the second `__`) and camelCase acronyms (`createJSONFile`).
+5. Hook in the non-Bash branch (~1077): `files: []`, `doc: false`, `scratch: false`, `unknown: true`, via `noteEdit`. A `checked` prompt whose MCP write is covered by a later check does not get the suffix; only an uncovered MCP write makes the prompt `unchecked` with the suffix.
+6. Tests also: check launched before the MCP write finished → `unchecked` (S-54); docs edit + MCP write → `unchecked`, not docs-only; subagent MCP write before and after a main-thread check (writeShape survives subagent parsing); shape rule overriding the read veto.
 
 ## Progress
 
