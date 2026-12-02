@@ -87,9 +87,9 @@ schema: no
 
 #### Automated
 
-- [x] 1.1 Hash shared Turbo inputs
-- [x] 1.2 Execute and verify the fixed uncached check
-- [x] 1.3 Verify the full check and phase gate
+- [x] 1.1 Hash shared Turbo inputs — 09cef35
+- [x] 1.2 Execute and verify the fixed uncached check — 09cef35
+- [x] 1.3 Verify the full check and phase gate — 09cef35
 
 ### Phase 2: Gate decisions and lint boundaries
 
