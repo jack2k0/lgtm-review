@@ -102,4 +102,4 @@ schema: no
 
 #### Automated
 
-- [ ] 6.1 pnpm check and gate
+- [x] 6.1 pnpm check and gate
