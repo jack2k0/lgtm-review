@@ -1,10 +1,10 @@
 ---
 change_id: redact-shapes-3
 title: Redaction for .pgpass, docker auth, SSHPASS, -w/-b passwords, dckr_pat_, ?key=, .envrc (S-47)
-status: implemented
+status: archived
 created: 2026-12-02
 updated: 2026-12-02
-archived_at: null
+archived_at: 2026-12-02T08:46:24Z
 ---
 
 ## Notes
