@@ -7,7 +7,7 @@ import { GitView } from "./GitView";
 import { PromptTable } from "./PromptTable";
 import { SessionList } from "./SessionList";
 import { click, mount, press } from "./testing/dom";
-import { makePrompt, makeSession, makeSummary } from "./testing/fixtures";
+import { makeMap, makePlay, makePrompt, makeSession, makeSummary } from "./testing/fixtures";
 import { resolveToken, sessionStore } from "./token";
 
 const TOKEN = "t".repeat(32);
@@ -228,6 +228,74 @@ describe("escape one level up", () => {
       await mountAt(hash);
       await press("Escape", {}, document.body);
       expect(window.location.hash).toBe(hash);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("Escape in Play", () => {
+  const playHash = "#/session/s1/prompt/2/play";
+  const mapHash = "#/session/s1/prompt/2/map";
+  const mapPath = "api/sessions/s1/map?prompt=2";
+  const playPath = "api/sessions/s1/prompts/2/play";
+
+  async function mountPlay({ pending, mapError = false }: { pending?: "map" | "play"; mapError?: boolean } = {}): Promise<HTMLElement> {
+    const waiting = new Promise<Response>(() => {});
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (path === mapPath) {
+        if (mapError) return new Response(null, { status: 404 });
+        if (pending === "map") return waiting;
+        return Response.json(makeMap({ sessionId: "s1", prompt: 2 }));
+      }
+      if (path === playPath) {
+        if (pending === "play") return waiting;
+        return Response.json({ ...makePlay([{}]), sessionId: "s1", prompt: 2 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    window.history.replaceState(null, "", playHash);
+    return mount(<App token={TOKEN} />);
+  }
+
+  test.each(["map", "play"] as const)("returns to the prompt map while %s is loading", async (pending) => {
+    const input = document.createElement("input");
+    try {
+      const app = await mountPlay({ pending });
+      expect(app.querySelector('main [role="status"]')?.textContent).toBe("Loading…");
+      expect(app.querySelector("main a")?.getAttribute("href")).toBe(mapHash);
+
+      document.body.append(input);
+      input.focus();
+      expect((await press("Escape", {}, input)).defaultPrevented).toBe(false);
+      expect((await press("Escape", { ctrlKey: true }, document.body)).defaultPrevented).toBe(false);
+      expect(window.location.hash).toBe(playHash);
+
+      expect((await press("Escape", {}, document.body)).defaultPrevented).toBe(true);
+      expect(window.location.hash).toBe(mapHash);
+    } finally {
+      input.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("keeps the Play route when a visible map error precedes the Play response", async () => {
+    try {
+      const app = await mountPlay({ pending: "play", mapError: true });
+      expect(app.querySelector('main [role="alert"]')?.textContent).toContain("Not found");
+      expect((await press("Escape", {}, document.body)).defaultPrevented).toBe(false);
+      expect(window.location.hash).toBe(playHash);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("the loaded Play view handles Escape via Done", async () => {
+    try {
+      const app = await mountPlay();
+      expect(app.querySelector('button[aria-label="Done"]')).not.toBeNull();
+      expect((await press("Escape", {}, document.body)).defaultPrevented).toBe(true);
+      expect(window.location.hash).toBe(mapHash);
     } finally {
       vi.unstubAllGlobals();
     }

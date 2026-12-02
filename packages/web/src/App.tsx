@@ -15,8 +15,9 @@ import { escapeToList, type Show } from "./triage";
 import { lastListHref, parseRoute, routeHref, setLastListRoute, type Route } from "./viewmodel";
 
 /** Escape leaves this route for `href`, with the same field/modifier guard as the session page. */
-function useEscapeTo(href: string): void {
+function useEscapeTo(href: string, enabled = true): void {
   useEffect(() => {
+    if (!enabled) return;
     const on = (e: KeyboardEvent) => {
       if (!escapeToList(e)) return;
       e.preventDefault();
@@ -24,7 +25,7 @@ function useEscapeTo(href: string): void {
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
-  }, [href]);
+  }, [href, enabled]);
 }
 
 function Status<T>({ res, back, backLabel = "← Back to steps", children }: { res: Load<T>; back?: string; backLabel?: string; children: (data: T) => React.ReactNode }) {
@@ -83,10 +84,13 @@ function MapRoute({ token, id, index }: { token: string | null; id: string; inde
 function PlayRoute({ token, id, index, beat }: { token: string | null; id: string; index: number; beat: number }) {
   const mapRes = useLive<ImportMapResponse>((e, s) => fetchImportMap(token, id, index, e, s), `m:${id}:${index}`);
   const playRes = useLive<PlayResponse>((e, s) => fetchPlay(token, id, index, e, s), `p:${id}:${index}`);
+  const mapHref = routeHref({ kind: "map", id, index });
+  const loading = mapRes.state === "loading" || (mapRes.state === "ok" && playRes.state === "loading");
+  useEscapeTo(mapHref, loading);
   return (
-    <Status res={mapRes} back={routeHref({ kind: "map", id, index })} backLabel="← Back to map">
+    <Status res={mapRes} back={mapHref} backLabel="← Back to map">
       {(mapData) => (
-        <Status res={playRes} back={routeHref({ kind: "map", id, index })} backLabel="← Back to map">
+        <Status res={playRes} back={mapHref} backLabel="← Back to map">
           {(playData) => (
             <PlayView sessionId={id} map={mapData} play={playData} initialBeat={beat} />
           )}

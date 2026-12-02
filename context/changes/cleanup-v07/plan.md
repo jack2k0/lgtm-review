@@ -2,14 +2,14 @@
 
 ## Overview
 
-Make pack smoke and synthetic demo work with an underscore in the temporary path, show a coherent result for a filtered check with no match, and refresh a running web app's token when a new fragment arrives. Resolve the display issues deferred from S-53 and S-46. The route-level Escape requirement conflicts with an existing test, so the five independent fixes can proceed while that item awaits disposition.
+Make pack smoke and synthetic demo work with an underscore in the temporary path, show a coherent result for a filtered check with no match, and refresh a running web app's token when a new fragment arrives. Resolve the display issues deferred from S-53 and S-46. Allow Escape while Play is loading under the owner-approved contract, with the loaded view and error states retaining their established behavior.
 
 ## Current state and decisions
 
 - The six R16 call sites use a slash-and-dot-only encoder. Core already exports `projectDirFor(cwd, projectsDir)` through its built Node entry point. The npm pack smoke runs after the CLI build and its core dependency. The demo already requires a build.
 - R21 already records a neutral check verdict in `analyze.ts`. The detail test at `analyze.test.ts:1960` requires `Run pnpm test -> no result`, `exitCode: null`, and `passed: null`. The action inherits the filter's error flag, so Steps and HTML export can also show “failed”. Treat the tolerated filter result as a completed action and keep the neutral check verdict.
 - R22 token initialization resolves `#k=` only in `main.tsx`. `App.tsx` parses subsequent hashes as routes, and `LiveView.tsx` stops retrying after an initial 403. Token rotation must reset the routed view's request lifecycle.
-- R22 Escape already works in the loaded `PlayView.tsx`, with a unit test at `play.test.tsx:131`. `ui-nav.test.tsx:73` mounts the route with a 404 and explicitly expects Escape to leave the Play hash intact. A route-wide handler would fail that expectation. AGENTS requires stopping at this conflict and reporting it with evidence. A deferred Escape phase records the exact behavior to revisit after an owner decision.
+- R22 Escape already works in the loaded `PlayView.tsx`, with a unit test at `play.test.tsx:131`. `ui-nav.test.tsx:73` mounts the route with a 404 and explicitly expects Escape to leave the Play hash intact. A route-wide handler would fail that expectation. The owner chose to preserve this behavior and limit the route shortcut to the visible loading state.
 - The S-53 chain fixture at `analyze.test.ts:2045` asserts status only for `pnpm test || pnpm lint`. A status reason can describe the recorded shell outcome without asserting which check ran. Keep the existing distinction between alternative chains and sequential `&&` checks.
 - The S-53 masked failure tests deliberately accept free-form positive counts, standard failure summaries, and count signals still legible after tail redaction. Scope the fix to recognizable passing-test reporter lines. Keep their earlier or later independent failure evidence.
 - The export's existing `redactions` result counts export-time replacements and is consumed by the CLI. Keep that contract and report the count of explicit redaction markers shown in the HTML body separately in the banner, including markers applied in core.
@@ -100,19 +100,22 @@ Make pack smoke and synthetic demo work with an underscore in the temporary path
 - Add an export-renderer test with both an already redacted field and a renderer-redacted field, duplicate visible renderings, and an omitted field. Assert the exact banner marker count and the existing export-time replacement counter.
 - Run `pnpm --filter lgtm-review exec vitest run src/export-html.test.ts`. The existing redaction/escaping corpus must also pass in `pnpm check`.
 
-## Deferred requirement — Escape while Play is loading or has errored
+## Phase 7 — Return to the prompt map while Play is loading
 
-**Candidate files after an explicit decision** `packages/web/src/App.tsx`, `packages/web/src/PlayView.tsx`, `packages/web/src/ui-nav.test.tsx`, `packages/web/src/play.test.tsx`.
+**Files** `packages/web/src/App.tsx`, `packages/web/src/ui-nav.test.tsx`.
 
-- The literal R22 fix would add guarded Escape to the Play route while its map or play request is loading or failed. The destination is the same prompt map as the visible Back to map link. A loaded Play view already uses Escape for its Done behavior. A route-wide fix would need one owner for each keyboard event.
-- The existing passing test “Play does not take the one-level-up handler” exercises the 404 state and requires the opposite outcome. Preserve that assertion and halt this requirement under AGENTS. The owner can accept loaded Play behavior as satisfying the item or explicitly supersede the 404 expectation before a separate phase proceeds.
-- To verify the current user-visible behavior without altering the existing contract, add or run an independent loaded-route test, using successful synthetic map and play responses, that presses Escape and sees `#/session/s1/prompt/2/map`. Treat the pre-existing pure handler unit test as supporting evidence.
+**Contract** While Play shows its loading screen, unmodified Escape outside editable fields follows the visible Back to map link to the current prompt's map. This covers a pending map request, or a ready map while the Play response is pending. On a visible error, including a 404, Escape leaves the route in place and the Back to map link remains available. Once Play renders, its own Done handler owns Escape and the existing beat navigation stays in place.
+
+#### Automated verification
+
+- Add jsdom regressions for a pending map, pending Play data after loading the map, a visible map error with pending Play data, and the mounted Play view's Escape behavior.
+- Keep the existing 404 and keyboard guard assertions. Run the focused Play and navigation suites and the full project check.
 
 ## Verification and review
 
 - In each phase's worktree, start with `pnpm install --frozen-lockfile`, add unit or integration regression coverage that fails before the fix, run `pnpm check` and `node scripts/gate.mjs --base main --plan context/changes/cleanup-v07/plan.md` before committing. Quote the last check lines and the full gate block. Investigate exit 1 and explain each exit 2 item.
 - Phases 2–4 touch High-tier status paths. The orchestrator runs `node scripts/audit/compare.mjs --cli <built-cli> --json` for the parent and phase result against the same eligible corpus and cutoff. Use the private aggregate transition comparison from prior status work if available, or compare paired prompts locally by session id and prompt uuid with only transition cells and counts printed. Keep temporary row-level data outside the workspace in private temporary storage, and remove it after comparison. Record corpus counts, variants and transition aggregates only in `context/changes/cleanup-v07/reviews/audit.md`.
-- The highest tier is High. The gate allowlist below covers Phases 1–6. Extend it for the next active phase before beginning later work. Have two different-model reviewers cross-verify each Important finding, resolve every ledger item, then run the orchestrator and merge gates according to REVIEW.md. Keep the review and audit ledger files in the scoped change directory. The owner approved banner-only updates in the six HTML golden exports for Phase 6. Existing labels, other golden text, unrelated test expectations, schema and dependencies are outside the allowed edit surface.
+- The highest tier is High. The gate allowlist below covers Phases 1–7. Have two different-model reviewers cross-verify each Important finding, resolve every ledger item, then run the orchestrator and merge gates according to REVIEW.md. Keep the review and audit ledger files in the scoped change directory. The owner approved banner-only updates in the six HTML golden exports for Phase 6. Existing labels, other golden text, unrelated test expectations, schema and dependencies are outside the allowed edit surface.
 
 ```gate
 allow: ^scripts/(smoke-pack|build-demo)\.mjs$
@@ -184,3 +187,10 @@ schema: no
 
 - [x] 6.1 Add an export-renderer test that verifies marker and replacement counts.
 - [x] 6.2 Run the export-renderer tests and the redaction/escaping corpus.
+
+### Phase 7 — Return to the prompt map while Play is loading
+
+#### Automated
+
+- [x] 7.1 Verify Escape and its guards for a pending map or pending Play response with a ready map.
+- [x] 7.2 Verify the visible error and loaded Play behavior alongside the existing 404 test.
