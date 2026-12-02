@@ -1731,6 +1731,18 @@ export function flatRedacted(input: string, opts: RedactOptions = {}): string {
   return collapseWs(input);
 }
 
+/**
+ * Keep line breaks unless flattening finds more secrets (fail closed).
+ * `--json` and other newline-preserving outputs use this so a heredoc stays a heredoc, while
+ * `"password":\n"V"` still redacts.
+ */
+export function redactKeepBreaks(input: string, opts: RedactOptions = {}): RedactResult {
+  const kept = redact(input, opts);
+  if (!HAS_BREAK.test(input)) return kept;
+  const flattened = redactThenFlat(input, opts);
+  return flattened.count > kept.count ? flattened : kept;
+}
+
 /** Escaping is removed one level at a time; a level whose redaction finds nothing still drives the next level. */
 function decodeLoop(plain: RedactResult, opts: RedactOptions): RedactResult {
   let best = plain;

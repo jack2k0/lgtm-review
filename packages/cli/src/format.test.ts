@@ -236,4 +236,28 @@ describe("multi-line secret in the first prompt (S-46)", () => {
     expect(json).toContain("[redacted");
     expect(() => Analysis.parse(JSON.parse(json))).not.toThrow();
   });
+
+  test("a heredoc command in --json keeps its newlines", () => {
+    const command = `cat <<EOF\napi_keys:\n  - ${v}\nEOF`;
+    const out = redactAnalysis(
+      { dir: "/r", sessions: [session("abcdef123456", "2026-01-01T00:00:00Z", { title: "t", prompts: [{ ...s.prompts[0]!, text: command }] })] },
+      { usernames: [], repoDir: "/r" },
+    );
+    const text = out.sessions[0]?.prompts[0]?.text ?? "";
+    expect(text).toContain("<<EOF");
+    expect(text).toMatch(/[\r\n\u2028\u2029]/);
+    expect(JSON.stringify(out)).not.toContain(v);
+  });
+
+  test(`pretty JSON "password":\\n"V" in a --json field is still redacted`, () => {
+    const v = "Hunter2" + "Xyz9Qk";
+    const text = `"password":\n"${v}"`;
+    const out = redactAnalysis(
+      { dir: "/r", sessions: [session("abcdef123456", "2026-01-01T00:00:00Z", { title: "t", prompts: [{ ...s.prompts[0]!, text }] })] },
+      { usernames: [], repoDir: "/r" },
+    );
+    const blob = JSON.stringify(out);
+    expect(blob).not.toContain(v);
+    expect(blob).toContain("[redacted");
+  });
 });

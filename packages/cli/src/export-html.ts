@@ -1,4 +1,4 @@
-import { isEnvFilePath, redact, redactThenFlat } from "@lgtm/core";
+import { isEnvFilePath, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { FileChange, FileDiff, Hint, PromptAnalysis, PromptDetail, RedactOptions, Recommendation, SessionAnalysis, Severity, Status, Step, TimeSplit } from "@lgtm/core";
 import { inheritedInfo, inheritedOthers } from "./format.js";
 import { EXPORT_CSS } from "./export-css.js";
@@ -112,7 +112,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
   /** Redacted (not yet escaped) text; the count is added by the caller that actually uses the result. */
   const red = (s: string, extra: RedactOptions = {}): { text: string; count: number } => {
     const stripped = stripDroppedControls(s);
-    return stripped === "" ? { text: "", count: 0 } : redact(stripped, { ...opts.redact, ...extra });
+    return stripped === "" ? { text: "", count: 0 } : redactKeepBreaks(stripped, { ...opts.redact, ...extra });
   };
   /** Redacted and escaped text for a text node. */
   const t = (s: string): string => {

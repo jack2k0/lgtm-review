@@ -1,4 +1,4 @@
-import { cutForDisplay, inheritedSource, redact as coreRedact, redactThenFlat } from "@lgtm/core";
+import { cutForDisplay, inheritedSource, redact as coreRedact, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
 import { osUsernames } from "./export.js";
 
@@ -59,8 +59,7 @@ export function redactAnalysis(
         return val;
       }
       if (val === "") return "";
-      if (/[\r\n\u2028\u2029]/.test(val)) return redactThenFlat(val, currentOpts).text;
-      return coreRedact(val, currentOpts).text;
+      return redactKeepBreaks(val, currentOpts).text;
     }
     if (Array.isArray(val)) {
       return val.map((item) => redactValue(item, key, currentOpts));

@@ -5,7 +5,7 @@
  */
 
 import type { PromptAnalysis, PromptDetail } from "./schema.js";
-import { cutForDisplay, redact, type RedactOptions } from "./redact.js";
+import { cutForDisplay, redactKeepBreaks, type RedactOptions } from "./redact.js";
 
 /** Bump when the system prompt or the condensed input shape changes. Part of the cache key. */
 export const TITLE_PROMPT_VERSION = "1";
@@ -112,7 +112,7 @@ function repoRelative(path: string, root: string | undefined): string | null {
 function pushField(lines: string[], raw: string, opts: RedactOptions): void {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (normalized.trim() === "") return;
-  const text = redact(normalized, opts).text;
+  const text = redactKeepBreaks(normalized, opts).text;
   if (text.trim() === "") return;
   lines.push(text);
 }
@@ -133,7 +133,7 @@ function cutLines(s: string, max: number): string {
  * Condensed, redacted model input for one prompt.
  * Each field is redacted on its own (prompt text, then up to 25 step titles, then up to 20 changed file paths),
  * the fields are joined with newlines, and a partial last line past 2000 characters is dropped.
- * Only `redact().text` is returned. `detail` contributes step titles and nothing else.
+ * Only `redactKeepBreaks().text` is returned. `detail` contributes step titles and nothing else.
  */
 export function condenseForTitle(prompt: PromptAnalysis, detail: PromptDetail | null, rootOrOpts?: string | RedactOptions): string {
   const opts = titleRedactOptions(rootOrOpts);
