@@ -1,10 +1,10 @@
 ---
 change_id: check-runners
 title: More test runners count as checks (S-50)
-status: implemented
+status: archived
 created: 2026-12-02
 updated: 2026-12-02
-archived_at: null
+archived_at: 2026-12-02T09:08:43Z
 ---
 
 ## Notes
