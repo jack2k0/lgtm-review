@@ -1,6 +1,6 @@
 import { splitSegments, stripHeredocs } from "./check-patterns-segments.js";
-import { stripRedirects } from "./check-patterns-scope.js";
-import { matchSegment, normalizeFirstToken, stripPrefixes, tokens, unquote, type RepoScripts } from "./check-patterns-classify.js";
+import { quotedTokens, stripRedirects } from "./check-patterns-scope.js";
+import { matchSegment, normalizeFirstToken, stripPrefixes, unquote, type RepoScripts } from "./check-patterns-classify.js";
 
 /**
  * What a command does to the working tree, in segment order (S-37, F4): it reverts edits
@@ -94,7 +94,7 @@ export function treeOps(command: string, repo?: RepoScripts): TreeOp[] {
     for (const seg of splitSegments(stripHeredocs(command))) {
       const s = normalizeFirstToken(stripPrefixes(seg.text));
       if (GIT.test(s)) {
-        const op = gitOp(stripRedirects(tokens(s).map(unquote)));
+        const op = gitOp(stripRedirects(quotedTokens(s).map(unquote)));
         if (op !== null) out.push(op);
       } else if (matchSegment(seg.text, repo)) out.push({ kind: "check" });
     }

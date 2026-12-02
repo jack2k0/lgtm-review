@@ -5,7 +5,6 @@ import {
   valsOf,
   normalizeFirstToken,
   stripPrefixes,
-  tokens,
   unquote,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
@@ -332,6 +331,39 @@ function namedPackages(toks: readonly string[]): string[] | null {
 }
 
 /**
+ * Split on whitespace while keeping a quoted span as one token (quotes stay so `unquote` still works).
+ * Inside double quotes only `\"` is an escape; an unterminated quote takes the rest of the string.
+ */
+export function quotedTokens(s: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i] as string)) i++;
+    if (i >= s.length) break;
+    let tok = "";
+    let quote: "'" | '"' | null = null;
+    while (i < s.length) {
+      const c = s[i] as string;
+      if (quote === null) {
+        if (/\s/.test(c)) break;
+        if (c === "'" || c === '"') quote = c;
+        tok += c;
+        i++;
+      } else if (quote === '"' && c === "\\" && s[i + 1] === '"') {
+        tok += '\\"';
+        i += 2;
+      } else {
+        tok += c;
+        i++;
+        if (c === quote) quote = null;
+      }
+    }
+    if (tok !== "") out.push(tok);
+  }
+  return out;
+}
+
+/**
  * Like `checkScope`, but tells a root-level run (`"whole"`: a root run, `-r`, a glob, a script, CI) from a
  * check that selects a package by name, which cannot be placed without the file system (`"unplaced"`).
  */
@@ -346,7 +378,7 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
     for (const seg of splitSegments(stripHeredocs(command))) {
       for (let i = 0; i < seg.opens; i++) outerPrefixes.push(prefix);
       const s = normalizeFirstToken(stripPrefixes(seg.text));
-      const toks = stripRedirects(tokens(s).map(unquote));
+      const toks = stripRedirects(quotedTokens(s).map(unquote));
       const head = toks[0];
       if (head === "cd" || head === "pushd") {
         const arg = toks[1];

@@ -717,6 +717,36 @@ describe("checkScope", () => {
   });
 });
 
+describe("quoted option values are not scope roots (S-43)", () => {
+  test("vitest -t 'a b' is the cwd", () => {
+    expect(checkScope("vitest -t 'a b'")).toEqual(["."]);
+  });
+
+  test("pytest -k \"a and b\" is the cwd", () => {
+    expect(checkScope('pytest -k "a and b"')).toEqual(["."]);
+  });
+
+  test("an attached --flag=\"a b\" is the cwd", () => {
+    expect(checkScope('vitest --testNamePattern="a b"')).toEqual(["."]);
+    expect(checkScope('pytest -k="a and b"')).toEqual(["."]);
+  });
+
+  test("an unterminated quote fails safe as the cwd", () => {
+    expect(checkScope("vitest -t 'a b")).toEqual(["."]);
+    expect(checkScope('pytest -k "a and b')).toEqual(["."]);
+  });
+
+  test("a real path argument still scopes", () => {
+    expect(checkScope("vitest -t 'a b' src/math")).toEqual(["src/math"]);
+    expect(checkScope('pytest -k "a and b" tests/unit')).toEqual(["tests/unit"]);
+  });
+
+  test("a quoted restore --source value is not a path", () => {
+    expect(treeOps("git restore --source 'a b' src/a.ts")).toEqual([{ kind: "revert", paths: ["src/a.ts"] }]);
+    expect(treeOps('git restore --source="a b" src/a.ts')).toEqual([{ kind: "revert", paths: ["src/a.ts"] }]);
+  });
+});
+
 describe("status-accuracy-7 stripHeredocs forms", () => {
   test("backslash delimiter is recognised", () => {
     expect(stripHeredocs("cat <<\\EOF\nbody\nEOF\npnpm check")).toBe("cat <<\\EOF\npnpm check");
