@@ -87,4 +87,4 @@ schema: no
 
 #### Manual
 
-- [ ] 4.2 Orchestrator records the real-log audit
+- [x] 4.2 Orchestrator records the real-log audit
