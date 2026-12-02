@@ -69,15 +69,15 @@ schema: no
 
 #### Automated
 
-- [x] 2.1 New tests fail on the old code and pass
-- [x] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass — 38cf379
+- [x] 2.2 pnpm check and gate — 38cf379
 
 ### Phase 3: rspec, mix, swift, ctest, bazel, phpunit
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass
+- [x] 3.2 pnpm check and gate
 
 ### Phase 4: README and audit
 

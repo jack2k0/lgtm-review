@@ -541,6 +541,11 @@ function isRunnerNoRun(s: string, toks: string[]): boolean {
   if (/^nox(?:\s|$)/.test(s)) return own.slice(1).some((t) => NOX_NO_RUN_FLAGS.has(t));
   if (/^mocha(?:\s|$)/.test(s)) return own.slice(1).some((t) => MOCHA_NO_RUN_FLAGS.has(t) || t.startsWith("--list-"));
   if (/^playwright\s+test\b/.test(s)) return own.slice(1).some((t) => t === "--ui" || t.startsWith("--ui-"));
+  if (/^rspec(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "-v");
+  if (/^swift\s+test\b/.test(s)) return own.slice(2).some((t) => t === "-l" || t === "--list-tests" || t === "--build-tests" || t === "--show-codecov-path") || own[2] === "list";
+  if (/^ctest(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "-N" || t === "--show-only" || t.startsWith("--show-only=") || t.startsWith("--help"));
+  if (/^(?:bazel|bazelisk)\s/.test(s)) return own.slice(1).includes("--nobuild");
+  if (/^(?:php\s+(?:-\S+\s+)*(?:\S*\/)?)?phpunit(?:\s|$)/.test(s)) return own.slice(1).some((t) => t.startsWith("--list-") || t === "--generate-configuration" || t === "--migrate-configuration" || t === "--check-version");
   return false;
 }
 
@@ -730,7 +735,10 @@ export const SIMPLE_RES: RegExp[] = [
   /^dotnet\s+(?:test|build)\b/,
   /^(?:python3?(?:\.\d+)?\s+(?:-\S+\s+)*)?(?:\S*\/)?manage\.py\s+test\b/,
   /^(?:bats|shellcheck|hadolint)(?:\s|$)/,
-  /^(?:tox|nox|mocha)(?:\s|$)/,
+  /^(?:tox|nox|mocha|rspec|ctest)(?:\s|$)/,
+  /^(?:mix|swift)\s+test(?:\s|$)/,
+  /^(?:bazel|bazelisk)\s+(?:--[\w-]+=\S+\s+)*test(?:\s|$)/,
+  /^(?:php\s+(?:-\S+\s+)*(?:\S*\/)?)?phpunit(?:\s|$)/,
   /^playwright\s+test\b/,
   /^cypress\s+run\b/,
   /^gh\s+pr\s+checks\b/,

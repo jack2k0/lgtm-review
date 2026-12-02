@@ -1701,3 +1701,160 @@ describe("check-runners (S-50) phase 2: tox, nox, mocha, playwright, cypress", (
     expect(checkScope("cypress run -k abc123secret")).toEqual(["."]);
   });
 });
+
+describe("check-runners (S-50) phase 3: rspec, mix, swift, ctest, bazel, phpunit", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "rspec",
+    "rspec spec/models",
+    "bundle exec rspec",
+    "bin/rspec spec/a_spec.rb:12",
+    "docker compose exec web bundle exec rspec",
+    "docker exec web sh -c \"bundle exec rspec\"",
+    "mix test",
+    "mix test test/a_test.exs:10",
+    "MIX_ENV=test mix test --trace",
+    "swift test",
+    "swift test --filter FooTests",
+    "swift test --package-path sub",
+    "ctest",
+    "ctest --test-dir build",
+    "ctest -R x -j8 --output-on-failure",
+    "bazel test //...",
+    "bazelisk test //x:y",
+    "bazel --output_base=/tmp/b test //...",
+    "phpunit",
+    "vendor/bin/phpunit",
+    "php vendor/bin/phpunit tests/Unit",
+    "phpunit --filter testFoo",
+  ])("runner is a check: %s", (c) => {
+    expect(isCheck(c)).toBe(true);
+  });
+
+  test.each([
+    "echo rspec",
+    "cat spec.rb",
+    "rspec -v",
+    "rspec --version",
+    "rspec --help",
+    "rspec --init",
+    "rspec --dry-run",
+    "mix test.coverage",
+    "mix tests",
+    "mix compile",
+    "mix deps.get",
+    "mix test --help",
+    "swift build",
+    "swift package resolve",
+    "swift test --list-tests",
+    "swift test -l",
+    "swift test list",
+    "swift test --build-tests",
+    "swift test --show-codecov-path",
+    "swift test --help",
+    "ctest -N",
+    "ctest --show-only",
+    "ctest --show-only=json-v1",
+    "ctest --help",
+    "ctest --help-command add_test",
+    "ctest --version",
+    "cmake --build build",
+    "bazel build //...",
+    "bazel run //x:test",
+    "bazel query //...",
+    "bazel coverage //...",
+    "bazel test --nobuild //...",
+    "bazel test --help",
+    "bazel --batch test",
+    "bazel info",
+    "phpunit --list-tests",
+    "phpunit --list-suites",
+    "phpunit --list-groups",
+    "phpunit --list-tests-xml out.xml",
+    "phpunit --version",
+    "phpunit --help",
+    "phpunit --generate-configuration",
+    "phpunit --migrate-configuration",
+    "phpunit --check-version",
+    "vendor/bin/phpunit --list-tests",
+    "rake spec",
+    "rails test",
+    "composer test",
+    "pest",
+    "php artisan test",
+    "docker compose exec web mix compile",
+  ])("not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    "rspec",
+    "bundle exec rspec",
+    "mix test",
+    "swift test",
+    "ctest",
+    "bazel test //...",
+    "phpunit",
+    "php vendor/bin/phpunit",
+  ])("family is test: %s", (c) => {
+    expect(checkFamilies(c)).toEqual({ families: ["test"], aggregate: false });
+  });
+
+  test.each([
+    ["rspec", ["."]],
+    ["rspec spec/models spec/a_spec.rb", ["spec/models", "spec/a_spec.rb"]],
+    ["rspec spec/a_spec.rb:12", ["spec/a_spec.rb"]],
+    ["rspec spec/a_spec.rb[1:2]", ["spec/a_spec.rb"]],
+    ["rspec -e foo --format documentation spec/b_spec.rb", ["spec/b_spec.rb"]],
+    ["bundle exec rspec spec/models", ["spec/models"]],
+    ["mix test", ["."]],
+    ["mix test test/a_test.exs:10", ["test/a_test.exs"]],
+    ["mix test --only slow test/b", ["test/b"]],
+    ["swift test", ["."]],
+    ["swift test --filter FooTests", ["."]],
+    ["swift test --package-path sub", ["sub"]],
+    ["ctest", ["."]],
+    ["ctest -R x -j8", ["."]],
+    ["ctest --test-dir build", ["build"]],
+    ["bazel test //...", ["."]],
+    ["bazel test //pkg/...", ["pkg"]],
+    ["bazel test //pkg:t -//pkg/slow:t", ["pkg"]],
+    ["bazelisk test //a/b:c //d:e", ["a/b", "d"]],
+    ["bazel --output_base=/tmp/b test //x/y:z", ["x/y"]],
+    ["bazel test @ext//:t", null],
+    ["phpunit", ["."]],
+    ["phpunit tests/Unit", ["tests/Unit"]],
+    ["vendor/bin/phpunit tests/Unit/FooTest.php", ["tests/Unit"]],
+    ["php vendor/bin/phpunit -c app/phpunit.xml.dist", ["app"]],
+    ["phpunit --filter testFoo", ["."]],
+  ])("scope %s", (c, roots) => {
+    expect(checkScope(c)).toEqual(roots);
+  });
+
+  test("a container run keeps the inner roots; a workdir makes it whole", () => {
+    expect(checkScope("docker compose exec web bundle exec rspec spec/models")).toEqual(["spec/models"]);
+    expect(checkScope("docker compose exec -w /app web bundle exec rspec spec/models")).toBeNull();
+  });
+
+  test.each([
+    ["  1) Failure:\n\nFAILURES!\nTests: 5, Assertions: 7, Failures: 1.\n", true],
+    ["ERRORS!\nTests: 5, Assertions: 7, Errors: 2.\n", true],
+    ["Tests: 5, Assertions: 7, Failures: 1.\n", true],
+    ["Tests: 5, Assertions: 7, Failures: 0, Errors: 1.\n", true],
+    ["Test Suite 'FooTests' failed at 2026-01-01 10:00:00.000.\n", true],
+    ["\u001b[31mTest Suite 'All tests' failed at 2026-01-01 10:00:00.000.\u001b[0m\n", true],
+    ["✘ Test run with 3 tests in 1 suite failed after 0.002 seconds with 1 issue.\n", true],
+    ["Test run with 3 tests in 1 suite failed after 0.002 seconds with 1 issue.\n", true],
+    ["Tests: 5, Assertions: 7, Failures: 0.\n", false],
+    ["OK (5 tests, 7 assertions)\n", false],
+    ["Tests: 5, Assertions: 7, Skipped: 10.\n", false],
+    ["the output said FAILURES! once, long ago\n", false],
+    ["Test Suite 'All tests' passed at 2026-01-01 10:00:00.000.\n", false],
+    ["✔ Test run with 3 tests in 1 suite passed after 0.001 seconds.\n", false],
+    ["see: Test run with 3 tests failed in the CI docs\n", false],
+    ["note: Test Suite 'X' failed at earlier\n", false],
+  ])("signal %j", (output, failing) => {
+    expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+});

@@ -143,6 +143,11 @@ const MOCHA_OPTS = new Set("--spec --require -r --config --grep -g --reporter -R
 const PLAYWRIGHT_OPTS = new Set("-c --config -g --grep -j --workers --project --reporter --shard --retries --timeout --max-failures --output --repeat-each --grep-invert --global-timeout --tsconfig --trace --ui-host --ui-port".split(" "));
 const CYPRESS_OPTS = new Set("-b --browser -s --spec -P --project -c --config -C --config-file -e --env -t --tag --group --ci-build-id -k --key --record-key -r --reporter -o --reporter-options --port --testing-type".split(" "));
 const TEST_FILE_EXTS = [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx"];
+const RSPEC_OPTS = new Set("-e --example -t --tag -r --require -I -O --options -f --format -o --out -P --pattern --exclude-pattern --default-path --seed --order --example-matches --backtrace-exclusion-pattern".split(" "));
+const MIX_OPTS = new Set("--only --exclude --include --seed --max-failures --partitions --slowest --timeout --formatter --exit-status --color --profile-require".split(" "));
+const SWIFT_OPTS = new Set("--filter --skip -c --configuration --parallel --num-workers --build-path --package-path --scratch-path --xunit-output --sanitize --jobs -j --vfs-overlay".split(" "));
+const CTEST_OPTS = new Set("-R -E -L -LE -j --test-dir -C --timeout -I -O --output-log -T -D -M -S -A --repeat --schedule-random --stop-time --max-width --resource-spec-file --test-load --tests-regex --exclude-regex".split(" "));
+const PHPUNIT_OPTS = new Set("-c --configuration --filter --testsuite --exclude-testsuite --group --exclude-group --bootstrap --log-junit --log-teamcity --log-testdox --coverage-clover --coverage-html --coverage-text --coverage-xml --coverage-php --coverage-cobertura --colors --order-by --random-order-seed --cache-directory --include-path -d --test-suffix".split(" "));
 const MAKE_OPTS = new Set(["-C", "-f", "-j", "--directory", "--file", "--jobs"]);
 
 function goRoot(arg: string): string | null {
@@ -218,6 +223,9 @@ function segmentRoots(toks: string[], s: string): string[] | null {
     if (m < 0) return ["."]; // manage.py test
     tool = toks[m + 1] ?? "";
     args = toks.slice(m + 2);
+  } else if (head === "php") {
+    tool = "phpunit";
+    args = toks.slice(toks.findIndex((t) => /(?:^|\/)phpunit$/.test(t)) + 1);
   } else if (/manage\.py$/.test(head)) return ["."];
   switch (tool) {
     case "vitest": {
@@ -255,6 +263,42 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       const specs = valsOf(o, "--spec", "-s").flatMap((v) => unquote(v).split(","));
       if (specs.length === 0) return [project === undefined ? "." : cleanPart(project)];
       return specs.map((p) => joinPrefix(project === undefined ? null : project, globRoot(p)));
+    }
+    case "rspec": {
+      const o = parseArgs(args, 0, RSPEC_OPTS);
+      return orDot(o.pos.map((p) => p.replace(/\[[^\]]*\]$/, "").replace(/(?::\d+)+$/, "")));
+    }
+    case "mix": {
+      const o = parseArgs(args.slice(1), 0, MIX_OPTS); // args[0] is `test`
+      return orDot(o.pos.map((p) => p.replace(/(?::\d+)+$/, "")));
+    }
+    case "swift": {
+      const o = parseArgs(args.slice(1), 0, SWIFT_OPTS); // args[0] is `test`
+      return orDot(valsOf(o, "--package-path", "--scratch-path"));
+    }
+    case "ctest":
+      return orDot(valsOf(parseArgs(args, 0, CTEST_OPTS), "--test-dir"));
+    case "bazel":
+    case "bazelisk": {
+      const roots: string[] = [];
+      let seenTest = false;
+      for (const t of args) {
+        if (!seenTest) {
+          seenTest = t === "test"; // startup options (`--opt=value`) come first
+          continue;
+        }
+        if (t.startsWith("-")) continue; // a flag, `--`, or an exclusion (`-//x`), which selects nothing
+        if (t.startsWith("@")) return null;
+        const pkg = (t.startsWith("//") ? t.slice(2) : t).replace(/:.*$/, "").replace(/(?:^|\/)\.\.\.$/, "");
+        roots.push(pkg === "" || pkg.startsWith(":") || !/[\w.-]/.test(pkg) ? "." : pkg);
+      }
+      return orDot(roots);
+    }
+    case "phpunit": {
+      const o = parseArgs(args, 0, PHPUNIT_OPTS);
+      if (o.pos.length > 0) return o.pos.map((p) => dirOfFileRoot(p, [".php"]));
+      const config = valsOf(o, "-c", "--configuration")[0];
+      return [config === undefined ? "." : dirOfFileRoot(config, [".xml", ".dist"])];
     }
     case "pytest":
     case "py.test":
