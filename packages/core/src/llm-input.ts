@@ -56,6 +56,7 @@ function titleRedactOptions(rootOrOpts: string | RedactOptions | undefined): Red
   if (rootOrOpts === undefined) return {};
   const out: RedactOptions = {};
   if (rootOrOpts.repoDir !== undefined && rootOrOpts.repoDir !== "") out.repoDir = rootOrOpts.repoDir;
+  if (rootOrOpts.repoDirs !== undefined) out.repoDirs = [...rootOrOpts.repoDirs];
   if (rootOrOpts.usernames !== undefined) out.usernames = rootOrOpts.usernames;
   return out;
 }
@@ -92,21 +93,23 @@ function normalize(p: string): string {
  * Repo-relative file path with forward slashes.
  * Absolute paths outside `root`, `..` escapes, empty paths and NULs are dropped so an absolute path is never emitted.
  */
-function repoRelative(path: string, root: string | undefined): string | null {
+function repoRelative(path: string, roots: readonly (string | undefined)[]): string | null {
   if (path.includes("\0") || /[\r\n]/.test(path)) return null;
   const norm = normalize(path.trim());
   if (norm === "" || norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("~")) return null;
   if (!isAbsolute(norm)) return norm;
-  if (root === undefined || root === "") return null;
-  const base = normalize(root).replace(/\/+$/, "");
-  // The filesystem root is not a repository prefix (it would strip the leading slash off every path).
-  if (!isAbsolute(base) || base === "" || base === "/") return null;
-  if (norm === base) return null;
-  const prefix = `${base}/`;
-  if (!norm.startsWith(prefix)) return null;
-  const rel = norm.slice(prefix.length);
-  if (rel === "" || rel === "." || rel === ".." || rel.startsWith("../")) return null;
-  return rel;
+  const bases = [...new Set(roots.filter((r): r is string => r !== undefined && r !== "").map((r) => normalize(r).replace(/\/+$/, "")))].sort((a, b) => b.length - a.length);
+  for (const base of bases) {
+    // The filesystem root is not a repository prefix (it would strip the leading slash off every path).
+    if (!isAbsolute(base) || base === "" || base === "/") continue;
+    if (norm === base) return null;
+    const prefix = `${base}/`;
+    if (!norm.startsWith(prefix)) continue;
+    const rel = norm.slice(prefix.length);
+    if (rel === "" || rel === "." || rel === ".." || rel.startsWith("../")) return null;
+    return rel;
+  }
+  return null;
 }
 
 function pushField(lines: string[], raw: string, opts: RedactOptions): void {
@@ -143,7 +146,7 @@ export function condenseForTitle(prompt: PromptAnalysis, detail: PromptDetail | 
   let included = 0;
   for (const file of prompt.files) {
     if (included >= FILE_CAP) break;
-    const rel = repoRelative(file.path, opts.repoDir);
+    const rel = repoRelative(file.path, [opts.repoDir, ...(opts.repoDirs ?? [])]);
     if (rel === null) continue;
     included++;
     pushField(lines, rel, opts);

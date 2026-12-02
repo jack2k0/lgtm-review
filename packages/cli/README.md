@@ -238,17 +238,24 @@ What is redacted:
 - `Authorization` / `Cookie` style headers, credentials in URLs, and cookies.
 - `key=value` / `key: value` assignments with secret-like names (`password`, `token`, `secret`, `api_key`, ...), `--password <value>` style flags, and every value in `.env*` files.
 - Tool password flags (`docker login -p`, `redis-cli -a`, `mysql -p<value>`, `sshpass -p`), `.netrc` entries (`machine h login u password <value>`), the text of XML elements whose name ends in a secret word (`<password>`, `<dbPassword>`, `<apiKey>`; not `<passwordPolicy>`), `=>` assignments (`'password' => '...'`, `:token => "..."`), and the literal default of a secret-named variable (`process.env.API_TOKEN || "..."`, `os.environ.get("X", "...")`, `getenv("X", "...")`).
+- Also: `ldapsearch -w <value>` (and the other `ldap*` tools, `ldappasswd -s/-a`), `htpasswd -b` passwords, `.pgpass` lines (`host:port:db:user:password`), Docker config `"auth": "<base64 user:password>"`, `dckr_pat_` tokens, `SSHPASS=`, `?key=` / `&key=` URL parameters, and the lines of a YAML block scalar (`|`, `>`, `|-`, ...) under a secret-named key (a long block is redacted to its end; blank lines stay). Display layers strip indents, so when the first content line is not indented under the key the block is read leniently: redaction runs on until a blank line, a `key:` line, a list item, a comment, a code fence, `---`, `...` or a line that is only `}` or `]`.
+- Control characters are removed from the text listing (`--list` output) before redaction; `--raw` keeps the raw text.
+- The repository directory is hidden under both its given path and its real path (a symlinked `--dir`).
 - References and placeholders are left as they are: `${DB_PASSWORD}`, `$TOKEN`, `%TOKEN%`, `<your-api-key>`, `YOUR_PASSWORD`, `CHANGE_ME`.
 - High-entropy strings with a secret-like context or a known prefix.
 - E-mail addresses, the repository directory (shown as `<repo>`), the home directory (`~`) and your OS user name (`<user>`).
 
 Known gaps (these can stay in the file):
 
-- A secret shorter than 6 characters without quotes.
+- A secret shorter than 3 characters (4 for a `key: value` with a plain word), and capital-only values (below).
 - A high-entropy string shorter than 40 characters with neither a context word nor a known prefix.
 - Passwords made only of capital letters and `_`.
-- A literal default in a shell expansion (`${TOKEN:-value}`).
-- Windows paths inside JSON strings (escaped backslashes).
+- A `.pgpass` line whose password has spaces, only lower-case letters and no digit (it cannot be told apart from an ordinary `host:port:db:user:message` log line), and a `.pgpass` line that does not start the line.
+- Other URL query parameters that carry secrets (`sig`, `signature`, `code`, `auth`); only `key` is redacted.
+- A pretty-printed JSON value on the line after its key (`"password":` then `"value"`) is hidden in the listing, JSON, summary and export, but not by the bare `redact()` function of `@lgtm/core`.
+- User names shorter than 3 characters, and the generic names `root`, `user`, `admin`, are never replaced.
+- Home directories outside `/home`, `/Users` and `/root` (for example `/export/home/<name>`, `/mnt/c/Users/<name>`) are not rewritten to `~`; the name stays unless it is your OS user name. A name that only starts with the user's (`/home/jsmith2`) is rewritten to `~` as well.
+- Redaction of a `.envrc`, and `@` / `#` in the Markdown of `--summary` (an `@name` can ping, a `#123` can link when the summary is pasted into a PR), are not handled yet.
 - The user name match is case-sensitive.
 - A directory that has the same name as the user (for example `/home/dashboard` when the user is `dashboard`) is rewritten to `~`, which can hide real paths.
 - Prompt text, file contents in diffs, company and project names, and anything a person would call confidential but that does not look like a secret.

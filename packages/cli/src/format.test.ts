@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { Analysis } from "@lgtm/core";
 import type { SessionAnalysis } from "@lgtm/core";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { formatText, redactAnalysis } from "./format.js";
+import { repoDirOpts } from "./paths.js";
 
 function session(id: string, startedAt: string | null, extra: Partial<SessionAnalysis> = {}): SessionAnalysis {
   return {
@@ -270,5 +274,75 @@ describe("multi-line secret in the first prompt (S-46)", () => {
     const blob = JSON.stringify(out);
     expect(blob).not.toContain(v);
     expect(blob).toContain("[redacted");
+  });
+});
+
+describe("formatText control characters (S-47)", () => {
+  const CTRL = "\u001b]0;pwned\u0007\u001b[2J\u009b31m‮\u2066\u0000\u007f";
+  const hasCtrl = (t: string): boolean => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/.test(t);
+  const evil = (): SessionAnalysis => {
+    const s = session("abcdef12" + CTRL, "2026-01-01T00:00:00Z" + CTRL, {
+      title: "title" + CTRL,
+      branch: "br" + CTRL,
+      worktree: "wt" + CTRL,
+      warnings: [{ file: "f" + CTRL + ".jsonl", line: 3, reason: "bad" + CTRL }],
+    });
+    const p = s.prompts[0]!;
+    p.text = "text" + CTRL + "end";
+    p.reason = "reason" + CTRL;
+    p.files = [{ path: "src/" + CTRL + "a.ts", kind: "M", added: 1, removed: 0, maybeIncomplete: false }];
+    p.inheritedFrom = "inh12345" + CTRL;
+    return s;
+  };
+
+  test("no control, C1 or bidi character reaches the output in redacted mode (colour on or off)", () => {
+    for (const color of [false, true]) {
+      const t = formatText([evil()], { color, dir: "/x" });
+      // colour adds only its own `ESC [ n m` sequences
+      const rest = color ? t.replace(/\u001b\[[0-9;]*m/g, "") : t;
+      expect(hasCtrl(rest), `color=${color}`).toBe(false);
+      expect(rest).toContain("text");
+      expect(rest).toContain("end");
+    }
+  });
+
+  test("a token split by control characters is still redacted", () => {
+    const tok = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    for (const split of ["\u0000", "\u001b", "\u0007", "\u202e", "\u009b"]) {
+      const s = session("abcdef12", null);
+      s.prompts[0]!.text = `use ${tok.slice(0, 10)}${split}${tok.slice(10)} now`;
+      const t = formatText([s], { color: false, dir: "/x" });
+      expect(t).not.toContain(tok.slice(0, 10));
+      expect(t).not.toContain(tok.slice(10));
+    }
+  });
+
+  test("--raw stays raw", () => {
+    const t = formatText([evil()], { color: false, dir: "/x", raw: true });
+    expect(t).toContain("\u001b]0;pwned\u0007");
+  });
+});
+
+describe("repoDirOpts merging (S-47 review round 1)", () => {
+  test("a symlinked --dir with a physical session root: the logical path is absent from json and text", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-fmt-link-")));
+    try {
+      const real = join(tmp, "realrepo");
+      mkdirSync(real);
+      const logical = join(tmp, "linkrepo");
+      symlinkSync(real, logical);
+      const s = session("abcdef123456", "2026-01-01T00:00:00Z", { title: `t ${logical}/a.ts and ${real}/b.ts` });
+      const roots = new Map([["abcdef123456", real]]);
+      // `dir` itself is exempt (the CLI swaps it for a placeholder); everything else must be clean
+      const json = JSON.stringify(redactAnalysis({ dir: logical, sessions: [s] }, { usernames: [], repoDirs: [] }, roots).sessions);
+      expect(json).not.toContain("linkrepo");
+      expect(json).not.toContain("realrepo");
+      const text = formatText([s], { color: false, dir: logical, redact: { usernames: [], repoDir: real } });
+      expect(text).not.toContain("linkrepo");
+      expect(text).not.toContain("realrepo");
+      expect(repoDirOpts(real, logical).repoDirs).toContain(logical);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

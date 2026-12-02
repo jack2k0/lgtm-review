@@ -6,6 +6,7 @@ import { markInherited } from "@lgtm/core";
 import type { Analyzer, FileDiff, RepoScripts, SessionAnalysis } from "@lgtm/core";
 import { analyzeFile, analyzeFileDetail, discoverRootSessions, loadRepoScripts, projectDirFor, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { renderExport, type ExportInput } from "./export-html.js";
+import { repoDirOpts } from "./paths.js";
 
 /** Total diff text (characters) put into one export; further diffs are left out. */
 export const EXPORT_DIFF_CHARS_MAX = 5 * 1024 * 1024;
@@ -246,7 +247,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
       titles: cmd.titles,
       diffs: cmd.diffs,
       exportedAt: exportDate(),
-      redact: { usernames: osUsernames(), repoDir: file.root ?? cmd.dir },
+      redact: { usernames: osUsernames(), ...repoDirOpts(file.root, cmd.dir) },
       diffsCapped: capped,
     });
   } catch (err) {

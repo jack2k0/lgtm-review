@@ -18,6 +18,8 @@ export interface RedactOptions {
   usernames?: readonly string[];
   /** Absolute repository directory; rewritten to `<repo>`. */
   repoDir?: string;
+  /** More spellings of the repository directory (the physical path of a symlinked one); every entry becomes `<repo>`, longest first. */
+  repoDirs?: readonly string[];
   /** The text is the content of an `.env*` file: every `KEY=value` value is redacted. */
   envFile?: boolean;
 }
@@ -31,7 +33,7 @@ export interface RedactResult {
 /** True for `.env`, `.env.local`, `production.env`-style paths (any directory). */
 export function isEnvFilePath(path: string): boolean {
   const base = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).toLowerCase();
-  return base === ".env" || base.startsWith(".env.") || base.endsWith(".env");
+  return base === ".env" || base.startsWith(".env.") || base.startsWith(".env-") || base.startsWith(".env_") || base.endsWith(".env");
 }
 
 interface State {
@@ -126,6 +128,7 @@ const TOKEN_PATTERNS: { re: RegExp; gate: string[]; kind: string; guard?: (m: st
   { re: new RegExp(`${NB}xai-[A-Za-z0-9_-]{20,}`, "g"), gate: ["xai-"], kind: "xai-key" },
   { re: new RegExp(`${NB}gsk_[A-Za-z0-9_-]{20,}`, "g"), gate: ["gsk_"], kind: "groq-key" },
   { re: new RegExp(`${NB}dop_v1_[A-Za-z0-9_-]{20,}`, "g"), gate: ["dop_v1_"], kind: "digitalocean-token" },
+  { re: new RegExp(`${NB}dckr_pat_[A-Za-z0-9_-]{20,}`, "g"), gate: ["dckr_pat_"], kind: "docker-token" },
   { re: /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/g, gate: ["hooks.slack.com/services/"], kind: "slack-webhook" },
 ];
 
@@ -453,7 +456,7 @@ const QUOTED_CAP = 4096;
 const ASSIGN_HEAD_SRC = String.raw`(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]{0,3}(?::=|[:=])[ \t]{0,8})`;
 const UNQUOTED_VALUE = /^(?:[^\s"',;)}\]]|;(?=\S)){3,300}/;
 const SECRET_WORD =
-  /token(?!s|iz)|secret|passw(?:or)?d|pass[_-]?phrase|access[_-]?key|auth[_-]?key|api[_-]?key|credential|private[_-]?key|(?:stripe|webhook|signing)[_-]?(?:key|secret|token|signature)|(?:^|[_.-])(?:pass|pwd|passwd)(?=$|[_.-])/;
+  /token(?!s|iz)|secret|passw(?:or)?d|pass[_-]?phrase|access[_-]?key|auth[_-]?key|api[_-]?key|credential|private[_-]?key|sshpass|(?:stripe|webhook|signing)[_-]?(?:key|secret|token|signature)|(?:^|[_.-])(?:pass|pwd|passwd)(?=$|[_.-])/;
 const NOT_SECRET_SUFFIX = /[_.-](?:file|path|dir|name|url|uri|type|count|limit|length|len|id|ttl|usage|budget|expires?|expiry)$/;
 const UUID_VALUE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALUE_STOPLIST = new Set([
@@ -879,6 +882,8 @@ function openQuotedSecret(ident: string, keyQ: string, sep: string, value: strin
  * One left-to-right pass over assignments. Escapes apply only when the key is secret; harmless values close on
  * the next quote and are scanned again for an assignment inside them.
  */
+const BLOCK_INDICATOR = /^[|>](?:[+-][1-9]?|[1-9][+-]?)$/;
+
 function redactAssignRegions(text: string, st: State): string {
   if (!text.includes("=") && !text.includes(":")) return text;
   const head = new RegExp(ASSIGN_HEAD_SRC, "gi");
@@ -940,6 +945,10 @@ function redactAssignRegions(text: string, st: State): string {
     const uq = UNQUOTED_VALUE.exec(text.slice(at));
     if (uq === null) continue;
     const value = uq[0];
+    if (BLOCK_INDICATOR.test(value)) {
+      head.lastIndex = at + value.length;
+      continue;
+    }
     const g: Groups = ["", keyQ, ident, sep, undefined, undefined, value];
     const repl = redactAssign(g, st);
     const end = at + value.length;
@@ -1180,6 +1189,62 @@ function redactNextLine(text: string, st: State): string {
   return from === 0 ? text : out + text.slice(from);
 }
 
+/**
+ * A secret key with a YAML block scalar (`password: |`, `>-`, `|2+`, optional comment): every following line that is
+ * indented deeper than the key is secret text. The key starts its line (optional `- `); blank lines stay as they are
+ * and are not counted; the block ends at the first non-blank line that is not deeper. The walk is linear, so there
+ * is no length cap. Indent and line ends (CRLF) are kept; placeholder lines are skipped. Display layers strip line
+ * indents (excerpts), so when the first content line is not deeper than the key the block is read leniently: every
+ * following line is content until a blank line, a `key:` line, a list item, a comment, a code fence, `---`, `...`
+ * or a line that is only `}` or `]`.
+ */
+const STRUCTURE_LINE = /^[ \t]*(?:#|```|~~~|---[ \t]*$|\.\.\.[ \t]*$|[}\]][ \t,]*$|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
+const BLOCK_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*(?:[!&]\S*[ \t]+){0,2}[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#[^\r\n]*)?(?=\r?\n)/gm;
+
+function redactBlockScalars(text: string, st: State): string {
+  if (!text.includes("\n") || !text.includes(":") || (!text.includes("|") && !text.includes(">"))) return text;
+  let out = "";
+  let from = 0;
+  BLOCK_KEY.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = BLOCK_KEY.exec(text)) !== null) {
+    if (!isSecretKey(m[3]!)) continue;
+    let keyCol = 0;
+    for (const ch of m[1]!) keyCol = ch === "\t" ? keyCol + 4 - (keyCol % 4) : keyCol + 1;
+    let pos = m.index + m[0].length;
+    let end = pos;
+    let lenient = false;
+    let first = true;
+    for (;;) {
+      if (text[pos] === "\r") pos++;
+      if (text[pos] !== "\n") break;
+      pos++;
+      if (pos >= text.length) break;
+      let e = pos;
+      while (e < text.length && text[e] !== "\r" && text[e] !== "\n") e++;
+      const line = text.slice(pos, e);
+      const trimmed = line.trim();
+      if (trimmed === "" && lenient && !first) break;
+      if (trimmed !== "") {
+        if (indentCols(line) <= keyCol) {
+          if ((first && !STRUCTURE_LINE.test(line)) || (!first && lenient && !STRUCTURE_LINE.test(line))) lenient = true;
+          else break;
+        }
+        first = false;
+        if (!isPlaceholder(trimmed)) {
+          out += text.slice(from, pos) + line.slice(0, line.length - line.trimStart().length) + ph("secret");
+          from = e;
+          st.count++;
+        }
+      }
+      end = e;
+      pos = e;
+    }
+    BLOCK_KEY.lastIndex = Math.max(end, m.index + m[0].length);
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+
 function isTableRow(trimmed: string): boolean {
   return trimmed.length >= 2 && trimmed.startsWith("|") && trimmed.endsWith("|");
 }
@@ -1376,6 +1441,125 @@ function redactNetrc(text: string, st: State): string {
     if (v.length < 3 || isPlaceholder(v) || isNonLiteral(v, g[3] === undefined, true)) return null;
     const q = g[2] !== undefined ? '"' : "";
     return `${g[1]}${q}${ph("secret")}${q}`;
+  });
+}
+
+// ---------------------------------------------------------------- ldap, htpasswd, .pgpass, docker config auth, URL `key=`
+
+/** A command's own text: up to 500 pieces, a quoted piece may hold `;`, `|`, `&`; a lone quote ends the segment. */
+const CMD_BODY = String.raw`(?:[^\r\n;|&"']|"[^"\r\n]*"|'[^'\r\n]*'){0,500}`;
+const LDAP_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])ldap(?:search|modify|add|delete|whoami|compare|passwd|modrdn)(?:\.exe)?\b${CMD_BODY}`, "gi");
+const LDAP_FLAG = /(?<=[ \t])-([xZvnctkzuCMOPRUYQAB]*)([wsa])([ \t]*)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|((?<=[wsa])-[^\s"';&|]{1,300}|[^\s"'\-][^\s"';&|]{0,300}))/g;
+
+/** `ldapsearch -w pw` (all ldap tools), `ldappasswd -s new -a old`; `-W` (prompt) and `-y file` stay, `grep -w` is not touched. */
+function redactLdap(text: string, st: State): string {
+  if (!text.toLowerCase().includes("ldap")) return text;
+  return text.replace(LDAP_CMD, (seg: string) => {
+    const passwd = seg.toLowerCase().startsWith("ldappasswd");
+    return seg.replace(LDAP_FLAG, (m: string, bundle: string, flag: string, sp: string, dq?: string, sq?: string, bare?: string) => {
+      if (flag !== "w" && !passwd) return m;
+      const v = (dq ?? sq ?? bare) as string;
+      if (isPlaceholder(v) || isNonLiteral(v, bare === undefined, true)) return m;
+      const q = dq !== undefined ? '"' : sq !== undefined ? "'" : "";
+      st.count++;
+      return `-${bundle}${flag}${sp}${q}${ph("secret")}${q}`;
+    });
+  });
+}
+
+const HTPASSWD_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])htpasswd(?:\.exe)?\b${CMD_BODY}`, "gi");
+const SHELL_WORD = /(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'])+/g;
+
+/** `htpasswd -b [file] user pw`: the password is the last operand of `-b`; `-n` has no file; `-i` reads stdin; `-C <cost>` takes an argument. */
+function redactHtpasswd(text: string, st: State): string {
+  if (!text.toLowerCase().includes("htpasswd")) return text;
+  return text.replace(HTPASSWD_CMD, (seg: string) => {
+    const base = /^htpasswd(?:\.exe)?/i.exec(seg)![0].length;
+    const words = [...seg.slice(base).matchAll(SHELL_WORD)].map((w) => ({ s: w[0], at: base + (w.index as number) }));
+    let letters = "";
+    let endOpts = false;
+    const operands: typeof words = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!;
+      const need = letters.includes("n") ? 2 : 3;
+      const flag = !endOpts && operands.length < need - 1 ? /^-([A-Za-z]+)(\d*)$/.exec(w.s) : null;
+      if (!endOpts && w.s === "--") endOpts = true;
+      else if (flag !== null) {
+        letters += flag[1];
+        if (flag[1]!.endsWith("C") && flag[2] === "") i++;
+      } else operands.push(w);
+    }
+    if (!letters.includes("b") || letters.includes("i")) return seg;
+    const target = operands[letters.includes("n") ? 1 : 2];
+    if (target === undefined) return seg;
+    const quote = target.s.length >= 2 && (target.s[0] === '"' || target.s[0] === "'") && target.s.endsWith(target.s[0]!) ? target.s[0]! : "";
+    const v = quote ? target.s.slice(1, -1) : target.s;
+    if (v === "" || isPlaceholder(v) || isNonLiteral(v, quote !== "", true)) return seg;
+    st.count++;
+    return seg.slice(0, target.at) + quote + ph("secret") + quote + seg.slice(target.at + target.s.length);
+  });
+}
+
+/**
+ * `.pgpass` line `host:port:database:user:password` (to the end of a line, after any prefix such as `note 1: `). Host is a name, address or `*`; port is `*` or
+ * 1..65535 without leading zeros; fields 1-4 may hold `\:`; the password is the rest of the line. Source locations
+ * (`file.ts:42:5:err:msg`), MAC and IPv6 addresses and timestamps are not pgpass lines.
+ */
+const PGPASS = /^([ \t]*(?:#[ \t]*)?(?:[A-Za-z0-9 \t]{1,20}:[ \t]+)?(?:echo[ \t]+)?["'`]?)((?:(?:[A-Za-z0-9_.*-]|\\.)+:(?:\*|[1-9][0-9]{0,4}):(?:[^:\\\s]|\\.)+:(?:[^:\\\s]|\\.)+:))([^\r\n]{3,})$/gm;
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|php|cs|cpp|hpp|cc|h|c|md|json|ya?ml|toml|txt|log|sh|css|s?html?|vue|svelte|swift|lua|sql)$/i;
+const BUILD_FILE = /^(?:Makefile|GNUmakefile|Dockerfile|Rakefile|Jenkinsfile|Gemfile|Vagrantfile|Procfile)$/i;
+
+/** A password with spaces is a secret only when some word looks like one; "loaded fine" or "passed in 3ms" is a log line. */
+function looksSecretWord(w: string): boolean {
+  if (w.length < 6) return false;
+  const digit = /[0-9]/.test(w);
+  const lower = /[a-z]/.test(w);
+  const upper = /[A-Z]/.test(w);
+  return (digit && (lower || upper)) || (lower && upper) || /[^A-Za-z0-9]/.test(w);
+}
+
+function redactPgpass(text: string, st: State): string {
+  if (!text.includes(":")) return text;
+  return text.replace(PGPASS, (m: string, prefix: string, head: string, pw: string) => {
+    const fields = head.replace(/\\./g, "x").split(":");
+    const host = fields[0]!;
+    if (CODE_EXT.test(host) || BUILD_FILE.test(host)) return m;
+    if (/^\d{4}-\d{2}-\d{2}[T ]?\d{0,2}$/.test(host)) return m;
+    if (fields[1] !== "*" && Number(fields[1]) > 65535) return m;
+    if (/^\d+$/.test(fields[2]!)) return m;
+    if ((head + pw).trim().split(":").every((f) => /^[0-9a-f]{1,4}$/i.test(f))) return m;
+    const v = pw.trim();
+    if (isPlaceholder(v) || /^[*x\u2022.]+$/i.test(v) || isReference(v)) return m;
+    if (/\s/.test(v) && !v.split(/\s+/).some(looksSecretWord)) return m;
+    st.count++;
+    return prefix + head + ph("secret");
+  });
+}
+
+/** Docker `config.json`: `"auth": "<base64 of user:password>"`, also inside an escaped JSON string. */
+const DOCKER_AUTH = /(\\?"auth\\?"[ \t]*:[ \t]*\\?")([A-Za-z0-9+/]{8,}={0,2})(?=\\?")/g;
+
+function redactDockerAuth(text: string, st: State): string {
+  return pass(text, st, DOCKER_AUTH, ["auth"], true, (g) => {
+    const v = g[2] as string;
+    if (v.length < 12 || v.length % 4 !== 0) return null;
+    let decoded: string;
+    try {
+      decoded = atob(v);
+    } catch {
+      return null;
+    }
+    return decoded.includes(":") ? `${g[1]}${ph("docker-auth")}` : null;
+  });
+}
+
+/** URL query `?key=V` / `&key=V` (also `&amp;key=`, `\u0026key=`); other names (`sig`, `code`) are a documented gap. Runs after the token rules. */
+const URL_KEY = /((?:[?&]|&amp;|\\u0026)key=)([^\s"'&#<>\\\[\](){},;|]{8,})/gi;
+
+function redactUrlKey(text: string, st: State): string {
+  return pass(text, st, URL_KEY, ["key="], true, (g) => {
+    const v = g[2] as string;
+    return isPlaceholder(v) || isReference(v) ? null : `${g[1]}${ph("secret")}`;
   });
 }
 
@@ -1885,6 +2069,8 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
     t = pass(t, st, p.re, p.gate, false, (g) => (p.guard && !p.guard(g[0] as string) ? null : ph(p.kind)));
   }
 
+  t = redactUrlKey(t, st);
+
   t = pass(t, st, AUTH_HEADER, ["authorization"], true, redactAuthHeader);
   t = pass(t, st, BEARER, ["bearer"], true, (g) => (/\d/.test(g[2] as string) ? `${g[1]}${ph("bearer")}` : null));
   t = pass(t, st, AZURE_KEY, ["accountkey", "sharedaccesskey"], true, (g) => `${g[1]}${ph("azure-key")}`);
@@ -1895,6 +2081,7 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
     t = redactEnvLines(t, st);
   }
 
+  t = redactBlockScalars(t, st);
   t = redactAssignRegions(t, st);
   t = redactNextLine(t, st);
   t = redactSecretTableCells(t, st);
@@ -1905,13 +2092,20 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
   t = redactToolFlag(t, st, DOCKER_LOGIN_P, "login");
   t = redactToolFlag(t, st, REDIS_A, "-cli");
   t = redactNetrc(t, st);
+  t = redactLdap(t, st);
+  t = redactHtpasswd(t, st);
+  t = redactPgpass(t, st);
+  t = redactDockerAuth(t, st);
   t = redactXml(t, st);
   t = redactFatArrow(t, st);
   t = redactEnvDefaults(t, st);
 
   t = pass(t, st, EMAIL, ["@"], false, redactEmail);
 
-  if (opts.repoDir) t = replaceRepoDir(t, opts.repoDir, st);
+  if (opts.repoDir || opts.repoDirs?.length) {
+    const dirs = [...new Set([opts.repoDir, ...(opts.repoDirs ?? [])].filter((d): d is string => !!d))].sort((a, b) => b.length - a.length);
+    for (const d of dirs) t = replaceRepoDir(t, d, st);
+  }
   t = pass(t, st, HOME_UNIX, ["/home/", "/users/"], true, () => "~");
   t = pass(t, st, HOME_WIN, [":\\users", ":/users"], true, () => "~");
   t = pass(t, st, HOME_ROOT, ["/root"], false, () => "~");

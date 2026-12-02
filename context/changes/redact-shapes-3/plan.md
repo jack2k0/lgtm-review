@@ -44,6 +44,8 @@ allow: ^packages/cli/src/(cli|export|summary|format|paths)(\.test)?\.ts$
 allow: ^packages/cli/src/redact-(shapes-corpus|multiline-corpus|outputs)\.test\.ts$
 allow: ^packages/core/src/redact-corpus\.test\.ts$
 allow: ^packages/cli/src/api(\.test)?\.ts$
+allow: ^packages/core/src/llm-input(\.test)?\.ts$
+allow: ^packages/cli/src/llm(\.test)?\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/(changes|archive)/redact-shapes-3/
 deps: no
@@ -67,39 +69,39 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate
 
 ### Phase 2: command and file shapes
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass
+- [x] 2.2 pnpm check and gate
 
 ### Phase 3: block scalars
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass
+- [x] 3.2 pnpm check and gate
 
 ### Phase 4: paths
 
 #### Automated
 
-- [ ] 4.1 New tests fail on the old code and pass
-- [ ] 4.2 pnpm check and gate
+- [x] 4.1 New tests fail on the old code and pass
+- [x] 4.2 pnpm check and gate
 
 ### Phase 5: display
 
 #### Automated
 
-- [ ] 5.1 New tests fail on the old code and pass
-- [ ] 5.2 pnpm check and gate
+- [x] 5.1 New tests fail on the old code and pass
+- [x] 5.2 pnpm check and gate
 
 ### Phase 6: docs
 
 #### Automated
 
-- [ ] 6.1 pnpm check and gate
+- [x] 6.1 pnpm check and gate

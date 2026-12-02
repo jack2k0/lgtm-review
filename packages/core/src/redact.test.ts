@@ -1709,3 +1709,255 @@ describe("vertical tab, form feed and NEL count as line breaks (S-46 review)", (
     });
   }
 });
+
+describe("S-47 phase 1: dckr_pat tokens, SSHPASS, .env-* / .env_* paths", () => {
+  const pat = "dckr" + "_pat_" + body(27, 71, B64URL);
+  test("docker personal access token is redacted in free text and env", () => {
+    for (const t of [`export X=${pat}`, `use ${pat} for login`, `{"a": "${pat}"}`]) {
+      const r = redact(t);
+      expect(r.text, t).not.toContain(pat);
+      expect(r.count, t).toBeGreaterThan(0);
+    }
+    expect(redact(`X=${pat}`).text).toContain("[redacted:docker-token]");
+    expect(redact("dckr_pat_short").text).toBe("dckr_pat_short");
+  });
+
+  test("SSHPASS is a secret word", () => {
+    const v = body(12, 72);
+    for (const t of [`SSHPASS=${v} sshpass -e ssh host`, `export SSHPASS=${v}`, `SSHPASS: ${v}`]) {
+      expect(redact(t).text, t).not.toContain(v);
+    }
+    expect(redact("sshpass=1").text).toBe("sshpass=1");
+  });
+
+  test("isEnvFilePath: .env-* and .env_*", () => {
+    for (const p of [".env-local", "a/.env_prod", "x\\.ENV-staging"]) expect(isEnvFilePath(p), p).toBe(true);
+    for (const p of ["a/.envrc", "a/.envelope", "a/.environment"]) expect(isEnvFilePath(p), p).toBe(false);
+  });
+});
+
+describe("S-47 phase 2: ldap, htpasswd, .pgpass, docker auth, ?key=", () => {
+  const pw = body(14, 91);
+  const hit = (t: string, secret = pw): void => {
+    const r = redact(t);
+    expect(r.text, t).not.toContain(secret);
+    expect(r.count, t).toBeGreaterThan(0);
+    expect(redact(r.text).text, `idempotent: ${t}`).toBe(r.text);
+  };
+
+  test("ldap tools: -w", () => {
+    hit(`ldapsearch -x -H ldap://h -D cn=admin,dc=x -w ${pw} -b dc=x`);
+    hit(`ldapsearch -x -w${pw} -b dc=x`);
+    hit(`ldapmodify -D cn=a -w "${pw}" -f x.ldif`);
+    hit(`ldapwhoami -w '${pw}'`);
+    hit(`ldappasswd -D cn=a -w ${pw}x -s ${pw} uid=b`);
+    hit(`ldappasswd -a ${pw} -s Other1Pass9 uid=b`);
+    hit(`ldappasswd -a Other1Pass9 -s ${pw} uid=b`);
+    expect(redact(`ldappasswd -a ${pw} -s ${pw}`).count).toBe(2);
+  });
+
+  test("ldap negatives", () => {
+    for (const t of [
+      "ldapsearch -x -W -D cn=admin -b dc=x",
+      "ldapsearch -x -w $LDAP_PASSWORD -b dc=x",
+      "ldapsearch -x -s sub -b dc=x",
+      "grep -w needle file.txt",
+      "ldapsearch -x -b dc=x; grep -w needle file.txt",
+      "rg -w something src",
+    ]) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test("htpasswd -b", () => {
+    hit(`htpasswd -b .htpasswd alice ${pw}`);
+    hit(`htpasswd -bc .htpasswd alice ${pw}`);
+    hit(`htpasswd -nb alice ${pw}`);
+    hit(`htpasswd -bn alice ${pw}`);
+    hit(`htpasswd -B -C 12 -b .htpasswd alice ${pw}`);
+    hit(`htpasswd -b .htpasswd alice "${pw}"`);
+    hit(`htpasswd -b .htpasswd alice '${pw}' && echo done`);
+    expect(redact(`htpasswd -b .htpasswd alice ${pw}`).text).toBe("htpasswd -b .htpasswd alice [redacted:secret]");
+  });
+
+  test("htpasswd negatives", () => {
+    for (const t of [
+      "htpasswd -c .htpasswd alice",
+      "htpasswd -i .htpasswd alice",
+      "htpasswd -v .htpasswd alice",
+      "htpasswd -b .htpasswd alice $PASSWORD",
+      "htpasswd -D .htpasswd alice",
+    ]) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test(".pgpass lines", () => {
+    hit(`db.internal:5432:appdb:appuser:${pw}`);
+    hit(`*:*:*:appuser:${pw}`);
+    hit(`10.0.0.5:5432:*:postgres:${pw}`);
+    hit(`localhost:5432:app:user:${pw}\nother.host:5432:app:user:Zq8Lm2Nx7Rt4Wv`, "Zq8Lm2Nx7Rt4Wv");
+    hit(`cat ~/.pgpass\ndb.internal:5432:appdb:appuser:pass word ${pw}`, pw);
+    hit(`db\\:x.internal:5432:appdb:app\\:user:${pw}`);
+    hit(`db.internal:5432:appdb:appuser:ab:${pw}`);
+    hit(`# commented: db.internal:5432:appdb:appuser:${pw}`);
+    hit(`note 7: db.internal:5432:appdb:appuser:${pw}`);
+    expect(redact(`db.internal:5432:appdb:appuser:${pw}`).text).toBe("db.internal:5432:appdb:appuser:[redacted:secret]");
+    expect(redact(`a.b:5432:d:u:${pw}\r\nnext`).text).toBe("a.b:5432:d:u:[redacted:secret]\r\nnext");
+  });
+
+  test(".pgpass negatives", () => {
+    for (const t of [
+      "host.internal:5432:db:user:*",
+      "index.ts:42:5:err:msg",
+      "src/a.ts:42:5:error:Something broke here",
+      "aa:12:bb:cc:dd:ee",
+      "fe80:0:0:0:1",
+      "2026-12-02T09:04:42:a:b",
+      "host:05432:db:user:secret1",
+      "host:70000:db:user:secret1",
+      "host:port:db:user:secret1",
+      "host:5432:db:user:[redacted:secret]",
+    ]) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test("docker config auth", () => {
+    const auth = btoa("deploy:" + pw);
+    hit(`{"auths": {"registry.example.test": {"auth": "${auth}"}}}`, auth);
+    hit(`"auth":"${auth}"`, auth);
+    hit(`{\\"auth\\":\\"${auth}\\"}`, auth);
+    hit(`"auth": "${btoa("admin:pass")}"`, btoa("admin:pass"));
+    expect(redact(`"auth": "${auth}"`).text).toBe('"auth": "[redacted:docker-auth]"');
+  });
+
+  test("docker auth negatives", () => {
+    for (const t of ['"auth": "basicAuthentication"', '"auth": "true"', '"authors": ["Zq8Lm2Nx7Rt4Wv"]', '"auth": "' + btoa("nocolonhere1") + '"', '"auth": ""']) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test("URL ?key= and &key=", () => {
+    hit(`https://maps.example.test/api?key=${pw}`);
+    hit(`https://x.test/a?z=1&key=${pw}&q=2`);
+    hit(`https://x.test/a?KEY=${pw}`);
+    hit(`https://x.test/a?key=${pw}=`);
+    hit(`https://x.test/a?z=1&amp;key=${pw}`);
+    hit(`https://x.test/a?z=1\\u0026key=${pw}`);
+    expect(redact(`https://x.test/a?z=1&key=${pw}&q=2`).text).toBe("https://x.test/a?z=1&key=[redacted:secret]&q=2");
+    // the google key token rule still wins
+    const g = "AI" + "za" + body(35, 92, B64URL);
+    expect(redact(`https://x.test/a?key=${g}`).text).toBe("https://x.test/a?key=[redacted:google-key]");
+  });
+
+  test("URL key negatives", () => {
+    for (const t of ["https://x.test/a?keyword=abcdefghij1", "https://x.test/a?apikeyx=1", "https://x.test/?key=short", "https://x.test/?key=${KEY_VALUE_X}", "https://x.test/?key=$API_KEY_VALUE", "https://x.test/?key=[redacted:secret]"]) {
+      const out = redact(t).text;
+      expect(out, t).toBe(t);
+    }
+  });
+});
+
+describe("S-47 phase 3: YAML block scalars under a secret key", () => {
+  const A = body(12, 101);
+  const B = body(13, 102);
+  const P = "[redacted:secret]";
+  const run = (t: string): string => redact(t).text;
+
+  test("| > |- >- |+ >2- with content lines", () => {
+    for (const ind of ["|", ">", "|-", ">-", "|+", ">+", "|2", ">2-", "|-2", "| # comment", ">-  # c"]) {
+      const t = `password: ${ind}\n  ${A}\n  ${B}\nnext: 1`;
+      const r = redact(t);
+      // a pure block indicator (`>2-`) is never rewritten as a short secret value and adds no count
+      expect(r.text, ind).toBe(`password: ${ind}\n  ${P}\n  ${P}\nnext: 1`);
+      expect(r.count, ind).toBe(2);
+    }
+  });
+
+  test("secret key variants and quoted keys", () => {
+    expect(run(`secret_key: >-\n  ${A}`)).toBe(`secret_key: >-\n  ${P}`);
+    expect(run(`"client_secret": |\n    ${A}`)).toBe(`"client_secret": |\n    ${P}`);
+    expect(run(`api_key: |\n\t${A}`)).toBe(`api_key: |\n\t${P}`);
+  });
+
+  test("blank lines inside and leading blank lines", () => {
+    expect(run(`password: |\n\n  ${A}\n\n  ${B}\nx: 1`)).toBe(`password: |\n\n  ${P}\n\n  ${P}\nx: 1`);
+    expect(run(`password: |\n  \n  ${A}`)).toBe(`password: |\n  \n  ${P}`);
+    expect(redact(`password: |\n\n  ${A}\n\n  ${B}`).count).toBe(2);
+  });
+
+  test("CRLF is preserved", () => {
+    expect(run(`password: |\r\n  ${A}\r\n  ${B}\r\nnext: 1\r\n`)).toBe(`password: |\r\n  ${P}\r\n  ${P}\r\nnext: 1\r\n`);
+  });
+
+  test("stops before a de-indented sibling; nested indentation is content", () => {
+    expect(run(`cfg:\n  password: |\n    ${A}\n      ${B}\n  other: ${A}x\nz: 1`)).toBe(
+      `cfg:\n  password: |\n    ${P}\n      ${P}\n  other: ${A}x\nz: 1`,
+    );
+  });
+
+  test("list item key: siblings are not touched", () => {
+    const t = `users:\n  - password: |\n      ${A}\n    name: alice\n  - name: bob`;
+    expect(run(t)).toBe(`users:\n  - password: |\n      ${P}\n    name: alice\n  - name: bob`);
+  });
+
+  test("idempotent and placeholder lines are skipped", () => {
+    const once = redact(`password: |\n  ${A}\n  ${B}`);
+    expect(redact(once.text).text).toBe(once.text);
+    expect(redact(once.text).count).toBe(0);
+  });
+
+  test("a block at the end of the text without a newline", () => {
+    expect(run(`password: |\n  ${A}`)).toBe(`password: |\n  ${P}`);
+  });
+
+  test("long blocks are redacted to the end (no cap)", () => {
+    const lines = Array.from({ length: 500 }, (_, i) => `  line${i}${A}`);
+    const out = run(`password: |\n${lines.join("\n")}\nafter: 1`);
+    expect(out).not.toContain(A);
+    expect(out.endsWith("\nafter: 1")).toBe(true);
+    expect(redact(`password: |\n${lines.join("\n")}`).count).toBe(500);
+  });
+
+  test("keep-breaks and flat layers", () => {
+    const t = `password: |\n  ${A}\n  ${B}\nnext: 1`;
+    expect(redactKeepBreaks(t).text).not.toContain(A);
+    expect(redactKeepBreaks(t).text).not.toContain(B);
+    expect(redactThenFlat(t).text).not.toContain(A);
+    expect(redactThenFlat(t).text).not.toContain(B);
+  });
+
+  test("stripped indent (display excerpts): lenient until a key line", () => {
+    expect(run(`password: |\n${A}\n${B}\nnext: 1`)).toBe(`password: |\n${P}\n${P}\nnext: 1`);
+    expect(run(`cfg:\n  password: |\n${A}\nother: 1`)).toBe(`cfg:\n  password: |\n${P}\nother: 1`);
+    for (const fn of [redactKeepBreaks, redactThenFlat]) expect(fn(`password: |\n${A}`).text).not.toContain(A);
+  });
+
+  test("negatives: harmless keys and file-name keys", () => {
+    for (const t of [
+      `description: |\n  ${A}\n  ${B}`,
+      `secret_key_file: |\n  ${A}`,
+      `password: |\nnext: ${A}`,
+      `password: |\n# ${A}`,
+      `password: |\n- ${A}x`,
+      `| password: |\n  ${A}`,
+      `text mentions password: | here\n  ${A}`,
+    ]) {
+      expect(run(t), t).toBe(t);
+    }
+  });
+});
+
+describe("S-47 phase 4: repoDirs (physical and logical repository paths)", () => {
+  test("every repoDirs entry becomes <repo>, longest first, duplicates ignored", () => {
+    const opts = { repoDir: "/link/proj", repoDirs: ["/real/phys/proj", "/link/proj", "/real/phys/proj/sub"] };
+    expect(redact("open /real/phys/proj/src/a.ts and /link/proj/b.ts", opts).text).toBe("open <repo>/src/a.ts and <repo>/b.ts");
+    expect(redact("cd /real/phys/proj/sub/x", opts).text).toBe("cd <repo>/x");
+    expect(redact("/real/phys/proj/sub", opts).count).toBe(1);
+  });
+
+  test("repoDirs alone works and word boundaries still apply", () => {
+    expect(redact("/real/phys/proj2/a /real/phys/proj/a", { repoDirs: ["/real/phys/proj"] }).text).toBe("/real/phys/proj2/a <repo>/a");
+  });
+});

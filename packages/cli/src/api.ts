@@ -7,6 +7,7 @@ import { buildBeats, condenseForTitle, inheritedSource, markInherited, needsAtte
 import type { Analyzer, GitCrosscheckResponse, ImportMapResponse, PlayResponse, PromptDetail, SessionAnalysis, SessionSummary, Status } from "@lgtm/core";
 import { planImportMap, toRepoRelative } from "./map.js";
 import { osUsernames } from "./export.js";
+import { repoDirOpts } from "./paths.js";
 import { sortSessions } from "./format.js";
 import { etagFor, ifNoneMatch, sendJson, sendNotModified, type ApiHandler } from "./http.js";
 import type { ServerOptions } from "./server.js";
@@ -522,7 +523,7 @@ export function createApi(opts: ServerOptions): ApiHandler {
     } catch {
       repoDir = rootDir;
     }
-    const redactOpts = { repoDir, usernames: [...osUsernames()] };
+    const redactOpts = { ...repoDirOpts(repoDir, rootDir, opts.dir), usernames: [...osUsernames()] };
     const repoStamp = repoStamps?.get(file.root ?? opts.dir);
     opts.llm.enqueue(file.id, `${version}\0${stamp}`, own, async (index) => {
       const d = await detailFor(file, repoStamp);

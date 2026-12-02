@@ -3,6 +3,7 @@ import { cutForDisplay, needsAttention, redact as coreRedact, redactThenFlat } f
 import type { Hint, PromptAnalysis, RedactOptions, Recommendation, SessionAnalysis, Status } from "@lgtm/core";
 import { stripDroppedControls } from "./export-html.js";
 import { osUsernames } from "./export.js";
+import { repoDirOpts } from "./paths.js";
 
 export interface SummaryOptions {
   /** Show (redacted, shortened) prompt titles; false prints "Prompt N" instead. */
@@ -73,7 +74,7 @@ function relPath(path: string, root: string | undefined): string {
 
 /** Prompt title for the summary: one line, redacted, at most 80 characters, escaped; "Prompt N" without titles or text. */
 export function summaryTitle(text: string, index: number, titles: boolean, opts?: SummaryOptions): string {
-  const t = titles ? shorten(redFlat(text, { repoDir: opts?.root, usernames: opts?.usernames }), TITLE_MAX) : "";
+  const t = titles ? shorten(redFlat(text, { ...repoDirOpts(opts?.root), usernames: opts?.usernames }), TITLE_MAX) : "";
   return t === "" ? `Prompt ${index + 1}` : mdText(t);
 }
 
@@ -85,7 +86,7 @@ function promptHeading(p: PromptAnalysis, titles: boolean, opts?: SummaryOptions
 
 /** Why a prompt is not "checked", without any command output: a failing check keeps only `<command> failed`. */
 export function summaryReason(p: Pick<PromptAnalysis, "status" | "reason">, opts?: SummaryOptions): string {
-  const optsRedact = { repoDir: opts?.root, usernames: opts?.usernames };
+  const optsRedact = { ...repoDirOpts(opts?.root), usernames: opts?.usernames };
   if (p.status === "failing") {
     const m = /^([\s\S]*?) failed(?:: |\s*\(exit|$)/.exec(p.reason);
     const label = m ? shorten(redFlat(m[1]!, optsRedact), 60) : "";
@@ -148,9 +149,9 @@ const FOOTER =
  */
 export function formatSummary(s: SessionAnalysis, opts: SummaryOptions): string {
   const red = (text: string): string =>
-    redact(text, { repoDir: opts.root, usernames: opts.usernames });
+    redact(text, { ...repoDirOpts(opts.root), usernames: opts.usernames });
   const out: string[] = [];
-  const title = opts.titles ? shorten(redFlat(s.title, { repoDir: opts.root, usernames: opts.usernames }), TITLE_MAX) : "";
+  const title = opts.titles ? shorten(redFlat(s.title, { ...repoDirOpts(opts.root), usernames: opts.usernames }), TITLE_MAX) : "";
   out.push(title === "" ? "# Review summary" : `# Review summary: ${mdText(title)}`, "");
   const date = s.startedAt && /^\d{4}-\d{2}-\d{2}/.test(s.startedAt) ? s.startedAt.slice(0, 10) : "unknown date";
   out.push(`Branch: ${mdCode(red(s.branch))} · Date: ${date} · Session: ${mdCode(red(s.sessionId.slice(0, 8)))}`, "");
