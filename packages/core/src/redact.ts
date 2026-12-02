@@ -1181,6 +1181,60 @@ function redactNextLine(text: string, st: State): string {
   return from === 0 ? text : out + text.slice(from);
 }
 
+/**
+ * A secret key with a YAML block scalar (`password: |`, `>-`, `|2+`, optional comment): every following line that is
+ * indented deeper than the key is secret text. The key starts its line (optional `- `); blank lines stay as they are
+ * and are not counted; the block ends at the first non-blank line that is not deeper. The walk is linear, so there
+ * is no length cap. Indent and line ends (CRLF) are kept; placeholder lines are skipped. Display layers strip line
+ * indents (excerpts), so when the first content line is not deeper than the key the block is read leniently: every
+ * following line is content until a `key:` line, a list item or a comment.
+ */
+const STRUCTURE_LINE = /^[ \t]*(?:#|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
+const BLOCK_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#[^\r\n]*)?(?=\r?\n)/gm;
+
+function redactBlockScalars(text: string, st: State): string {
+  if (!text.includes("\n") || !text.includes(":") || (!text.includes("|") && !text.includes(">"))) return text;
+  let out = "";
+  let from = 0;
+  BLOCK_KEY.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = BLOCK_KEY.exec(text)) !== null) {
+    if (!isSecretKey(m[3]!)) continue;
+    let keyCol = 0;
+    for (const ch of m[1]!) keyCol = ch === "\t" ? keyCol + 4 - (keyCol % 4) : keyCol + 1;
+    let pos = m.index + m[0].length;
+    let end = pos;
+    let lenient = false;
+    let first = true;
+    for (;;) {
+      if (text[pos] === "\r") pos++;
+      if (text[pos] !== "\n") break;
+      pos++;
+      if (pos >= text.length) break;
+      let e = pos;
+      while (e < text.length && text[e] !== "\r" && text[e] !== "\n") e++;
+      const line = text.slice(pos, e);
+      const trimmed = line.trim();
+      if (trimmed !== "") {
+        if (indentCols(line) <= keyCol) {
+          if ((first && !STRUCTURE_LINE.test(line)) || (!first && lenient && !STRUCTURE_LINE.test(line))) lenient = true;
+          else break;
+        }
+        first = false;
+        if (!isPlaceholder(trimmed)) {
+          out += text.slice(from, pos) + line.slice(0, line.length - line.trimStart().length) + ph("secret");
+          from = e;
+          st.count++;
+        }
+      }
+      end = e;
+      pos = e;
+    }
+    BLOCK_KEY.lastIndex = Math.max(end, m.index + m[0].length);
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+
 function isTableRow(trimmed: string): boolean {
   return trimmed.length >= 2 && trimmed.startsWith("|") && trimmed.endsWith("|");
 }
@@ -1998,6 +2052,7 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
     t = redactEnvLines(t, st);
   }
 
+  t = redactBlockScalars(t, st);
   t = redactAssignRegions(t, st);
   t = redactNextLine(t, st);
   t = redactSecretTableCells(t, st);

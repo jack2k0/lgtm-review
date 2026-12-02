@@ -1858,3 +1858,94 @@ describe("S-47 phase 2: ldap, htpasswd, .pgpass, docker auth, ?key=", () => {
     }
   });
 });
+
+describe("S-47 phase 3: YAML block scalars under a secret key", () => {
+  const A = body(12, 101);
+  const B = body(13, 102);
+  const P = "[redacted:secret]";
+  const run = (t: string): string => redact(t).text;
+
+  test("| > |- >- |+ >2- with content lines", () => {
+    for (const ind of ["|", ">", "|-", ">-", "|+", ">+", "|2", ">2-", "|-2", "| # comment", ">-  # c"]) {
+      const t = `password: ${ind}\n  ${A}\n  ${B}\nnext: 1`;
+      const r = redact(t);
+      // a bare 3-character indicator (`>2-`) is also a short secret value for the same-line rule
+      const head = ind === ">2-" || ind === "|-2" ? P : ind;
+      expect(r.text, ind).toBe(`password: ${head}\n  ${P}\n  ${P}\nnext: 1`);
+      expect(r.count, ind).toBe(head === P ? 3 : 2);
+    }
+  });
+
+  test("secret key variants and quoted keys", () => {
+    expect(run(`secret_key: >-\n  ${A}`)).toBe(`secret_key: >-\n  ${P}`);
+    expect(run(`"client_secret": |\n    ${A}`)).toBe(`"client_secret": |\n    ${P}`);
+    expect(run(`api_key: |\n\t${A}`)).toBe(`api_key: |\n\t${P}`);
+  });
+
+  test("blank lines inside and leading blank lines", () => {
+    expect(run(`password: |\n\n  ${A}\n\n  ${B}\nx: 1`)).toBe(`password: |\n\n  ${P}\n\n  ${P}\nx: 1`);
+    expect(run(`password: |\n  \n  ${A}`)).toBe(`password: |\n  \n  ${P}`);
+    expect(redact(`password: |\n\n  ${A}\n\n  ${B}`).count).toBe(2);
+  });
+
+  test("CRLF is preserved", () => {
+    expect(run(`password: |\r\n  ${A}\r\n  ${B}\r\nnext: 1\r\n`)).toBe(`password: |\r\n  ${P}\r\n  ${P}\r\nnext: 1\r\n`);
+  });
+
+  test("stops before a de-indented sibling; nested indentation is content", () => {
+    expect(run(`cfg:\n  password: |\n    ${A}\n      ${B}\n  other: ${A}x\nz: 1`)).toBe(
+      `cfg:\n  password: |\n    ${P}\n      ${P}\n  other: ${A}x\nz: 1`,
+    );
+  });
+
+  test("list item key: siblings are not touched", () => {
+    const t = `users:\n  - password: |\n      ${A}\n    name: alice\n  - name: bob`;
+    expect(run(t)).toBe(`users:\n  - password: |\n      ${P}\n    name: alice\n  - name: bob`);
+  });
+
+  test("idempotent and placeholder lines are skipped", () => {
+    const once = redact(`password: |\n  ${A}\n  ${B}`);
+    expect(redact(once.text).text).toBe(once.text);
+    expect(redact(once.text).count).toBe(0);
+  });
+
+  test("a block at the end of the text without a newline", () => {
+    expect(run(`password: |\n  ${A}`)).toBe(`password: |\n  ${P}`);
+  });
+
+  test("long blocks are redacted to the end (no cap)", () => {
+    const lines = Array.from({ length: 500 }, (_, i) => `  line${i}${A}`);
+    const out = run(`password: |\n${lines.join("\n")}\nafter: 1`);
+    expect(out).not.toContain(A);
+    expect(out.endsWith("\nafter: 1")).toBe(true);
+    expect(redact(`password: |\n${lines.join("\n")}`).count).toBe(500);
+  });
+
+  test("keep-breaks and flat layers", () => {
+    const t = `password: |\n  ${A}\n  ${B}\nnext: 1`;
+    expect(redactKeepBreaks(t).text).not.toContain(A);
+    expect(redactKeepBreaks(t).text).not.toContain(B);
+    expect(redactThenFlat(t).text).not.toContain(A);
+    expect(redactThenFlat(t).text).not.toContain(B);
+  });
+
+  test("stripped indent (display excerpts): lenient until a key line", () => {
+    expect(run(`password: |\n${A}\n${B}\nnext: 1`)).toBe(`password: |\n${P}\n${P}\nnext: 1`);
+    expect(run(`cfg:\n  password: |\n${A}\nother: 1`)).toBe(`cfg:\n  password: |\n${P}\nother: 1`);
+    for (const fn of [redactKeepBreaks, redactThenFlat]) expect(fn(`password: |\n${A}`).text).not.toContain(A);
+  });
+
+  test("negatives: harmless keys and file-name keys", () => {
+    for (const t of [
+      `description: |\n  ${A}\n  ${B}`,
+      `secret_key_file: |\n  ${A}`,
+      `password: |\nnext: ${A}`,
+      `password: |\n# ${A}`,
+      `password: |\n- ${A}x`,
+      `| password: |\n  ${A}`,
+      `text mentions password: | here\n  ${A}`,
+    ]) {
+      expect(run(t), t).toBe(t);
+    }
+  });
+});

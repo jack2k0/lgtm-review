@@ -75,6 +75,9 @@ const SHAPES: Shape[] = [
     secrets: [V],
     keepBreaks: true,
   },
+  { name: "yaml block scalar password |", text: `password: |\n  ${V}\n  ${V2}`, secrets: [V, V2], keepBreaks: true },
+  { name: "yaml block scalar secret_key >-", text: `secret_key: >-\n  ${V}\nnext: 1`, secrets: [V], keepBreaks: true },
+  { name: "yaml block scalar after blank line", text: `client_secret: |\n\n  ${V}`, secrets: [V], keepBreaks: true },
 ];
 
 const rec = (type: string, n: number, message: unknown, extra: Record<string, unknown> = {}) =>

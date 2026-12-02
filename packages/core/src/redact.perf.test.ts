@@ -106,6 +106,10 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
       ["auth long base64", rep('"auth": "' + "A".repeat(400) + '"')],
       ["key= repeated", rep("?key=")],
       ["key= long value", rep("&key=" + "a".repeat(500))],
+      ["block scalar keys repeated", rep("password: |\n")],
+      ["block scalar one huge block", ("password: |\n" + rep("  " + "ab1 ".repeat(40) + "\n")).slice(0, size)],
+      ["block scalar nested keys", rep("  - password: >-\n      ")],
+      ["block scalar blank lines", ("password: |\n" + "\n".repeat(size)).slice(0, size)],
     ];
   }
 
