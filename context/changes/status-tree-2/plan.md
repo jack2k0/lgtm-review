@@ -111,7 +111,7 @@ schema: no
 
 #### Automated
 
-- [ ] 5.1 pnpm check and gate
+- [x] 5.1 pnpm check and gate
 
 #### Manual
 
