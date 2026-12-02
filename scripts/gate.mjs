@@ -29,16 +29,17 @@ import { parseArgs } from "node:util";
 export const TIERS = {
   High: [
     /^packages\/core\/src\/(analyze|(check-patterns|shell-edits)(-[a-z-]+)?|parse|subagents|redact|schema|inherit|hints|scope)\.ts$/,
-    /^packages\/cli\/src\/(server|security|export|export-html|summary|api)\.ts$/,
+    /^packages\/cli\/src\/(server|security|export|export-html|summary|api|cli|http|open)\.ts$/,
     /^packages\/core\/src\/node\/(git|archive|read|subagents|worktrees|discover)\.ts$/,
-    /^packages\/core\/src\/(llm-input|steps)\.ts$/,
+    /^packages\/core\/src\/(llm-input|steps|diff)\.ts$/,
     /^packages\/cli\/src\/(format|map|llm|paths)\.ts$/,
     /^packages\/web\/src\/token\.ts$/,
     /\.labels\.json$/,
     /^\.github\//,
     /(^|\/)package\.json$/,
-    /^pnpm-lock\.yaml$/,
-    /^scripts\/(smoke-pack|build-demo|gate)(\.test)?\.mjs$/,
+    /^(pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|eslint\.config\.mjs)$/,
+    /^packages\/cli\/tsup\.config\.ts$/,
+    /^scripts\/(smoke-pack|build-demo|gate|gate-ci)(\.test)?\.mjs$/,
     /^(REVIEW|AGENTS|CLAUDE)\.md$/,
   ],
   Low: [/\.md$/, /^context\//, /^docs\//, /\.(test|spec)\.(mjs|cjs|js|tsx?)$/, /(^|\/)__golden__\//],
@@ -203,6 +204,36 @@ function peekNextNonWs(content, idx) {
   return { char: null, pos: p };
 }
 
+function nextMatcherOpen(content, pos) {
+  let next = peekNextNonWs(content, pos);
+  if (next.char !== ".") return null;
+  do {
+    const member = peekNextNonWs(content, next.pos + 1);
+    const name = /^[a-zA-Z_$][\w$]*/.exec(content.slice(member.pos));
+    if (!name) return null;
+    next = peekNextNonWs(content, member.pos + name[0].length);
+  } while (next.char === ".");
+  return next.char === "(" ? next.pos : null;
+}
+
+function assertionSignature(content, start, end, trivia, firstTrivia) {
+  let signature = "";
+  let from = start;
+  for (let i = firstTrivia; i < trivia.length; i++) {
+    const [left, right] = trivia[i];
+    signature += content.slice(from, left);
+    const before = content[left - 1];
+    const after = content[right];
+    // Preserve a separator when adjoining tokens could otherwise become one token.
+    if (/[\p{ID_Continue}$]/u.test(before) && /[\p{ID_Continue}$]/u.test(after)
+        || /^(?:\+\+|--|&&|\|\||\?\?|<<|>>|=>|\*\*|[=+\-*/%&|^<>!?]=|\?\.|\/[/*])$/.test(before + after)) {
+      signature += " ";
+    }
+    from = right;
+  }
+  return signature + content.slice(from, end);
+}
+
 function skipEscape(content, pos, curLine) {
   if (content[pos] === "\\") {
     if (content[pos + 1] === "\r" && content[pos + 2] === "\n") {
@@ -329,6 +360,11 @@ function resolveArrayVar(content, varName) {
 export function findTableLines(content) {
   const lines = new Set();
   const units = new Map();
+  const assertions = [];
+  const assertionOpens = new Map();
+  const eachTestOpens = new Map();
+  const commentExpectations = new Set();
+  const trivia = [];
   let unsure = false;
 
   let pos = 0;
@@ -348,17 +384,40 @@ export function findTableLines(content) {
     return `${key}#${idx}`;
   }
 
+  function skipTrivia(from, to) {
+    const last = trivia.at(-1);
+    if (last?.[1] === from) last[1] = to;
+    else trivia.push([from, to]);
+  }
+
+  function skipComment(start, startLine) {
+    skipTrivia(start, pos);
+    content.slice(start, pos).split("\n").forEach((line, offset) => {
+      if (EXPECT_RE.test(line)) commentExpectations.add(startLine + offset);
+    });
+  }
+
+  function registerEachTest(pos) {
+    const next = peekNextNonWs(content, pos);
+    if (next.char !== "(") return;
+    const argument = peekNextNonWs(content, next.pos + 1);
+    const title = extractStringAt(content, argument.pos)?.text ?? "anon";
+    eachTestOpens.set(next.pos, title);
+  }
+
   while (pos < len) {
     const ch = content[pos];
+    const inTemplate = templateStack.length > 0 && bracketStack.length === templateStack.at(-1).braceDepth;
 
     if (ch === "\n") {
+      if (!inTemplate) skipTrivia(pos, pos + 1);
       curLine++;
       pos++;
       continue;
     }
 
     // Inside template literal (not inside an expression ${...})
-    if (templateStack.length > 0 && bracketStack.length === templateStack[templateStack.length - 1].braceDepth) {
+    if (inTemplate) {
       if (ch === "\\") {
         const esc = skipEscape(content, pos, curLine);
         pos = esc.pos;
@@ -381,13 +440,24 @@ export function findTableLines(content) {
       continue;
     }
 
+    if (/\s/.test(ch)) {
+      skipTrivia(pos, pos + 1);
+      codeBuffer += ch;
+      pos++;
+      continue;
+    }
+
     // Comments
     if (ch === "/" && content[pos + 1] === "/") {
+      const start = pos;
       pos += 2;
       while (pos < len && content[pos] !== "\n") pos++;
+      skipComment(start, curLine);
       continue;
     }
     if (ch === "/" && content[pos + 1] === "*") {
+      const start = pos;
+      const startLine = curLine;
       pos += 2;
       while (pos < len && !(content[pos] === "*" && content[pos + 1] === "/")) {
         if (content[pos] === "\n") curLine++;
@@ -398,6 +468,7 @@ export function findTableLines(content) {
         break;
       }
       pos += 2;
+      skipComment(start, startLine);
       continue;
     }
 
@@ -426,7 +497,8 @@ export function findTableLines(content) {
 
     // Tagged template or normal template literal
     if (ch === "`") {
-      if (EACH_TAGGED_RE.test(codeBuffer)) {
+      const tagged = EACH_TAGGED_RE.exec(codeBuffer);
+      if (tagged) {
         const tableStartLine = curLine;
         pos++;
         let tmplDepth = 0;
@@ -472,6 +544,7 @@ export function findTableLines(content) {
           lines.add(l);
           units.set(l, unitName);
         }
+        if (tagged[1] !== "describe") registerEachTest(pos);
         codeBuffer += "`";
         continue;
       }
@@ -515,10 +588,28 @@ export function findTableLines(content) {
       }
     }
 
+    if (ch === "e" && content.startsWith("expect", pos)
+        && !/[\p{ID_Continue}$#]/u.test(content[pos - 1] ?? "")
+        && !codeBuffer.trimEnd().endsWith(".")) {
+      const open = peekNextNonWs(content, pos + "expect".length);
+      if (open.char === "(") {
+        assertionOpens.set(open.pos, { start: pos, startLine: curLine, firstTrivia: trivia.length });
+      }
+    }
+
     // Brackets
     if (ch === "(" || ch === "[" || ch === "{") {
       if (ch === "(") {
-        if (EACH_CALL_RE.test(codeBuffer)) {
+        const assertion = assertionOpens.get(pos);
+        const eachTest = eachTestOpens.get(pos);
+        const each = EACH_CALL_RE.exec(codeBuffer);
+        if (assertion) {
+          assertionOpens.delete(pos);
+          bracketStack.push({ char: "(", assertion });
+        } else if (eachTest !== undefined) {
+          eachTestOpens.delete(pos);
+          bracketStack.push({ char: "(", line: curLine, isTest: true, title: eachTest });
+        } else if (each) {
           const next = peekNextNonWs(content, pos + 1);
           if (next.char === "[") {
             nextArrayIsTable = true;
@@ -557,7 +648,7 @@ export function findTableLines(content) {
               unsure = true;
             }
           }
-          bracketStack.push({ char: "(", line: curLine });
+          bracketStack.push({ char: "(", line: curLine, followsWithTest: each[1] !== "describe" });
         } else if (TEST_BLOCK_RE.test(codeBuffer)) {
           const next = peekNextNonWs(content, pos + 1);
           const str = extractStringAt(content, next.pos);
@@ -588,6 +679,22 @@ export function findTableLines(content) {
           // Exited template expression
         } else if (top.char !== expected) {
           unsure = true;
+        } else if (top.assertion) {
+          const assertion = top.assertion;
+          const nextOpen = nextMatcherOpen(content, pos + 1);
+          if (nextOpen !== null) {
+            assertionOpens.set(nextOpen, assertion);
+          } else {
+            const end = pos + 1;
+            const key = assertionSignature(content, assertion.start, end, trivia, assertion.firstTrivia);
+            const lineStart = content.lastIndexOf("\n", assertion.start - 1) + 1;
+            const lineEnd = content.indexOf("\n", end);
+            const prefix = content.slice(lineStart, assertion.start);
+            const suffix = content.slice(end, lineEnd < 0 ? content.length : lineEnd);
+            assertions.push({ startLine: assertion.startLine, endLine: curLine, key, prefix, suffix });
+          }
+        } else if (top.followsWithTest) {
+          registerEachTest(pos + 1);
         } else if (ch === "]" && top.isTable) {
           const peek = peekNextNonWs(content, pos + 1);
           let title = "table";
@@ -623,7 +730,7 @@ export function findTableLines(content) {
     unsure = true;
   }
 
-  return { lines, units, unsure };
+  return { lines, units, unsure, assertions, commentExpectations };
 }
 
 function applyDiff(oldText, hunks) {
@@ -634,6 +741,49 @@ function applyDiff(oldText, hunks) {
     lines.splice(idx, h.oldCount, ...h.added);
   }
   return lines.join("\n");
+}
+
+/** Compare complete assertions within a test so a repeated argument line cannot mask an edit. */
+function multilineChanges(oldScan, newScan, hunks) {
+  const available = new Map();
+  const newSignatures = new Set();
+  const keyFor = (scan, assertion) => `${scan.units.get(assertion.startLine) ?? ""}\0${assertion.key}`;
+  for (const assertion of newScan.assertions) {
+    const key = keyFor(newScan, assertion);
+    available.set(key, (available.get(key) ?? 0) + 1);
+    newSignatures.add(assertion.key);
+  }
+  const consume = (assertion) => {
+    const key = keyFor(oldScan, assertion);
+    const count = available.get(key) ?? 0;
+    if (count > 0) available.set(key, count - 1);
+    return count > 0;
+  };
+  const affected = [];
+  for (const assertion of oldScan.assertions) {
+    const { startLine, endLine } = assertion;
+    const touched = hunks.some(({ oldStart, oldCount }) => oldCount === 0
+      ? oldStart >= startLine && oldStart <= endLine
+      : oldStart <= endLine && oldStart + oldCount > startLine);
+    // A diff can align an unchanged expression while moving the tests around
+    // it. Compare its unit too when the same expression still exists.
+    if (touched || (!consume(assertion) && newSignatures.has(assertion.key))) affected.push(assertion);
+  }
+
+  const byLine = new Map();
+  const changed = [];
+  for (const assertion of affected) {
+    const kept = consume(assertion);
+    if (assertion.startLine === assertion.endLine) continue;
+    const state = { ...assertion, kept, reported: false };
+    if (!kept) changed.push(state);
+    for (let line = state.startLine; line <= state.endLine; line++) {
+      const states = byLine.get(line) ?? [];
+      states.push(state);
+      byLine.set(line, states);
+    }
+  }
+  return { byLine, changed };
 }
 
 /** Removed lines of test files as "file:oldLine: text" (old-side line numbers). */
@@ -721,19 +871,24 @@ export function removedLines(diff, getOldFile) {
 
     let tableLines = new Set();
     let oldUnits = new Map();
+    let oldScan;
     if (!unsure && oldContent != null) {
-      const res = findTableLines(oldContent);
-      tableLines = res.lines;
-      oldUnits = res.units;
-      if (res.unsure) unsure = true;
+      oldScan = findTableLines(oldContent);
+      tableLines = oldScan.lines;
+      oldUnits = oldScan.units;
+      if (oldScan.unsure) unsure = true;
     }
 
     let newUnits = new Map();
+    let multiline;
     if (!unsure && oldContent != null) {
       try {
         const newContent = applyDiff(oldContent, sec.hunks);
-        const newRes = findTableLines(newContent);
-        newUnits = newRes.units;
+        const newScan = findTableLines(newContent);
+        newUnits = newScan.units;
+        // The new scan may be incomplete. An affected old assertion without a
+        // complete new match still needs review.
+        multiline = multilineChanges(oldScan, newScan, sec.hunks);
       } catch {
         // diff apply error: newUnits stays empty
       }
@@ -761,6 +916,7 @@ export function removedLines(diff, getOldFile) {
     }
 
     // Second pass: scan removed lines in each hunk
+    const findings = new Map();
     for (const h of sec.hunks) {
       let curOld = h.oldStart;
       for (const line of h.lines) {
@@ -769,6 +925,19 @@ export function removedLines(diff, getOldFile) {
           const raw = line.slice(1);
           const t = raw.trim();
           if (t === "") continue;
+
+          const assertions = multiline?.byLine.get(oldLine);
+          if (assertions && !tableLines.has(oldLine)) {
+            for (const assertion of assertions) {
+              if (assertion.kept) continue;
+              findings.set(oldLine, t);
+              assertion.reported = true;
+            }
+            const outside = assertions.some(({ startLine, endLine, prefix, suffix }) =>
+              (startLine === oldLine && EXPECT_RE.test(prefix))
+              || (endLine === oldLine && EXPECT_RE.test(suffix)));
+            if (!outside && !oldScan.commentExpectations.has(oldLine)) continue;
+          }
 
           // E3 move check (F2: only within same enclosing unit)
           const oldUnit = oldUnits.get(oldLine);
@@ -782,26 +951,35 @@ export function removedLines(diff, getOldFile) {
 
           // F5: restore reporting a removed // expect(...) line
           if (EXPECT_RE.test(raw)) {
-            out.push(`${file}:${oldLine}: ${t.slice(0, 80)}`);
+            findings.set(oldLine, t);
             continue;
           }
 
           // In detected table: F3 never skips comments in table
           if (!unsure && tableLines.has(oldLine)) {
-            out.push(`${file}:${oldLine}: ${t.slice(0, 80)}`);
+            findings.set(oldLine, t);
             continue;
           }
 
           // E2 fail closed path: F3 comment skip applies only on E2 path
           if (unsure) {
             if (/^\s*(?:\/\/|\/\*|\*)/.test(raw)) continue;
-            out.push(`${file}:${oldLine}: ${t.slice(0, 80)}`);
+            findings.set(oldLine, t);
             continue;
           }
         } else if (line.startsWith(" ")) {
           curOld++;
         }
       }
+    }
+    if (multiline?.changed.some((assertion) => !assertion.reported)) {
+      const oldLines = oldContent.split("\n");
+      for (const { startLine, reported } of multiline.changed) {
+        if (!reported) findings.set(startLine, oldLines[startLine - 1].trim());
+      }
+    }
+    for (const [line, text] of [...findings].sort(([a], [b]) => a - b)) {
+      out.push(`${file}:${line}: ${text.slice(0, 80)}`);
     }
   }
 

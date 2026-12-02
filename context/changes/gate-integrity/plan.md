@@ -29,6 +29,8 @@ Scope includes `turbo.json`, `scripts/gate.mjs`, `packages/cli/src/gate.test.ts`
 
 Scope includes `scripts/gate.mjs`, `scripts/gate.test.mjs`, `packages/cli/src/gate.test.ts`, `eslint.config.mjs`, and this change's context directory.
 
+The Phase 2 checkpoint covers tiering, multiline assertion accounting, and lint boundaries. Golden approval enforcement and its tests remain pending the owner decision below.
+
 **`scripts/gate.mjs`.** Add exact High matches for `packages/cli/src/{cli,http,open}.ts`, `packages/core/src/diff.ts`, `packages/cli/tsup.config.ts`, root `pnpm-workspace.yaml`, `turbo.json`, and `eslint.config.mjs`, and the new `scripts/gate-ci.mjs` enforcement entry point. Scope the High patterns to these real paths. Keep matching golden approvals valid and hard-fail any changed golden with no usable approval.
 
 **`scripts/gate.mjs`, `scripts/gate.test.mjs`, and `packages/cli/src/gate.test.ts`.** Extend the existing old/new test analysis to detect substantive changes in multi-line `expect(...)` expressions and chained matcher arguments, including insertions inside an existing assertion. Keep old file-and-line evidence and existing single-line, table, and parse-fallback behavior. Use balanced argument boundaries so normal code nearby stays out of the finding. Preserve allowances for formatting and intact assertions moved within the same test, while reporting changed assertions even if the affected argument line also appears elsewhere. Cover object and scalar arguments, nested calls, matcher arguments, multiple assertions in one test, addition-only files, and unrelated statement edits. Add golden no-block, no-pattern, wrong-pattern and approved cases and positive/near-miss tier cases.
@@ -96,8 +98,8 @@ schema: no
 #### Automated
 
 - [ ] 2.1 Enforce High tiers and golden approvals
-- [ ] 2.2 Detect multi-line expectation changes
-- [ ] 2.3 Enforce lint boundaries and verify the phase gate
+- [x] 2.2 Detect multi-line expectation changes
+- [x] 2.3 Enforce lint boundaries and verify the phase gate
 
 ### Phase 3: Push and PR enforcement
 

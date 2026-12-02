@@ -478,3 +478,183 @@ describe("gate coverage (S-39)", () => {
     assert.ok(before.equals(after));
   });
 });
+
+describe("gate integrity (S-49)", () => {
+  const multilineFile = "packages/core/src/multi.test.ts";
+  const gateEdit = (before, after) => gateIn(
+    { [multilineFile]: before },
+    ({ put }) => put(multilineFile, after),
+  );
+
+  test("finds changed multiline expect and matcher arguments by their old lines", () => {
+    const before = [
+      'test("assertions", () => {',
+      "  expect({",
+      "    count: sum(1, 2),",
+      "  }).toEqual({",
+      "    count: 3,",
+      "  });",
+      "  expect(",
+      "    value,",
+      "  ).toBe(",
+      "    10,",
+      "  );",
+      "});",
+      "",
+    ].join("\n");
+    for (const [from, to, line] of [
+      ["    count: sum(1, 2),", "    count: sum(1, 3),", 3],
+      ["    count: 3,", "    count: 4,", 5],
+      ["    value,", "    anotherValue,", 8],
+      ["    10,\n", "", 10],
+    ]) {
+      const result = gateEdit(before, before.replace(from, to));
+      assert.equal(result.code, 2, from);
+      assert.ok(result.text.includes(`${multilineFile}:${line}: ${from.trim()}`), result.text);
+    }
+    const inserted = gateEdit(before, before.replace("    count: 3,", "    count: 3,\n    other: true,"));
+    assert.equal(inserted.code, 2);
+    assert.ok(inserted.text.includes(`${multilineFile}:2: expect({`), inserted.text);
+  });
+
+  test("keeps unchanged multiline assertions quiet when formatted or moved within one test", () => {
+    const before = [
+      'test("formatting", () => {',
+      '  expect({',
+      '    text: "two words",',
+      '  }).toEqual({ text: "two words" });',
+      '  const other = 1;',
+      '});',
+      '',
+    ].join("\n");
+    const formatted = [
+      'test("formatting", () => {',
+      '  const other = 2;',
+      '  expect({ text: "two words", }).toEqual(',
+      '    { text: "two words" }',
+      '  );',
+      '  expect("new assertion").toBe("new assertion");',
+      '});',
+      '',
+    ].join("\n");
+    const result = gateEdit(before, formatted);
+    assert.equal(result.code, 0, result.text);
+  });
+
+  test("does not excuse changed multiline argument lines moved between assertions", () => {
+    const before = [
+      'test("swapped", () => {',
+      '  expect({ first: true }).toEqual({',
+      '    result: 1,',
+      '  });',
+      '  expect({ second: true }).toEqual({',
+      '    result: 2,',
+      '  });',
+      '});',
+      '',
+    ].join("\n");
+    const after = before.replace(/result: ([12]),/g, (_, value) => `result: ${3 - Number(value)},`);
+    const result = gateEdit(before, after);
+    assert.equal(result.code, 2, result.text);
+    assert.ok(result.text.includes(`${multilineFile}:3: result: 1,`), result.text);
+    assert.ok(result.text.includes(`${multilineFile}:6: result: 2,`), result.text);
+  });
+
+  test("preserves evidence for removed expectations in comments or outside a multiline assertion on the same line", () => {
+    const before = [
+      'test("mixed", () => {',
+      '  expect(',
+      '    // expect(1).toBe(1);',
+      '    input,',
+      '  ).toBe(true); expect(9).toBe(9);',
+      '});',
+      '',
+    ].join("\n");
+    const result = gateEdit(before, before.replace('    // expect(1).toBe(1);\n', '').replace(' expect(9).toBe(9);', ''));
+    assert.equal(result.code, 2, result.text);
+    assert.ok(result.text.includes(`${multilineFile}:3: // expect(1).toBe(1);`), result.text);
+    assert.ok(result.text.includes(`${multilineFile}:5: ).toBe(true); expect(9).toBe(9);`), result.text);
+  });
+
+  test("reports the old argument when the new assertion scan is incomplete", () => {
+    const before = [
+      'test("incomplete", () => {',
+      '  expect(',
+      '    convert(input),',
+      '  ).toBe(true);',
+      '});',
+      '',
+    ].join("\n");
+    const result = gateEdit(before, before.replace("convert(input),", "convert(input,"));
+    assert.equal(result.code, 2, result.text);
+    assert.ok(result.text.includes(`${multilineFile}:3: convert(input),`), result.text);
+  });
+
+  test("does not excuse intact multiline assertions moved to another parameterized test", () => {
+    const assertion = '  expect(\n    value,\n  ).toBe(true);\n';
+    for (const testStart of ['test.each([true])(', 'test.each`value\n${true}`(']) {
+      const first = `${testStart}"first", (value) => {\n`;
+      const second = `${testStart}"second", (value) => {\n`;
+      const before = `${first}${assertion}});\n${second}});\n`;
+      const after = `${first}});\n${second}${assertion}});\n`;
+      const result = gateEdit(before, after);
+      assert.equal(result.code, 2, result.text);
+      const line = first.split("\n").length;
+      assert.ok(result.text.includes(`${multilineFile}:${line}: expect(`), result.text);
+    }
+  });
+
+  test("sets High on the gate, build, and CLI boundary files without matching neighbors", () => {
+    for (const path of [
+      "packages/cli/src/cli.ts",
+      "packages/cli/src/http.ts",
+      "packages/cli/src/open.ts",
+      "packages/core/src/diff.ts",
+      "packages/cli/tsup.config.ts",
+      "pnpm-workspace.yaml",
+      "turbo.json",
+      "eslint.config.mjs",
+      "scripts/gate-ci.mjs",
+    ]) {
+      assert.equal(tierOf(path), "High", path);
+    }
+    for (const path of [
+      "packages/cli/src/http-client.ts",
+      "packages/core/src/diff-utils.ts",
+      "packages/core/tsup.config.ts",
+      "scripts/gate-ci-examples.mjs",
+    ]) {
+      assert.equal(tierOf(path), "Medium", path);
+    }
+    assert.equal(tierOf("packages/cli/src/http.test.ts"), "Low");
+    assert.equal(tierOf("docs/turbo.json"), "Low");
+  });
+
+  test("lint rejects shell mode, namespace imports, and browser-side builtin access", async () => {
+    const { ESLint } = await import("eslint");
+    const eslint = new ESLint();
+    for (const [filePath, code, message] of [
+      ["scripts/example.mjs", "export const options = { shell: true };", "fixed arguments"],
+      ["packages/cli/src/example.ts", 'export const options = { "shell": true };', "fixed arguments"],
+      ["packages/core/src/node/example.ts", 'import * as child from "node:child_process"; export { child };', "namespace imports"],
+      ["packages/cli/src/example.ts", 'import * as child from "child_process"; export { child };', "namespace imports"],
+      ["packages/core/src/example.ts", 'export const load = process.getBuiltinModule;', "getBuiltinModule"],
+      ["packages/web/src/example.ts", 'export const load = process["getBuiltinModule"];', "getBuiltinModule"],
+      ["packages/web/src/example.ts", 'export const load = () => import("node:fs");', "Dynamic import"],
+    ]) {
+      const [result] = await eslint.lintText(code, { filePath });
+      assert.ok(result.messages.some((item) => item.ruleId === "no-restricted-syntax" && item.message.includes(message)), filePath);
+    }
+    for (const [filePath, code] of [
+      ["scripts/example.mjs", 'import { spawn } from "node:child_process"; export { spawn };'],
+      ["packages/cli/src/example.ts", 'export const options = { shell: false };'],
+      ["packages/core/src/node/example.ts", "export const load = process.getBuiltinModule;"],
+      ["packages/core/src/testing/example.ts", "export const load = process.getBuiltinModule;"],
+      ["packages/core/src/example.test.ts", "export const load = process.getBuiltinModule;"],
+      ["packages/cli/src/example.test.ts", 'import * as child from "node:child_process"; export { child };'],
+    ]) {
+      const [result] = await eslint.lintText(code, { filePath });
+      assert.deepEqual(result.messages, [], filePath);
+    }
+  });
+});
