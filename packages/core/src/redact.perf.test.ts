@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { redact } from "./redact.js";
+import { redact, trimPartialSecret } from "./redact.js";
 
 // Every secret-like input below is assembled at test time from a deterministic pseudo-random body, so that no file
 // of the repository contains a complete realistic secret (fixture secret scan, push protection).
@@ -297,5 +297,14 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     expect(text.length).toBe(MB);
     const [ms] = bestTimes([() => void redact(text)]);
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+  });
+
+  test("trimPartialSecret on a delimiter-heavy run", { timeout: 60_000 }, () => {
+    const run = "=,".repeat(MB / 2) + "ghp_abcDEF";
+    const text = `cmd ${run}`;
+    expect(run.length).toBeGreaterThanOrEqual(MB);
+    const [ms] = bestTimes([() => void trimPartialSecret(text)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+    expect(trimPartialSecret(text)).toBe("cmd");
   });
 });

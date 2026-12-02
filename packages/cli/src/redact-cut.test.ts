@@ -117,6 +117,22 @@ describe("display cuts leave no secret prefix", () => {
     expect(steps.some((t) => t.includes("pnpm test"))).toBe(true);
     for (const out of [summary, ...steps]) expect(out).not.toContain("AKIAIOSF");
   });
+
+  test("a URL password after an assignment delimiter does not leak through --summary or --export", async () => {
+    for (let pad = 0; pad <= 230; pad++) {
+      const cmd = `psql ${"a".repeat(pad)} url=postgres://app:${PASSWORD}@db/x -c select`;
+      const lines = [
+        user(1, `${"b".repeat(pad % 70)} ${cmd}`),
+        use(2, "t1", "Bash", { command: cmd }),
+        result(3, "t1", "ok", false),
+        use(4, "t2", "Bash", { command: `pnpm test -- ${"c".repeat(pad)} url=postgres://app:${PASSWORD}@db/x` }),
+        result(5, "t2", `Exit code 1\nFAIL ${"d".repeat(pad)} url=postgres://app:${PASSWORD}@db/x`, true),
+      ];
+      for (const out of await render("delim-url", lines)) {
+        expect({ pad, leaks: leaks(out, PASSWORD) }).toEqual({ pad, leaks: [] });
+      }
+    }
+  });
 });
 
 describe("path sentinel", () => {

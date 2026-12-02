@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
 import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
 import { PROMPT_TEXT_MAX, parseLines } from "./parse.js";
-import { prompt } from "./testing/records.js";
+import { prompt, toolUse } from "./testing/records.js";
 
 // Every secret below is assembled at test time from fragments and a deterministic pseudo-random body, so that no file
 // of the repository contains a complete realistic secret (fixture secret scan, push protection).
@@ -577,6 +577,32 @@ describe("trimPartialSecret", () => {
     expect(trimPartialSecret("api_key = sec")).toBe("api_key =");
     expect(trimPartialSecret("token := secret")).toBe("token :=");
     expect(trimPartialSecret("title : foo")).toBe("title : foo");
+  });
+
+  test("drops a trailing run when a delimiter-prefixed suffix is URL creds, a token prefix, or a secret assignment", () => {
+    const cmd = (x: string) => trimPartialSecret(`cmd ${x}`);
+    expect(cmd("url=postgres://u:Hunter2")).not.toContain("Hunter2");
+    expect(cmd('{"db":"postgres://u:Hunter2')).not.toContain("Hunter2");
+    expect(cmd("[postgres://u:Hunter2")).not.toContain("Hunter2");
+    expect(cmd(",postgres://u:Hunter2")).not.toContain("Hunter2");
+    expect(cmd("x=ghp_abcDEF")).not.toContain("ghp_");
+    expect(cmd('{"k":"ghp_abcDEF')).not.toContain("ghp_");
+    expect(cmd(",AKIAIOSFODNN")).not.toContain("AKIA");
+    expect(cmd("(sk-abc")).not.toContain("sk-");
+    expect(cmd('{"password":"hunter')).not.toContain("hunter");
+    expect(cmd('"token":"abcd')).not.toContain("abcd");
+    expect(cmd("a=1,password=hunt")).not.toContain("hunt");
+    expect(cmd("https://h/p?token=abcd")).not.toContain("abcd");
+    expect(cmd('{"a":1,"password": "hunter')).not.toContain("hunter");
+  });
+
+  test("isPrevSecret uses the previous word's last delimiter-separated segment", () => {
+    expect(trimPartialSecret("cmd Authorization:Bearer abc")).not.toContain("abc");
+    expect(trimPartialSecret("cmd x=Bearer abc")).not.toContain("abc");
+  });
+
+  test("a benign comma-separated assignment is unchanged", () => {
+    expect(trimPartialSecret("cmd a=1,b=2")).toBe("cmd a=1,b=2");
   });
 });
 
@@ -1488,6 +1514,23 @@ describe("cutPath", () => {
 
   test("a path under the limit is unchanged", () => {
     expect(cutPath("/short/path.ts", 1000)).toBe("/short/path.ts");
+  });
+});
+
+describe("cutCommand padding after trimPartialSecret", () => {
+  test("a trimmed command is still length 4000 with only trailing spaces added", () => {
+    const secret = "url=postgres://u:Hunter2extra";
+    const prefix = `echo ${"x".repeat(3970)} `;
+    const cmd = prefix + secret;
+    expect(prefix).toHaveLength(3976);
+    expect(cmd.length).toBeGreaterThan(4000);
+    const { events } = parseLines([toolUse("t1", "Bash", { command: cmd })]);
+    const stored = events[0]?.type === "tool_use" ? events[0].input.command : undefined;
+    expect(stored).toBeDefined();
+    expect(stored).toHaveLength(4000);
+    expect(stored!.trimEnd()).toBe(prefix.trimEnd());
+    expect(stored!.slice(stored!.trimEnd().length)).toMatch(/^ *$/);
+    expect(stored).not.toContain("Hunter");
   });
 });
 
