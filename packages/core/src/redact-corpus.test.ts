@@ -434,6 +434,8 @@ describe("quoted secret values that contain ( [ {", () => {
     ["yaml, brace", `password: "abc{def1"`, "abc{def1"],
     ["leading paren", `password: "(abc12"`, "(abc12"],
     ["whole bracket", `password: "[abc12]"`, "[abc12]"],
+    ["marker with trailing text", `password: "[redacted]draft"`, "draft"],
+    ["incomplete marker", `password: '[redacted:sample'`, "sample"],
     ["unclosed template", `password: "{{abc123"`, "{{abc123"],
     ["reference prefix", `password: "\${VAR}secret9"`, "secret9"],
     ["placeholder prefix", `password: "<x>secret9"`, "secret9"],
@@ -448,6 +450,8 @@ describe("quoted secret values that contain ( [ {", () => {
 
   test.each([
     ["placeholder", `password: "[redacted:secret]"`],
+    ["untyped marker", `password: "[redacted]"`],
+    ["typed marker", `password: '[redacted:sample-kind_2]'`],
     ["angle placeholder", `password: "<your-password>"`],
     ["env reference", `password: "\${VAR}"`],
     ["template", `password: "{{ secrets.db }}"`],

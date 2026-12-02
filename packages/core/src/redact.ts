@@ -784,11 +784,12 @@ function isNonLiteral(v: string, quoted: boolean, secretContext = false): boolea
  * a placeholder, a `<...>` placeholder, `${VAR}`, `$(cmd)`, `%(name)s` or a `{{ }}` template; anything else is
  * redacted (`"{{abc"`, `"${VAR}secret"`). Values without brackets follow `isNonLiteral`.
  */
+const WHOLE_REDACTION_MARKER = /^\[redacted(?::[A-Za-z0-9_-]+)?\]$/;
 const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[A-Za-z_][\w.-]*\}|\$\([^()]*\)|%\([A-Za-z_]\w*\)s|(?:\{\{[^{}]*\}\}\s*)+)$/;
 
 function isNonLiteralQuotedSecret(v: string): boolean {
   if (!/[([{]/.test(v)) return isNonLiteral(v, true, true);
-  return isPlaceholder(v) || QUOTED_BRACKET_EXEMPT.test(v);
+  return WHOLE_REDACTION_MARKER.test(v) || QUOTED_BRACKET_EXEMPT.test(v);
 }
 
 /**
@@ -1000,7 +1001,8 @@ function redactAssignRegions(text: string, st: State): string {
         continue;
       }
       const advance = Math.max(scanned.end, m.index + 1);
-      if (isPlaceholder(scanned.value)) {
+      const marker = secret && scanned.closed ? WHOLE_REDACTION_MARKER.test(scanned.value) : isPlaceholder(scanned.value);
+      if (marker) {
         const end = scanned.closed ? leakedTailEnd(text, scanned.end, quote) : scanned.end;
         if (end !== scanned.end) {
           out += text.slice(from, scanned.end);
