@@ -11,13 +11,13 @@ Coverage is `CheckRec.coveredSeq` compared with `EditRec.seq` (edit result posit
 ## Desired End State
 
 - Every check covers only edits whose result arrived before the check's launch (`coveredSeq = useSeq`, foreground and background alike). `resultSeq` stays the completion position.
-- Same-command edits keep today's classification: `orderedSeq` (`analyze.ts:981`, `:321-323`) is based on the check's launch seq when the command is a check: `before-check = base - 0.5`, `unknown = base`, `after-check = base + 0.5`.
+- Same-command edits keep today's classification: when the command carries a check that is not `ignored`, `orderedSeq` (`analyze.ts:981`, `:321-323`) gives `before-check = useSeq - 0.5` and `unknown = useSeq`; `after-check` stays `seq + 0.5` (the result position), so a concurrent check launched while the command ran cannot cover it.
 - Every existing expectation and `*.labels.json` unchanged, especially `analyze.test.ts:383`, `:446-447`, `:631`, `:637`, `:1234`, `:1310`.
-- Real-log PRE/POST audit: every status change is a former false `checked` that becomes `unchecked`, counted per category.
+- Real-log PRE/POST audit: every status transition pair is bucketed with a count in `reviews/audit.md` (`checked → unchecked` expected; `failing → unchecked` allowed by Q-C). Any `failing → checked` blocks the merge and reopens Q-A.
 
 ## What We're NOT Doing (orchestrator decisions, 2026-12-02; owner may override)
 
-- Q-A: ordering between checks (`lastCompleted`, `hiddenFailure`, `supersedes`) follows `coveredSeq`, so it becomes launch order for all checks, as for background checks today (test `:631`). No separate result-order rule.
+- Q-A: ordering between checks (`lastCompleted`, `hiddenFailure`, `supersedes`) follows `coveredSeq`, so it becomes launch order for all checks, as for background checks today (test `:631`). Risk: an earlier-launched, late-finishing failing check behind a later-launched pass. Accepted only if the audit shows zero `failing → checked`; otherwise stop and replan (prefer unresolved concurrent failures in `hiddenFailure`).
 - Q-B: parallel tool_use blocks (edit and check in one message): the edit counts at its result position, so an edit whose result arrives after the check's launch is not covered (conservative).
 - Q-C: a failing check overtaken by an edit becomes `unchecked: edits after last check`, not `failing` (same as background).
 - Q-D: no rename of `coveredSeq`; fix its doc comment (`analyze.ts:103-106`).
@@ -29,7 +29,7 @@ Coverage is `CheckRec.coveredSeq` compared with `EditRec.seq` (edit result posit
 
 #### 1. `packages/core/src/analyze.ts`
 
-**Intent**: Remove the `coveredSeq = seq` assignments in the foreground result branches (`:844`, `:852`); update the `CheckRec.coveredSeq` doc comment. Re-base `orderedSeq` on `use.check.useSeq` when the pending use carries a check (gitOp edits unchanged).
+**Intent**: Remove the `coveredSeq = seq` assignments in the foreground result branches (`:844`, `:852`). Re-base only `before-check` and `unknown` in `orderedSeq` on `use.check.useSeq` when the pending use carries a non-ignored check; `after-check` and gitOp edits unchanged. Update stale comments: `CheckRec.coveredSeq` (`:103-106`), `:82-83` ("before the result"), `:116` ("newest result" → launch order), `:501` ("finished").
 
 #### 2. Tests (add only) in `packages/core/src/analyze.test.ts`
 
@@ -37,7 +37,12 @@ Coverage is `CheckRec.coveredSeq` compared with `EditRec.seq` (edit result posit
 - Parallel blocks: one assistant message with check and edit `tool_use`, edit result first → `unchecked`; check result first, edit result after → `unchecked`.
 - Same-command forms unchanged: `sed -i ... && pnpm test` checked; `pnpm test && sed -i ...` unchecked; `make fmt && pnpm test` reason "edit in the same command as the last check".
 - Subagent variant: a guest check whose launch/result timestamps straddle a parent edit → `unchecked`.
-- Each new test fails on the old code (prove by restoring `:844`/`:852`; do not commit that).
+- Concurrent: `pnpm test && sed -i a.ts` (launch 1, result 4) with another passing check launched at 2, result 3 → the sed edit is not covered (`unchecked`).
+- Q-A pair: failing check A launched first, finishing last; passing same-family check B launched after A, finishing before A → record the result in the report (expected by Q-A: B decides) and say whether it matches `:631`.
+- Subagent edit during a parent check → `unchecked`.
+- Old-code failure proof (restore `:844`/`:852`, do not commit) applies to the edit-lands-before-check-result cases; regression tests that already pass today are marked as such in the report.
+
+Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 5 findings folded in (`reviews/plan-review-agy.md`).
 
 #### 3. Optional new fixture
 
@@ -52,7 +57,7 @@ Coverage is `CheckRec.coveredSeq` compared with `EditRec.seq` (edit result posit
 
 #### Manual Verification:
 
-- Orchestrator runs the real-log PRE/POST audit back to back and records aggregates in `reviews/audit.md`.
+- Orchestrator runs the real-log PRE/POST audit back to back and records aggregates and transition pairs in `reviews/audit.md`; zero `failing → checked`.
 
 ## References
 
