@@ -12,7 +12,7 @@ Roadmap S-56 (v0.7, High), R8, R9. Redaction must work through ANSI colour codes
 ## Desired End State
 
 - `stripAnsi` (complete CSI and OSC sequences, OSC ended by BEL or ST) moves to core and runs first: at the `redact()` entry and in `stripDroppedControls`, `redactAnalysis`, `pushField` (LLM input). Order everywhere: strip ANSI → strip controls → redact. `--raw` keeps raw text. Bare C1 `\u009b` is not treated as CSI (`format.test.ts:311` unchanged). Play keeps its own display stripping (unredacted by design).
-- A quoted value under a secret key is redacted even when it contains `(`, `[` or `{`, unless the whole value is a placeholder, a `<…>` placeholder, `${VAR}` or a `{{ }}` template (flag from `redactAssign`'s quoted branches only; other `isNonLiteral` callers unchanged).
+- A quoted value under a secret key is redacted even when it contains `(`, `[` or `{`, unless the whole value is a placeholder, a `<…>` placeholder, `${VAR}` or a single `{{ }}` template with a brace-free body (flag from `redactAssign`'s quoted branches only; other `isNonLiteral` callers unchanged).
 - Corpus rows (research Q3) in `packages/core/src/redact-corpus.test.ts`, `packages/cli/src/redact-shapes-corpus.test.ts`, `packages/cli/src/redact-outputs.test.ts`; README: ANSI no longer a gap; unquoted `password=abc(def` listed as a gap.
 - No existing expectation, label or golden changes.
 
@@ -46,7 +46,7 @@ schema: no
 
 1. `stripAnsi` and the dropped-control strip (`DROPPED_CONTROL_CHARS_RE` / `stripDroppedControls`) both move into `packages/core/src/redact.ts`, exported from `index.ts`; `export-html.ts` imports them; `llm-input.ts` edits and tests belong to P1.
 2. `stripAnsi` also removes charset designations (`ESC [()*+] [0-9A-Za-z]`, e.g. `tput sgr0` = `ESC ( B`) and ST-terminated DCS/SOS/PM/APC strings (`ESC [PX^_] … ESC \`); OSC ends at BEL or ST. A bare ESC + letter stays (`format.test.ts:311`). 8-bit `\u009b` CSI is a README gap.
-3. R9 exemptions are whole-value anchored: `^\{\{[\s\S]*\}\}$`, a whole `<…>`, a whole `${VAR}`, a whole placeholder. Tests: `"{{abc123"`, `"${VAR}secret"`, `"<x>secret"` are redacted; `"{{ secrets.db }}"`, `"process.env.DB_PASSWORD"` stay.
+3. The owner approved the conservative R9 rule after implementation review. For a closed quoted value containing an opening bracket, preserve a complete redaction marker, a whole `<…>` placeholder, a whole `${VAR}` reference, or one template matching `^\{\{[^{}]*\}\}$`. Redact nested or adjacent templates, shell command substitutions and named percent-format values. The existing dotted-reference rule continues to preserve `process.env.DB_PASSWORD`. This decision supersedes the two S-56 corpus rows that previously preserved command substitutions and adjacent templates.
 4. `stripAnsi` fast path: return the input when it has no ESC. Read `e2e.test.ts:49` and `format.test.ts:45-49` before touching that path; if they expect ANSI in redacted output, STOP and report.
 5. Tests also: OSC ended by ST, a secret inside an OSC 8 URL, `buildLlmInput` with ANSI + controls, idempotence `redact(redact(x)) === redact(x)`, a long unterminated CSI/OSC input (no leak, linear time in `redact.perf.test.ts`).
 

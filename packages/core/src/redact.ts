@@ -781,11 +781,11 @@ function isNonLiteral(v: string, quoted: boolean, secretContext = false): boolea
 
 /**
  * Quoted value under a secret key (`redactAssign`). A value with `(`, `[` or `{` is code only when it is, as a whole,
- * a placeholder, a `<...>` placeholder, `${VAR}`, `$(cmd)`, `%(name)s` or a `{{ }}` template; anything else is
+ * a redaction marker, a `<...>` placeholder, `${VAR}` or one `{{ }}` template with a brace-free body. Other values are
  * redacted (`"{{abc"`, `"${VAR}secret"`). Values without brackets follow `isNonLiteral`.
  */
 const WHOLE_REDACTION_MARKER = /^\[redacted(?::[A-Za-z0-9_-]+)?\]$/;
-const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[A-Za-z_][\w.-]*\}|\$\([^()]*\)|%\([A-Za-z_]\w*\)s|(?:\{\{[^{}]*\}\}\s*)+)$/;
+const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[A-Za-z_][\w.-]*\}|\{\{[^{}]*\}\})$/;
 
 function isNonLiteralQuotedSecret(v: string): boolean {
   if (!/[([{]/.test(v)) return isNonLiteral(v, true, true);

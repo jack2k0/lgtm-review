@@ -439,6 +439,10 @@ describe("quoted secret values that contain ( [ {", () => {
     ["unclosed template", `password: "{{abc123"`, "{{abc123"],
     ["reference prefix", `password: "\${VAR}secret9"`, "secret9"],
     ["placeholder prefix", `password: "<x>secret9"`, "secret9"],
+    ["command substitution", `password: "$(echo sample)"`, "sample"],
+    ["named percent format", `password: "%(sample)s"`, "sample"],
+    ["two templates", `password: "{{ a }} {{ b }}"`, "{{ a }}"],
+    ["nested braces", `password: "{{ {sample} }}"`, "sample"],
     ["call-looking value", `password: "getPassword()"`, "getPassword()"],
   ];
   test.each(SECRET_ROWS)("%s is redacted", (_n, text, secret) => {
@@ -456,7 +460,6 @@ describe("quoted secret values that contain ( [ {", () => {
     ["env reference", `password: "\${VAR}"`],
     ["template", `password: "{{ secrets.db }}"`],
     ["dotted env", `password: "process.env.DB_PASSWORD"`],
-    ["command substitution", `password: "$(cat /run/secret)"`],
   ])("%s stays", (_n, text) => {
     expect(redact(text).text).toBe(text);
   });
@@ -473,7 +476,6 @@ describe("quoted secret values that contain ( [ {", () => {
   test.each([
     ["{{ secrets.db }}", `password: "{{ secrets.db }}"`],
     ["${DB_PASSWORD}", `password: "\${DB_PASSWORD}"`],
-    ["two templates", `password: "{{ a }} {{ b }}"`],
   ])("%s stays", (_n, text) => {
     expect(redact(text).text).toBe(text);
   });
