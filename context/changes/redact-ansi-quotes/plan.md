@@ -72,5 +72,5 @@ schema: no
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass
+- [x] 3.2 pnpm check and gate

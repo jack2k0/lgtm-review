@@ -371,3 +371,42 @@ describe("redact through ANSI wrappers", () => {
     expect(stripDroppedControls(`a${E}[31mb${E}c\u0000d\te\n`)).toBe("abcd\te\n");
   });
 });
+
+// ---------------------------------------------------------------- quoted values with brackets (S-56, R9)
+
+describe("quoted secret values that contain ( [ {", () => {
+  const SECRET_ROWS: Array<[string, string, string]> = [
+    ["yaml, paren", `password: "abc(def1"`, "abc(def1"],
+    ["env, bracket", `PASSWORD='p[ss]w0rd'`, "p[ss]w0rd"],
+    ["json, mixed", `{"client_secret": "a[b(c9"}`, "a[b(c9"],
+    ["yaml, space", `password: "p(ss) w0rd"`, "p(ss) w0rd"],
+    ["yaml, brace", `password: "abc{def1"`, "abc{def1"],
+    ["leading paren", `password: "(abc12"`, "(abc12"],
+    ["whole bracket", `password: "[abc12]"`, "[abc12]"],
+    ["unclosed template", `password: "{{abc123"`, "{{abc123"],
+    ["reference prefix", `password: "\${VAR}secret9"`, "secret9"],
+    ["placeholder prefix", `password: "<x>secret9"`, "secret9"],
+    ["call-looking value", `password: "getPassword()"`, "getPassword()"],
+  ];
+  test.each(SECRET_ROWS)("%s is redacted", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text).not.toContain(secret);
+    expect(r.text).toContain("[redacted:");
+    expect(redact(r.text).text).toBe(r.text);
+  });
+
+  test.each([
+    ["placeholder", `password: "[redacted:secret]"`],
+    ["angle placeholder", `password: "<your-password>"`],
+    ["env reference", `password: "\${VAR}"`],
+    ["template", `password: "{{ secrets.db }}"`],
+    ["dotted env", `password: "process.env.DB_PASSWORD"`],
+    ["command substitution", `password: "$(cat /run/secret)"`],
+  ])("%s stays", (_n, text) => {
+    expect(redact(text).text).toBe(text);
+  });
+
+  test("unquoted values with brackets are unchanged (known gap)", () => {
+    expect(redact("password=abc(def1").text).toBe("password=abc(def1");
+  });
+});

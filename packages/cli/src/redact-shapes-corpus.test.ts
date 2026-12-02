@@ -74,6 +74,10 @@ const ANSI_WRAPS: Array<(s: string) => string> = [
   (s) => `${ESC}]8;;http://example.test${BEL}${s}${ESC}]8;;${BEL}`,
 ];
 const ANSI_CONTEXTS: Array<(s: string) => string> = [(s) => `export API_TOKEN=${s}`, (s) => `password: ${s}`, (s) => `deploy --password ${s} --env prod`];
+// Quoted secrets with brackets (S-56, R9).
+for (const secret of ["p[ss]w0rd9(x", "abc(def1ghi", "a{b(c9]d8e"]) {
+  LINES.push({ text: `password: "${secret}"`, secret }, { text: `PASSWORD='${secret}'`, secret });
+}
 LINES.push(...ANSI_CONTEXTS.flatMap((ctx) => ANSI_WRAPS.flatMap((wrap) => SHAPES.slice(0, 6).map((secret) => ({ text: ctx(wrap(secret)), secret })))));
 
 const rec = (type: string, n: number, message: unknown) =>

@@ -724,6 +724,18 @@ function isNonLiteral(v: string, quoted: boolean, secretContext = false): boolea
 }
 
 /**
+ * Quoted value under a secret key (`redactAssign`). A value with `(`, `[` or `{` is code only when it is, as a whole,
+ * a placeholder, a `<...>` placeholder, `${VAR}`, `$(cmd)`, `%(name)s` or a `{{ }}` template; anything else is
+ * redacted (`"{{abc"`, `"${VAR}secret"`). Values without brackets follow `isNonLiteral`.
+ */
+const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[^{}]*\}|\$\([^()]*\)|%\([A-Za-z_]\w*\)s|\{\{[\s\S]*\}\})$/;
+
+function isNonLiteralQuotedSecret(v: string): boolean {
+  if (!/[([{]/.test(v)) return isNonLiteral(v, true, true);
+  return isPlaceholder(v) || QUOTED_BRACKET_EXEMPT.test(v);
+}
+
+/**
  * A value that belongs to a harmless key can itself hold an assignment (`cmd = "PASSWORD=..."`); the outer match has
  * consumed it, so the inner text is scanned again here (a quoted value is at most 4096 pieces, so this stays cheap).
  */
@@ -746,8 +758,8 @@ function redactAssign(g: Groups, st: State): string | null {
   if (k === "pwd" && /^[.~/]/.test(rawVal)) return null;
   const q = g[1] as string;
   const head = q + ident + q + (g[3] as string);
-  if (g[4] !== undefined) return isNonLiteral(g[4], true, true) || g[4].length < 3 ? null : `${head}"${ph("secret")}"`;
-  if (g[5] !== undefined) return isNonLiteral(g[5], true, true) || g[5].length < 3 ? null : `${head}'${ph("secret")}'`;
+  if (g[4] !== undefined) return isNonLiteralQuotedSecret(g[4]) || g[4].length < 3 ? null : `${head}"${ph("secret")}"`;
+  if (g[5] !== undefined) return isNonLiteralQuotedSecret(g[5]) || g[5].length < 3 ? null : `${head}'${ph("secret")}'`;
   const v = g[6] as string;
   const sep = g[3] as string;
   const kClean = k.replace(/-/g, "");
