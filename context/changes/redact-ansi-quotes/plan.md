@@ -42,6 +42,14 @@ deps: no
 schema: no
 ```
 
+## Plan review (agy Neon, 2026-12-02): APPROVE WITH CHANGES, all findings accepted (`reviews/plan-review-agy.md`). These override the text above.
+
+1. `stripAnsi` and the dropped-control strip (`DROPPED_CONTROL_CHARS_RE` / `stripDroppedControls`) both move into `packages/core/src/redact.ts`, exported from `index.ts`; `export-html.ts` imports them; `llm-input.ts` edits and tests belong to P1.
+2. `stripAnsi` also removes charset designations (`ESC [()*+] [0-9A-Za-z]`, e.g. `tput sgr0` = `ESC ( B`) and ST-terminated DCS/SOS/PM/APC strings (`ESC [PX^_] … ESC \`); OSC ends at BEL or ST. A bare ESC + letter stays (`format.test.ts:311`). 8-bit `\u009b` CSI is a README gap.
+3. R9 exemptions are whole-value anchored: `^\{\{[\s\S]*\}\}$`, a whole `<…>`, a whole `${VAR}`, a whole placeholder. Tests: `"{{abc123"`, `"${VAR}secret"`, `"<x>secret"` are redacted; `"{{ secrets.db }}"`, `"process.env.DB_PASSWORD"` stay.
+4. `stripAnsi` fast path: return the input when it has no ESC. Read `e2e.test.ts:49` and `format.test.ts:45-49` before touching that path; if they expect ANSI in redacted output, STOP and report.
+5. Tests also: OSC ended by ST, a secret inside an OSC 8 URL, `buildLlmInput` with ANSI + controls, idempotence `redact(redact(x)) === redact(x)`, a long unterminated CSI/OSC input (no leak, linear time in `redact.perf.test.ts`).
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles. See `references/progress-format.md`.
