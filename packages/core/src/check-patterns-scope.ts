@@ -139,15 +139,16 @@ const LINT_OPTS = new Set(
   "-c --config --ext -f --format --max-warnings -o --output-file --rule --parser --ignore-path --cache-location --select --ignore --extend-select --target-version --line-length --output-format --config-file --python-version --cache-dir".split(" "),
 );
 const DOTNET_OPTS = new Set("-c --configuration -f --framework --filter -v --verbosity -r --runtime --logger -o --output -p -a --arch --os".split(" "));
-const MOCHA_OPTS = new Set("--spec --require -r --config --grep -g --reporter -R --timeout -t --ignore --extension --jobs -j --file --node-option --reporter-option -O --slow -s --parallel --retries --fgrep -f --ui -u --sort -S --package --watch-files --watch-ignore --diff".split(" "));
+const MOCHA_OPTS = new Set("--spec --require -r --config --grep -g --reporter -R --timeout -t --ignore --extension --jobs -j --file --node-option --reporter-option -O --slow -s --retries --fgrep -f --ui -u --package --watch-files --watch-ignore".split(" "));
 const PLAYWRIGHT_OPTS = new Set("-c --config -g --grep -j --workers --project --reporter --shard --retries --timeout --max-failures --output --repeat-each --grep-invert --global-timeout --tsconfig --trace --ui-host --ui-port".split(" "));
 const CYPRESS_OPTS = new Set("-b --browser -s --spec -P --project -c --config -C --config-file -e --env -t --tag --group --ci-build-id -k --key --record-key -r --reporter -o --reporter-options --port --testing-type".split(" "));
 const TEST_FILE_EXTS = [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx"];
 const RSPEC_OPTS = new Set("-e --example -t --tag -r --require -I -O --options -f --format -o --out -P --pattern --exclude-pattern --default-path --seed --order --example-matches --backtrace-exclusion-pattern".split(" "));
-const MIX_OPTS = new Set("--only --exclude --include --seed --max-failures --partitions --slowest --timeout --formatter --exit-status --color --profile-require".split(" "));
-const SWIFT_OPTS = new Set("--filter --skip -c --configuration --parallel --num-workers --build-path --package-path --scratch-path --xunit-output --sanitize --jobs -j --vfs-overlay".split(" "));
-const CTEST_OPTS = new Set("-R -E -L -LE -j --test-dir -C --timeout -I -O --output-log -T -D -M -S -A --repeat --schedule-random --stop-time --max-width --resource-spec-file --test-load --tests-regex --exclude-regex".split(" "));
-const PHPUNIT_OPTS = new Set("-c --configuration --filter --testsuite --exclude-testsuite --group --exclude-group --bootstrap --log-junit --log-teamcity --log-testdox --coverage-clover --coverage-html --coverage-text --coverage-xml --coverage-php --coverage-cobertura --colors --order-by --random-order-seed --cache-directory --include-path -d --test-suffix".split(" "));
+const MIX_OPTS = new Set("--only --exclude --include --seed --max-failures --partitions --slowest --timeout --formatter --exit-status --profile-require".split(" "));
+const SWIFT_OPTS = new Set("--filter --skip -c --configuration --num-workers --build-path --package-path --scratch-path --xunit-output --sanitize --jobs -j --vfs-overlay".split(" "));
+const CTEST_OPTS = new Set("-R -E -L -LE -j --test-dir -C --timeout -I -O --output-log -T -D -M -S -A --repeat --stop-time --max-width --resource-spec-file --test-load --tests-regex --exclude-regex".split(" "));
+const PHPUNIT_OPTS = new Set("-c --configuration --filter --testsuite --exclude-testsuite --group --exclude-group --bootstrap --log-junit --log-teamcity --log-testdox --coverage-clover --coverage-html --coverage-xml --coverage-php --coverage-cobertura --order-by --random-order-seed --cache-directory --include-path -d --test-suffix".split(" "));
+const BAZEL_OPTS = new Set("-c --compilation_mode --config --test_filter --test_output --test_arg --test_env -j --jobs --runs_per_test --test_timeout --define".split(" "));
 const MAKE_OPTS = new Set(["-C", "-f", "-j", "--directory", "--file", "--jobs"]);
 
 function goRoot(arg: string): string | null {
@@ -255,7 +256,7 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       // A filter is a substring of file paths: only a path-like one can be placed.
       const paths = o.pos.filter((p) => p.includes("/") || TEST_FILE_EXTS.some((e) => p.endsWith(e)));
       if (o.pos.length > paths.length || paths.length === 0) return [base === null || base === "." ? "." : base];
-      return paths.map((p) => joinPrefix(base === "." ? null : base, dirOfFileRoot(globRoot(p), TEST_FILE_EXTS)));
+      return paths.map((p) => dirOfFileRoot(globRoot(p), TEST_FILE_EXTS));
     }
     case "cypress": {
       const o = parseArgs(args.slice(1), 0, CYPRESS_OPTS); // args[0] is `run`
@@ -274,20 +275,17 @@ function segmentRoots(toks: string[], s: string): string[] | null {
     }
     case "swift": {
       const o = parseArgs(args.slice(1), 0, SWIFT_OPTS); // args[0] is `test`
-      return orDot(valsOf(o, "--package-path", "--scratch-path"));
+      return orDot(valsOf(o, "--package-path"));
     }
     case "ctest":
       return orDot(valsOf(parseArgs(args, 0, CTEST_OPTS), "--test-dir"));
     case "bazel":
     case "bazelisk": {
       const roots: string[] = [];
-      let seenTest = false;
-      for (const t of args) {
-        if (!seenTest) {
-          seenTest = t === "test"; // startup options (`--opt=value`) come first
-          continue;
-        }
-        if (t.startsWith("-")) continue; // a flag, `--`, or an exclusion (`-//x`), which selects nothing
+      const testAt = args.indexOf("test"); // startup options (`--opt=value`) come first
+      // `--` ends the options; targets after it can start with `-` (an exclusion, which selects nothing).
+      const targets = parseArgs(args, testAt + 1, BAZEL_OPTS).pos.filter((t) => !t.startsWith("-"));
+      for (const t of targets) {
         if (t.startsWith("@")) return null;
         const pkg = (t.startsWith("//") ? t.slice(2) : t).replace(/:.*$/, "").replace(/(?:^|\/)\.\.\.$/, "");
         roots.push(pkg === "" || pkg.startsWith(":") || !/[\w.-]/.test(pkg) ? "." : pkg);
@@ -482,7 +480,7 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
       const s = normalizeFirstToken(info.stripped);
       const toks = stripRedirects(quotedTokens(s).map(unquote));
       const head = toks[0];
-      if (head === "cd" || head === "pushd") {
+      if (info.container === null && (head === "cd" || head === "pushd")) {
         const arg = toks[1];
         if (arg === undefined || arg === "-" || /^[~$]/.test(arg) || arg.includes("`") || arg.includes("$(")) return "whole";
         const next = collapseDots(joinPrefix(prefix, arg));

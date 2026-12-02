@@ -211,9 +211,9 @@ const CONTAINER_VALUE_LONG: Record<"exec" | "run", ReadonlySet<string>> = {
   exec: new Set(["--env", "--user", "--workdir", "--env-file", "--detach-keys", "--index"]),
   run: new Set(["--env", "--user", "--workdir", "--env-file", "--volume", "--publish", "--name", "--label", "--cap-add", "--cap-drop", "--pull", "--detach-keys"]),
 };
-const CONTAINER_FLAGS_LONG = new Set(["--detach", "--interactive", "--tty", "--no-TTY", "--privileged", "--rm", "--no-deps", "--build", "--service-ports", "--use-aliases", "--quiet-pull", "--remove-orphans"]);
+const CONTAINER_FLAGS_LONG = new Set(["--interactive", "--tty", "--no-TTY", "--privileged", "--rm", "--no-deps", "--build", "--service-ports", "--use-aliases", "--quiet-pull", "--remove-orphans"]);
 const CONTAINER_VALUE_SHORT: Record<"exec" | "run", string> = { exec: "euw", run: "euwvpl" };
-const CONTAINER_FLAGS_SHORT = "itTdP";
+const CONTAINER_FLAGS_SHORT = "itTP";
 
 /**
  * Strips `docker compose|docker-compose [opts] exec|run [opts] <svc>` and `docker [container] exec [opts] <ctr>`,
@@ -258,6 +258,7 @@ function stripContainerWrapper(s: string): { rest: string; info: ContainerInfo }
     const word = w.word;
     rest = w.rest;
     if (word === "--") continue;
+    if (word === "--detach" || word.startsWith("--detach=")) return null; // a detached run exits 0 before the tests finish
     if (word.startsWith("--")) {
       const eq = word.indexOf("=");
       const name = eq > 0 ? word.slice(0, eq) : word;
@@ -540,7 +541,7 @@ function isRunnerNoRun(s: string, toks: string[]): boolean {
   }
   if (/^nox(?:\s|$)/.test(s)) return own.slice(1).some((t) => NOX_NO_RUN_FLAGS.has(t));
   if (/^mocha(?:\s|$)/.test(s)) return own.slice(1).some((t) => MOCHA_NO_RUN_FLAGS.has(t) || t.startsWith("--list-"));
-  if (/^playwright\s+test\b/.test(s)) return own.slice(1).some((t) => t === "--ui" || t.startsWith("--ui-"));
+  if (/^playwright\s+test(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "--ui" || t.startsWith("--ui-"));
   if (/^rspec(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "-v");
   if (/^swift\s+test\b/.test(s)) return own.slice(2).some((t) => t === "-l" || t === "--list-tests" || t === "--build-tests" || t === "--show-codecov-path") || own[2] === "list";
   if (/^ctest(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "-N" || t === "--show-only" || t.startsWith("--show-only=") || t.startsWith("--help"));
@@ -739,8 +740,8 @@ export const SIMPLE_RES: RegExp[] = [
   /^(?:mix|swift)\s+test(?:\s|$)/,
   /^(?:bazel|bazelisk)\s+(?:--[\w-]+=\S+\s+)*test(?:\s|$)/,
   /^(?:php\s+(?:-\S+\s+)*(?:\S*\/)?)?phpunit(?:\s|$)/,
-  /^playwright\s+test\b/,
-  /^cypress\s+run\b/,
+  /^playwright\s+test(?:\s|$)/,
+  /^cypress\s+run(?:\s|$)/,
   /^gh\s+pr\s+checks\b/,
   /^mvnw?\s+(?:.*\s)?(?:test|verify|package)(?:\s|$)/,
   /^gradlew?\s+(?:.*\s)?(?:test|check|build)(?:\s|$)/,

@@ -1858,3 +1858,57 @@ describe("check-runners (S-50) phase 3: rspec, mix, swift, ctest, bazel, phpunit
     expect(findMaskedFailure(output) !== null).toBe(failing);
   });
 });
+
+describe("check-runners (S-50) review round 1", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "docker exec -d web pytest",
+    "docker exec --detach web pytest",
+    "docker compose run -d web pytest",
+    "docker compose exec -d web pytest",
+    "docker exec -itd web pytest",
+    "docker compose run --detach web pytest",
+  ])("a detached container run is not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    "playwright test-server",
+    "pnpm playwright test-server",
+    "cypress run-ct",
+  ])("subcommand prefix is not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    ["mocha --parallel test/unit", ["test/unit"]],
+    ["mocha --sort test/unit", ["test/unit"]],
+    ["mocha -S test/unit", ["test/unit"]],
+    ["mocha --diff test/unit", ["test/unit"]],
+    ["mix test --color test/a_test.exs", ["test/a_test.exs"]],
+    ["swift test --parallel --package-path sub", ["sub"]],
+    ["swift test --scratch-path .build-ci", ["."]],
+    ["ctest --schedule-random --test-dir build", ["build"]],
+    ["phpunit --colors tests/Unit", ["tests/Unit"]],
+    ["phpunit --coverage-text tests/Unit", ["tests/Unit"]],
+    ["bazel test --config ci //pkg:t", ["pkg"]],
+    ["bazel test -c opt //pkg:t", ["pkg"]],
+    ["bazel test --test_filter foo -- //pkg:t", ["pkg"]],
+    ["playwright test -c e2e/playwright.config.ts e2e/login.spec.ts", ["e2e"]],
+    ["docker exec web cd /app && pytest", ["."]],
+  ])("scope %s", (c, roots) => {
+    expect(checkScope(c)).toEqual(roots);
+  });
+
+  test.each([
+    ["  2 failing\n", true],
+    ["  2 failing\r\n", true],
+    ["  1 failing test was skipped\n", false],
+    ["✘ Test run with 3 tests in 1 suite failed after 0.002 seconds with 1 issue.\n", true],
+    ["Test run with 0 tests failed? no\n", false],
+    ["✘ Test run with 3 tests failed to start\n", false],
+  ])("signal %j", (output, failing) => {
+    expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+});
