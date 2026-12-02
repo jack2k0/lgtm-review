@@ -59,6 +59,17 @@ Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 5 findings folde
 
 - Orchestrator runs the real-log PRE/POST audit back to back and records aggregates and transition pairs in `reviews/audit.md`; zero `failing → checked`.
 
+
+## Replan after the first real-log audit (2026-12-02, orchestrator)
+
+The launch-coverage implementation (commit 8e60403) moved 2 real-log prompts `unchecked → checked` (truth: unchecked) and 1 `checked → failing` (truth: checked). Causes: (1) revised Q-B counted an edit at its launch, so parallel blocks where the edit result came after the check result became covered (false `checked`); (2) Q-A launch ordering let an earlier-finishing failing check decide. Both decisions are withdrawn. New rule (supersedes Desired End State bullets 1-2, Q-A and Q-B above):
+
+- `CheckRec.coveredSeq` keeps today's meaning (result position for foreground checks, launch for background). Ordering between checks is unchanged from `main`.
+- An edit is covered by a check only when BOTH hold: the edit landed before the check's coverage position (`coveredSeq > edit.seq`, as today) AND the edit was launched before the check was launched (`check.useSeq > edit.useSeq`). New field `EditRec.useSeq` = the edit's tool_use seq (edit tools, host and subagent); shell edits from one command get `useSeq` relative to the command's check launch: `before-check` = `useSeq - 0.5`, `unknown` = `useSeq`, `after-check` = `useSeq + 0.5` (so `unknown` keeps the reason "edit in the same command as the last check").
+- Every place that compares an edit (or the max edit position, e.g. `lastEdit`) with a check's `coveredSeq` also applies the launch condition (track the max edit `useSeq` next to the max edit `seq`). Includes `scope.ts` if it compares positions.
+- Expected outcomes: R6 (check launched, then an edit launched and landed, then the check result) → uncovered; parallel edit+check where the edit result comes after the check result → uncovered (as on main); `subagents.test.ts` "finding 1.2" → `checked` unchanged; test `:631` unchanged.
+- Audit gate: transition pairs must be only `checked → unchecked` / `failing → unchecked`; any `unchecked → checked` or `checked → failing` blocks.
+
 ## References
 
 - Research: `context/changes/status-launch-edge/research.md`
