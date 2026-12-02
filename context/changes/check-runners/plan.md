@@ -44,6 +44,16 @@ deps: no
 schema: no
 ```
 
+## Plan review (agy Neon, 2026-12-02): APPROVE WITH CHANGES, all findings accepted (`reviews/plan-review-agy.md`). These override the text above.
+
+1. `sh|bash -c "<cmd>"` after a container wrapper is unwrapped only when the payload has no unquoted shell operator (`&&`, `||`, `;`, `|`, `&`, newline); otherwise it is not a check (no masking bypass). Tests: `docker exec web sh -c "pytest || true"`, `"pytest | tail"`, `"cd /app && pytest"` → not a check; `docker exec web sh -c "pytest"` → check.
+2. Only `mocha` joins `PM_CHECK_BINS`; playwright and cypress are checks only with `test` / `run` (also under `pnpm|yarn|bun|npx`). Tests: `pnpm playwright install`, `yarn cypress open` → not checks.
+3. `yarn workspace` unwrapping is shared only by classify, family and `findPackageManagerScript`; `placeCheckScope` keeps returning `null` for it (`check-patterns.test.ts:625` unchanged).
+4. All research §2 exclusions are in scope and tested: swift `--list-tests`/`-l`/`list`/`--build-tests`; playwright `-u`/`--update-snapshots`, `codegen`, `show-trace`; tox `--notest`, `--showconfig`, `-a`, `devenv|exec|depends|quickstart|list`; nox `--list-sessions`, `--json`; mocha `-w`, `--list-*`; ctest `--show-only*`, `--help*`; `bazel test --nobuild`; phpunit `--generate-configuration`, `--migrate-configuration`, `--check-version`; `rspec -v`; `docker compose run --entrypoint`; wrapper `--help`/`--version`; clustered value flags (`docker exec -itu root ctr pytest`).
+5. Container scope: `walkPrefixes` returns wrapper metadata; `-w/--workdir/--project-directory/-f` → scope `null` (whole); a host `cd` before a container run is not applied to the container command.
+6. Failure signals anchored to line start (`LINE_START`), counts `[1-9]\d*`; add phpunit `ERRORS!` and Swift 6 `Test run with … failed`; each new signal has a passing-output negative (`Failures: 0`, prose mentioning "evaluation failed").
+7. `--key` value hidden in check labels too (`labelOf`), tested; FR-002 and README carry the container caveat; verify no existing classify table row expects `false` for an added runner/wrapper (if one does, STOP).
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles. See `references/progress-format.md`.
