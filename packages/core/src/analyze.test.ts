@@ -2586,3 +2586,87 @@ describe("S-43 review round 1: L13 note", () => {
     expect(p.reason).not.toContain("earlier full run failed");
   });
 });
+
+describe("unknown writers (S-44)", () => {
+  const SUFFIX = "(mcp edits may be incomplete)";
+  const mcp = (id: string, name = "mcp__fs__write_file", input: Record<string, unknown> = { path: "/x/a.txt", content: "hi" }, isError = false): string[] => [
+    toolUse(id, name, input),
+    toolResult(id, isError ? "failed" : "ok", isError ? { isError: true } : {}),
+  ];
+
+  test("check passes, then an MCP write, no later check => unchecked with the suffix", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm test"), ...mcp("m1")]);
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toBe(`1 edit after last check ${SUFFIX}`);
+    expect(p.files.map((f) => f.path)).toEqual([F]);
+  });
+
+  test("an MCP write, then a passing check => checked, no suffix", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...mcp("m1"), ...bash("b1", "pnpm test")]);
+    expect(p).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+  });
+
+  test("an errored MCP write does nothing", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm test"), ...mcp("m1", undefined, undefined, true)]);
+    expect(p).toMatchObject({ status: "checked" });
+  });
+
+  test("read-only and non-file MCP calls do nothing", () => {
+    const p = one([
+      prompt("q"),
+      ...edit("e1"),
+      ...bash("b1", "pnpm test"),
+      ...mcp("m1", "mcp__fs__read_file", { path: "/x/a.txt" }),
+      ...mcp("m2", "mcp__github__create_issue", { title: "t", body: "b" }),
+      ...mcp("m3", "mcp__fs__search", { path: "/x", query: "q" }),
+    ]);
+    expect(p).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+  });
+
+  test("only an MCP write and no check => unchecked, not no-changes", () => {
+    const p = one([prompt("q"), ...mcp("m1")]);
+    expect(p).toMatchObject({ status: "unchecked", reason: `no checks ran ${SUFFIX}` });
+    expect(p.files).toEqual([]);
+  });
+
+  test("a shape-only writer (unknown name, path + content) counts", () => {
+    const p = one([prompt("q"), ...mcp("m1", "mcp__x__frobnicate", { file: "/x/a.txt", content: "hi" })]);
+    expect(p.status).toBe("unchecked");
+  });
+
+  test("a check launched before the MCP write finished does not cover it (S-54)", () => {
+    const p = one([
+      prompt("q"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      toolUse("m1", "mcp__fs__write_file", { path: "/x/a.txt", content: "hi" }),
+      toolResult("m1", "ok"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok", stderr: "", interrupted: false } }),
+    ]);
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toContain(SUFFIX);
+  });
+
+  test("a documentation edit plus an MCP write is not documentation only", () => {
+    const p = one([prompt("q"), ...edit("e1", "/home/user/project/README.md"), ...mcp("m1")]);
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toBe(`no checks ran ${SUFFIX}`);
+  });
+
+  test("an MCP write in a subagent before the main-thread check is covered by it", () => {
+    const a = createAnalyzer();
+    for (const l of [prompt("go"), ...edit("e1"), toolUse("ag", "Agent", { description: "d" }), toolResult("ag", "done")]) a.push(l);
+    a.addSubagent("ag", [prompt("task"), ...mcp("sm1")], { agentId: "a1", description: "d" });
+    for (const l of bash("b1", "pnpm test")) a.push(l);
+    expect(a.finish().prompts[0]).toMatchObject({ status: "checked" });
+  });
+
+  test("an MCP write in a subagent after the main-thread check is not covered", () => {
+    const a = createAnalyzer();
+    for (const l of [prompt("go"), ...edit("e1"), ...bash("b1", "pnpm test"), toolUse("ag", "Agent", { description: "d" }), toolResult("ag", "done")]) a.push(l);
+    a.addSubagent("ag", [prompt("task"), ...mcp("sm1")], { agentId: "a1", description: "d" });
+    const p = a.finish().prompts[0]!;
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toContain(SUFFIX);
+    expect(p.reason).toContain("by subagent d");
+  });
+});
