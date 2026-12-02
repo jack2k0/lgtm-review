@@ -1,7 +1,7 @@
 ---
 change_id: status-launch-edge
 title: An edit made while a check was running is not covered by that check (S-54)
-status: new
+status: planned
 created: 2026-12-02
 updated: 2026-12-02
 archived_at: null
