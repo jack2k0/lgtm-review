@@ -547,6 +547,52 @@ describe("diff card counts and truncation", () => {
   });
 });
 
+describe("multi-line secret in the first prompt (S-46)", () => {
+  const v = "Hunter2" + "Xyz9Qk";
+  const pemLine = "7" + "Q".repeat(62);
+  const pem = ["-----BEGIN " + "RSA PRIVATE KEY-----", pemLine, pemLine, "-----END " + "RSA PRIVATE KEY-----"].join("\n");
+  const text = `rotate keys\npassword:\nhunter2\napi_keys:\n  - ${v}\n${pem}`;
+  const secrets = ["hunter2", v, pemLine];
+  const input: ExportInput = {
+    analysis: {
+      sessionId: "abcdef1234567890",
+      title: "hello",
+      branch: "main",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      prompts: [
+        {
+          index: 0,
+          uuid: "u",
+          text,
+          status: "unchecked",
+          reason: "no checks ran",
+          files: [],
+          partial: false,
+          timeSplit: { readMs: 0, writeMs: 0, checkMs: 0, fixMs: 0 },
+          activeMs: 0,
+          headline: "No timing data",
+          hints: [],
+          recommendation: "skim",
+        },
+      ],
+      warnings: [],
+    },
+    details: [],
+    diffs: new Map(),
+  };
+  const opts: ExportOptions = { titles: true, diffs: false, exportedAt: "2026-01-01", redact: { usernames: [], repoDir: "/r" } };
+
+  test("renderExport does not leak", () => {
+    const { html, redactions } = renderExport(input, opts);
+    for (const s of secrets) {
+      expect(html.includes(s), s).toBe(false);
+      expect(html.includes(escapeHtml(s)), `escaped ${s}`).toBe(false);
+    }
+    expect(html).toContain("[redacted");
+    expect(redactions).toBeGreaterThan(0);
+  });
+});
+
 // ------------------------------------------------------------------ contrast
 
 describe("export stylesheet contrast", () => {

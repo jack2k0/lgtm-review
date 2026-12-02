@@ -197,3 +197,43 @@ describe("OS user name with undefined usernames option", () => {
     }
   });
 });
+
+describe("multi-line secret in the first prompt (S-46)", () => {
+  const v = "Hunter2" + "Xyz9Qk";
+  const pemLine = "7" + "Q".repeat(62);
+  const pem = ["-----BEGIN " + "RSA PRIVATE KEY-----", pemLine, pemLine, "-----END " + "RSA PRIVATE KEY-----"].join("\n");
+  const text = `rotate keys\npassword:\nhunter2\napi_keys:\n  - ${v}\n${pem}`;
+  const secrets = ["hunter2", v, pemLine];
+  const s = session("abcdef123456", "2026-01-01T00:00:00Z", {
+    title: text,
+    prompts: [
+      {
+        index: 0,
+        uuid: "u",
+        text,
+        status: "unchecked",
+        reason: "no checks ran",
+        files: [],
+        partial: false,
+        timeSplit: { readMs: 0, writeMs: 0, checkMs: 0, fixMs: 0 },
+        activeMs: 0,
+        headline: "No timing data",
+        hints: [],
+        recommendation: "skim",
+      },
+    ],
+  });
+
+  test("formatText does not leak", () => {
+    const out = formatText([s], { color: false, dir: "/r" });
+    for (const secret of secrets) expect(out, secret).not.toContain(secret);
+    expect(out).toContain("[redacted");
+  });
+
+  test("--json (redactAnalysis) does not leak", () => {
+    const json = JSON.stringify(redactAnalysis({ dir: "/r", sessions: [s] }, { usernames: [], repoDir: "/r" }));
+    for (const secret of secrets) expect(json, secret).not.toContain(secret);
+    expect(json).toContain("[redacted");
+    expect(() => Analysis.parse(JSON.parse(json))).not.toThrow();
+  });
+});

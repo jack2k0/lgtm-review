@@ -278,3 +278,24 @@ describe("markdown escaping", () => {
     expect(summaryTitle("   ", 3, true)).toBe("Prompt 4");
   });
 });
+
+describe("multi-line secret in the first prompt (S-46)", () => {
+  const v = "Hunter2" + "Xyz9Qk";
+  const pemLine = "7" + "Q".repeat(62);
+  const pem = ["-----BEGIN " + "RSA PRIVATE KEY-----", pemLine, pemLine, "-----END " + "RSA PRIVATE KEY-----"].join("\n");
+  const text = `rotate keys\npassword:\nhunter2\napi_keys:\n  - ${v}\n${pem}`;
+  const secrets = ["hunter2", v, pemLine];
+
+  test("formatSummary titles on does not leak", () => {
+    const md = formatSummary(session([prompt({ text, status: "unchecked", reason: "no checks ran" })], { title: text }), { titles: true });
+    for (const s of secrets) expect(md, s).not.toContain(s);
+    expect(md).toContain("[redacted");
+  });
+
+  test("formatSummary titles off does not leak via the reason", () => {
+    const md = formatSummary(session([prompt({ text, status: "unchecked", reason: text })]), { titles: false });
+    for (const s of secrets) expect(md, s).not.toContain(s);
+    expect(md).toContain("# Review summary\n");
+    expect(md).toContain("Prompt 1");
+  });
+});
