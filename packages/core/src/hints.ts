@@ -312,6 +312,8 @@ export function isScratchPath(path: string, sessionRoot: string | null, callCwd:
 export interface EditEvidence {
   /** Position of the edit in the event stream (same clock as the check sequence numbers). */
   seq: number;
+  /** Launch position of the edit; when omitted, only `seq` is compared with the last check. */
+  useSeq?: number;
   path: string;
   /** The edit was made while the last completed check had failed (Fix phase). */
   inFix: boolean;
@@ -324,6 +326,11 @@ export interface HintInput {
   edits: readonly EditEvidence[];
   /** Sequence number at which the last completed check finished; null when none did. */
   lastCheckSeq: number | null;
+  /**
+   * Last completed check by the same selection as `judge` (`coveredSeq` + launch `useSeq`).
+   * When omitted, only `lastCheckSeq` is applied (unit tests).
+   */
+  lastCheck?: { coveredSeq: number; useSeq: number } | null;
   /** Working directory of the session; paths inside it are classified relative to it. */
   cwd: string | null;
   /** Path → label of the scoped check; only for a checked prompt (FR-017). */
@@ -352,22 +359,30 @@ interface FileAgg {
   fixEdits: number;
   changed: number;
   lastSeq: number;
+  lastUseSeq: number;
   stats: EditStats;
 }
 
 /** All hints of one prompt, one per (rule, path), sorted. */
 export function computeHints(input: HintInput): Hint[] {
+  const last =
+    input.lastCheck !== undefined
+      ? input.lastCheck
+      : input.lastCheckSeq === null
+        ? null
+        : { coveredSeq: input.lastCheckSeq, useSeq: Number.POSITIVE_INFINITY };
   const files = new Map<string, FileAgg>();
   for (const e of input.edits) {
     let f = files.get(e.path);
     if (!f) {
       const rel = relativePath(e.path, input.cwd);
-      f = { path: e.path, rel, isTest: isTestPath(rel), fixEdits: 0, changed: 0, lastSeq: -1, stats: emptyStats() };
+      f = { path: e.path, rel, isTest: isTestPath(rel), fixEdits: 0, changed: 0, lastSeq: -1, lastUseSeq: -1, stats: emptyStats() };
       files.set(e.path, f);
     }
     if (e.inFix) f.fixEdits++;
     f.changed += e.changed;
     if (e.seq > f.lastSeq) f.lastSeq = e.seq;
+    if (e.useSeq !== undefined && e.useSeq > f.lastUseSeq) f.lastUseSeq = e.useSeq;
     f.stats.assertAdded += e.stats.assertAdded;
     f.stats.assertRemoved += e.stats.assertRemoved;
     f.stats.skipAdded += e.stats.skipAdded;
@@ -413,8 +428,8 @@ export function computeHints(input: HintInput): Hint[] {
           `path matches sensitive pattern "${sensitive}"${f.isTest ? " (test file)" : ""}`,
         );
       }
-      if (input.lastCheckSeq === null || f.lastSeq > input.lastCheckSeq) {
-        add("unchecked-edit", "warn", f.path, input.lastCheckSeq === null ? "edited and no check completed in this prompt" : "edited after the last completed check");
+      if (last === null || !(last.coveredSeq > f.lastSeq && last.useSeq > f.lastUseSeq)) {
+        add("unchecked-edit", "warn", f.path, last === null ? "edited and no check completed in this prompt" : "edited after the last completed check");
       }
       const scopedTo = input.outOfScope?.get(f.path);
       if (scopedTo !== undefined) add("check-scope", "warn", f.path, `outside the scope of the passing check (${scopedTo})`);

@@ -613,3 +613,26 @@ describe("integration through the analyzer", () => {
     expect(p.hints.some((h) => h.rule === "large-change")).toBe(true);
   });
 });
+
+describe("unchecked-edit launch condition (S-54)", () => {
+  test("an edit launched after the last check is unchecked even when its result landed first", () => {
+    const h = computeHints({
+      lastCheckSeq: 10,
+      lastCheck: { coveredSeq: 10, useSeq: 2 },
+      cwd: "/p",
+      edits: [ev("/p/src/a.ts", { seq: 5, useSeq: 3 })],
+    });
+    expect(rules(h)).toEqual(["unchecked-edit:/p/src/a.ts"]);
+    expect(h[0]?.reason).toBe("edited after the last completed check");
+  });
+
+  test("an edit launched before the last check stays covered when the result landed first", () => {
+    const h = computeHints({
+      lastCheckSeq: 10,
+      lastCheck: { coveredSeq: 10, useSeq: 4 },
+      cwd: "/p",
+      edits: [ev("/p/src/a.ts", { seq: 5, useSeq: 3 })],
+    });
+    expect(rules(h)).toEqual([]);
+  });
+});

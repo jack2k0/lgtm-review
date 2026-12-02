@@ -2270,4 +2270,89 @@ describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
     const p = analyzeSession(lines, { subagents: new Map([["ag", tr]]) }).prompts[0]!;
     expect(p).toMatchObject({ status: "unchecked", reason: "1 edit after last check (by subagent Write b)" });
   });
+
+  test("same file: later-launched earlier-finishing edit is not covered by a scoped check launched between them", () => {
+    const CORE = "/home/user/project/packages/core/src/b.ts";
+    const lines = [
+      prompt("q"),
+      toolUse("e1", "Edit", { file_path: CORE, old_string: "a", new_string: "b" }),
+      toolUse("c1", "Bash", { command: "cd packages/core && pnpm test" }),
+      toolUse("e2", "Edit", { file_path: CORE, old_string: "b", new_string: "c" }),
+      toolResult("e2", "File updated.", { toolUseResult: patchResult(["c"], ["b"]) }),
+      toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]) }),
+      toolResult("c1", "ok", { toolUseResult: { stdout: "ok" } }),
+      ...bash("c2", "cd packages/web && pnpm test"),
+    ];
+    const p = one(lines);
+    expect(p.status).toBe("checked");
+    expect(p.reason).toContain("scoped to packages/web");
+    expect(p.hints.some((h) => h.rule === "check-scope" && h.path === CORE)).toBe(true);
+  });
+
+  test("unchecked-edit hint for check launch then edit launch then edit result then check result", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      ...edit("e1"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    const p = one(lines);
+    expect(p.status).toBe("unchecked");
+    expect(p.hints.map((h) => h.rule)).toContain("unchecked-edit");
+  });
+
+  test("concurrent: after-check sed finishing before a later check is not covered", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("a1", "Bash", { command: "pnpm test && sed -i 's/a/b/' a.ts" }),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      toolResult("a1", "", { toolUseResult: emptyDiff }),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({
+      status: "unchecked",
+      reason: "1 edit after last check (shell edits may be incomplete)",
+    });
+  });
+
+  test("hiddenFailure: a failing check launched before the last edit does not stay failing", () => {
+    const lines = [
+      prompt("q"),
+      ...edit("e1"),
+      toolUse("t1", "Bash", { command: "pnpm test" }),
+      ...edit("e2"),
+      toolResult("t1", "Exit code 1\n1 failed", { isError: true }),
+      ...bash("l1", "pnpm lint"),
+    ];
+    expect(one(lines)).toMatchObject({ status: "checked", reason: "pnpm lint passed after last edit" });
+  });
+
+  test("supersedes: a full-project fail launched before the last edit is not an earlier full run", () => {
+    const WEB = "/home/user/project/packages/web/src/a.ts";
+    const lines = [
+      prompt("q"),
+      ...edit("e1", WEB),
+      toolUse("t1", "Bash", { command: "pnpm test" }),
+      ...edit("e2", WEB),
+      toolResult("t1", "Exit code 1\n1 failed", { isError: true }),
+      ...bash("t2", "cd packages/web && pnpm test"),
+    ];
+    const p = one(lines);
+    expect(p.status).toBe("checked");
+    expect(p.reason).not.toContain("earlier full run failed");
+  });
+
+  test("docsAfter: a documentation edit launched while a check ran is after it", () => {
+    const lines = [
+      prompt("q"),
+      ...edit("e1"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      ...edit("e2", "/home/user/project/README.md"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({
+      status: "checked",
+      reason: "pnpm test passed after last code edit; 1 documentation edit after it",
+    });
+  });
 });

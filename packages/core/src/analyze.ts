@@ -221,24 +221,13 @@ function editTouch(use: PendingUse, res: ToolResultEvent, inFix: boolean, cls: F
   return { path, kind: "M", added: 0, removed: 0, maybeIncomplete: true, inFix, stats, cls };
 }
 
-/** Coverage position of the last completed (non-ignored) check; null when none completed. */
-function lastCheckSeq(p: PromptState): number | null {
-  let last: number | null = null;
-  for (const c of p.checks) if (!c.ignored && c.completed && (last === null || c.coveredSeq > last)) last = c.coveredSeq;
-  return last;
-}
-
 function evidenceOf(p: PromptState): EditEvidence[] {
-  let last: CheckRec | null = null;
-  for (const c of p.checks) if (!c.ignored && c.completed && (last === null || c.coveredSeq > last.coveredSeq)) last = c;
   const out: EditEvidence[] = [];
   for (const e of p.edits) {
     if (e.gitOp) continue;
-    // An edit launched after the last completed check is after it even when the result arrived first (R6).
-    const seq = last !== null && last.useSeq < e.useSeq ? Math.max(e.seq, last.coveredSeq + 1) : e.seq;
     for (const t of e.files) {
       if (t.cls === "scratch") continue;
-      out.push({ seq, path: t.path, inFix: t.inFix, changed: t.added + t.removed, stats: t.stats });
+      out.push({ seq: e.seq, useSeq: e.useSeq, path: t.path, inFix: t.inFix, changed: t.added + t.removed, stats: t.stats });
     }
   }
   return out;
@@ -429,6 +418,37 @@ function failureReason(c: CheckRec, via: (thread: string) => string): string {
   return (out === "" ? `${c.label} failed (exit ${c.exit})` : `${c.label} failed: ${out}`) + via(c.thread);
 }
 
+/** Completed, non-ignored checks that cover at least one edited code file (same filter as `judge`). */
+function coveringCompleted(p: PromptState): CheckRec[] {
+  const edits = p.edits.filter((e) => !e.gitOp && !e.doc && !e.scratch);
+  const editedPaths = new Set<string>();
+  for (const e of edits) for (const f of e.files) if (f.cls === "code") {
+    const abs = editedAbs(e, f);
+    if (abs !== null) editedPaths.add(abs);
+  }
+  const coversNone = (c: CheckRec): boolean => {
+    if (c.exit !== 0 || c.masked || editedPaths.size === 0) return false;
+    const tree = c.scope?.worktree ?? null;
+    return ![...editedPaths].some(
+      (path) => !c.reverted.has(path) && agentWorktreeRoot(path) === tree && (c.scope === null || c.scope.worktree === undefined || scopeCoversPath(c.scope, path)),
+    );
+  };
+  return p.checks.filter((c) => !c.ignored && c.completed && !coversNone(c));
+}
+
+function lastCompletedOf(completed: readonly CheckRec[]): CheckRec | null {
+  return completed.reduce<CheckRec | null>(
+    (m, c) => (m === null || c.coveredSeq > m.coveredSeq || (c.coveredSeq === m.coveredSeq && c.resultSeq > m.resultSeq) ? c : m),
+    null,
+  );
+}
+
+/** Last completed check by the same rule as `judge` (`coversNone` + `resultSeq` tie-break). */
+function lastCheckCoverage(p: PromptState): { coveredSeq: number; useSeq: number } | null {
+  const last = lastCompletedOf(coveringCompleted(p));
+  return last === null ? null : { coveredSeq: last.coveredSeq, useSeq: last.useSeq };
+}
+
 /**
  * The newest failed check whose family has no newer pass, among the covering checks after the last edit (S-38).
  * Each family keeps its newest result; a pass of an aggregate counts for every family, its failure only for `other`.
@@ -470,25 +490,10 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
   // An agent-worktree check that passed but covers none of the edited files proves nothing about them.
   // The same holds for a check that ran in another tree (an agent worktree, or the main tree for edits made only in a
   // worktree) and for one that ran while every edited file was reverted: it ran on the old tree.
-  const editedPaths = new Set<string>();
-  for (const e of edits) for (const f of e.files) if (f.cls === "code") {
-    const abs = editedAbs(e, f);
-    if (abs !== null) editedPaths.add(abs);
-  }
   // Per edited path: the check must have run in that path's tree, the path must not be reverted, and inside a worktree
   // the check's own scope must reach it. A scoped check of the main checkout that misses a main-tree file still counts (SC-1).
-  const coversNone = (c: CheckRec): boolean => {
-    if (c.exit !== 0 || c.masked || editedPaths.size === 0) return false;
-    const tree = c.scope?.worktree ?? null;
-    return ![...editedPaths].some(
-      (path) => !c.reverted.has(path) && agentWorktreeRoot(path) === tree && (c.scope === null || c.scope.worktree === undefined || scopeCoversPath(c.scope, path)),
-    );
-  };
-  const completed = real.filter((c) => c.completed && !coversNone(c));
-  const lastCompleted = completed.reduce<CheckRec | null>(
-    (m, c) => (m === null || c.coveredSeq > m.coveredSeq || (c.coveredSeq === m.coveredSeq && c.resultSeq > m.resultSeq) ? c : m),
-    null,
-  );
+  const completed = coveringCompleted(p);
+  const lastCompleted = lastCompletedOf(completed);
 
   // A signal exit (Q5) and a notification stop are resolved, so they are not an open check. A quiet background
   // check (Q4) is open, but it does not hide a covering pass.
@@ -521,7 +526,8 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
         for (const f of e.files) {
           if (f.cls !== "code") continue;
           const seen = files.get(f.path);
-          if (seen === undefined || e.seq > seen.lastSeq) files.set(f.path, { lastSeq: e.seq, lastUseSeq: e.useSeq });
+          if (seen === undefined) files.set(f.path, { lastSeq: e.seq, lastUseSeq: e.useSeq });
+          else files.set(f.path, { lastSeq: Math.max(seen.lastSeq, e.seq), lastUseSeq: Math.max(seen.lastUseSeq, e.useSeq) });
         }
       }
       const gaps: string[] = [];
@@ -1004,9 +1010,12 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
           }
           for (const g of groups) {
             const seqAt = g.gitOp ? seq : orderedSeq(seq, sm.order);
-            const useAt = g.gitOp
-              ? use.useSeq
-              : orderedSeq(use.check && !use.check.ignored ? use.check.useSeq : use.useSeq, sm.order);
+            const useAt =
+              g.gitOp || !use.check || use.check.ignored
+                ? use.useSeq
+                : sm.order === "after-check"
+                  ? seq
+                  : orderedSeq(use.check.useSeq, sm.order);
             const doc = g.files.every((t) => isDocPath(t.path));
             const rec: EditRec = { seq: seqAt, useSeq: useAt, files: g.files, gitOp: g.gitOp, doc, scratch: !doc && g.files.every((t) => t.cls !== "code"), thread: use.thread, cwd: null };
             use.prompt.edits.push(rec);
@@ -1122,7 +1131,14 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
       const meta = parser.meta();
       const out: PromptAnalysis[] = prompts.map((p) => {
         const j = judge(p, byLabel);
-        const hints = computeHints({ edits: evidenceOf(p), lastCheckSeq: lastCheckSeq(p), cwd: meta.cwd, outOfScope: j.outOfScope });
+        const last = lastCheckCoverage(p);
+        const hints = computeHints({
+          edits: evidenceOf(p),
+          lastCheckSeq: last?.coveredSeq ?? null,
+          lastCheck: last,
+          cwd: meta.cwd,
+          outOfScope: j.outOfScope,
+        });
         return {
           index: p.index,
           uuid: p.uuid,
