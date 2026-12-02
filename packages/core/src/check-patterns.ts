@@ -7,6 +7,8 @@
  * and masked exit code detection.
  */
 
+import { redact } from "./redact.js";
+
 /**
  * Re-exported shell lexical analysis, subshell boundary tracking,
  * arithmetic command parsing and heredoc segmentation.
@@ -73,6 +75,8 @@ export {
 
 /** How much of a result's tail is inspected for failure signals. */
 export const MASKED_TAIL_MAX = 4096;
+/** Look-behind before a `MASKED_TAIL_MAX` cut; matches `TAIL_LEAD_MAX` in parse.ts. */
+const TAIL_LEAD_MAX = 512;
 const TRACEBACK_LINES = 12;
 
 const ESC = String.fromCharCode(27);
@@ -116,21 +120,33 @@ const NEGATIVE = /\b0 (?:failed|failures?|errors?)\b|\bno errors\b|\berrors?: 0\
  * summary line (`0 failed`, `no errors`, `All tests passed`, `Ran N tests ... OK`) is blanked out before
  * matching. A traceback counts only near the end.
  */
-export function findMaskedFailure(output: string): string | null {
+export function findMaskedFailure(output: string, lead?: string): string | null {
   try {
     if (typeof output !== "string" || output === "") return null;
     let tail = output;
+    let tailLead = lead ?? "";
     if (output.length > MASKED_TAIL_MAX) {
       // A tail that starts mid-token would keep a secret's suffix, which no longer redacts: drop the partial token only,
       // so a failure signal later on the same line still counts.
       const start = output.length - MASKED_TAIL_MAX;
       tail = output.slice(start);
-      if (!/\s/.test(output[start - 1] ?? "\n")) {
-        const ws = tail.search(/\s/);
-        tail = ws === -1 ? "" : tail.slice(ws);
-      }
+      const rawLead = output.slice(Math.max(0, start - TAIL_LEAD_MAX), start);
+      const nl = rawLead.lastIndexOf("\n");
+      tailLead = nl === -1 ? rawLead : rawLead.slice(nl + 1);
+    }
+    // Empty lead means the cut is at a line start (or the start of the text): keep the first token.
+    if (tailLead.length > 0 && !/\s$/.test(tailLead)) {
+      const ws = tail.search(/\s/);
+      tail = ws === -1 ? "" : tail.slice(ws);
     }
     const lines = tail.split("\n");
+    if (tailLead.length > 0 && lines.length > 0) {
+      const first = lines[0] as string;
+      const redactedLead = redact(tailLead).text;
+      const redactedBoth = redact(tailLead + first).text;
+      // Fail closed: if redaction does not preserve the lead as a prefix, drop the partial first line.
+      lines[0] = redactedBoth.startsWith(redactedLead) ? redactedBoth.slice(redactedLead.length) : "";
+    }
     let last = lines.length - 1;
     while (last >= 0 && (lines[last] as string).trim() === "") last--;
     if (last < 0) return null;

@@ -13,6 +13,8 @@ export const PROMPT_TEXT_MAX = 200;
 const RESULT_TEXT_MAX = 500;
 /** Tail of a result kept for the masked-exit inspection. */
 export const RESULT_TAIL_MAX = 4096;
+/** Look-behind kept with `tail` so a masked-failure line can be redacted with context before the cut. */
+const TAIL_LEAD_MAX = 512;
 const COMMAND_MAX = 4000;
 const PATH_MAX = 1000;
 const MAX_WARNINGS = 1000;
@@ -89,6 +91,11 @@ export type ToolResultEvent = {
   backgroundTaskId?: string;
   /** Last ~4 KB of the result text; only set when the result is longer than `text` (which keeps the head). */
   tail?: string;
+  /**
+   * Up to 512 characters immediately before `tail`'s cut, limited to the text after the last newline.
+   * Internal look-behind for masked-failure redaction; not part of Story JSON.
+   */
+  tailLead?: string;
   /** Raw record timestamp (ISO string) or null when the record has none. */
   ts: string | null;
   line: number;
@@ -262,6 +269,23 @@ function blocksTail(content: unknown, max: number): string {
   for (const b of content) if (isObj(b) && b.type === "text" && typeof b.text === "string") parts.push(b.text);
   const all = parts.join("\n");
   return all.length > max ? all.slice(all.length - max) : all;
+}
+
+/** Up to `leadMax` characters before a tail cut of `tailMax`, limited to the text after the last newline. */
+function blocksTailLead(content: unknown, tailMax: number, leadMax: number): string {
+  let all: string;
+  if (typeof content === "string") all = content;
+  else if (!Array.isArray(content)) return "";
+  else {
+    const parts: string[] = [];
+    for (const b of content) if (isObj(b) && b.type === "text" && typeof b.text === "string") parts.push(b.text);
+    all = parts.join("\n");
+  }
+  if (all.length <= tailMax) return "";
+  const cut = all.length - tailMax;
+  const raw = all.slice(Math.max(0, cut - leadMax), cut);
+  const nl = raw.lastIndexOf("\n");
+  return nl === -1 ? raw : raw.slice(nl + 1);
 }
 
 /**
@@ -475,7 +499,11 @@ export function createParser(opts: ParserOptions = {}): Parser {
         if (agentTag !== undefined) ev.agentId = agentTag;
         if (rawText.length >= RESULT_TEXT_MAX) {
           const tail = blocksTail(b.content, RESULT_TAIL_MAX);
-          if (tail.length > 0) ev.tail = tail;
+          if (tail.length > 0) {
+            ev.tail = tail;
+            const tailLead = blocksTailLead(b.content, RESULT_TAIL_MAX, TAIL_LEAD_MAX);
+            if (tailLead.length > 0) ev.tailLead = tailLead;
+          }
         }
         if (isError) {
           const code = exitCodeOf(results.length === 1 && typeof rec.toolUseResult === "string" ? rec.toolUseResult : undefined, text);

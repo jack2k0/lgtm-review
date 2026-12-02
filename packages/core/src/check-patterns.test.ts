@@ -526,6 +526,38 @@ describe("findMaskedFailure", () => {
     expect(findMaskedFailure("x".repeat(100) + "\n3 failed\n" + "o".repeat(4096 - 11))).toBe("3 failed");
   });
 
+  test("a MASKED_TAIL_MAX cut after --password redacts hunter2 from the masked line", () => {
+    const first = " hunter2 2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const out = "x".repeat(10) + "\n--password " + tail;
+    expect(out.slice(-4096)).toBe(tail);
+    const line = findMaskedFailure(out);
+    expect(line).not.toBeNull();
+    expect(line).not.toContain("hunter2");
+    expect(line).toMatch(/2 failed/);
+  });
+
+  test("a 4096-character tail that starts mid-token drops the partial token via look-behind", () => {
+    const token = "AKIAIOSFODNN7EXAMPLE";
+    const rest = " 2 failed ";
+    const body = token.slice(4) + rest;
+    const tail = body + "o".repeat(4096 - body.length);
+    expect(tail).toHaveLength(4096);
+    const line = findMaskedFailure(tail, token.slice(0, 4));
+    expect(line).toBeTruthy();
+    expect(String(line)).toMatch(/^2 failed/);
+  });
+
+  test("a 4096-character tail starting after --password redacts hunter2 via look-behind", () => {
+    const first = " hunter2 2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const line = findMaskedFailure(tail, "--password ");
+    expect(line).not.toContain("hunter2");
+    expect(line).toMatch(/2 failed/);
+  });
+
   test("returns the trimmed signal line", () => {
     expect(findMaskedFailure("ok\n  2 failed, 3 passed  \n")).toBe("2 failed, 3 passed");
   });

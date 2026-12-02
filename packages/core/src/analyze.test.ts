@@ -297,6 +297,19 @@ describe("masked exit codes", () => {
     expect(check.check).toMatchObject({ exitCode: 0, passed: false, excerpt: "2 failed, 1 passed" });
     expect(a.details()[0]!.status).toBe("failing");
   });
+
+  test("a 4096-character tail starting with hunter2 after --password does not report hunter2", () => {
+    const first = " hunter2 2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const output = "head\n--password " + tail;
+    const a = createAnalyzer({ detail: true });
+    for (const l of [prompt("q"), ...edit("e1"), ...bash("b1", "pytest | tail -2", { output })]) a.push(l);
+    a.finish();
+    const check = a.details()[0]!.steps.find((s) => s.check !== undefined)!;
+    expect(check.check?.excerpt).not.toContain("hunter2");
+    expect(check.check?.excerpt).toMatch(/2 failed/);
+  });
 });
 
 describe("slash command turns", () => {

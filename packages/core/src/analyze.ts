@@ -831,7 +831,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.neverRan && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
             const ignoreOwnedExit =
               (use.check.filtered || use.check.exitNotOwned) && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
-            const filterLine = neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text)) : null;
+            const filterLine = neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text), ev.tailLead) : null;
             if ((neverRanExit || ignoreOwnedExit) && filterLine === null) {
               // The non-zero exit is not the check's (filter no-match, T never ran, or `! T` with no failure line).
               use.check.ignored = true;
@@ -863,7 +863,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.hidden = true;
             } else {
               const line =
-                use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text) : null;
+                use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text, ev.tailLead) : null;
               if (line !== null) {
                 use.check.masked = true;
                 use.check.maskedLine = line;

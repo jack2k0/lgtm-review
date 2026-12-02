@@ -373,6 +373,34 @@ describe("result tail", () => {
     expect(long.text).toHaveLength(500);
     expect(long.tail).toBe(text.slice(-4096));
   });
+
+  test("a 4096-character tail stores look-behind after the last newline, up to 512 characters", () => {
+    const first = " hunter2 2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const lead = "--password ";
+    const text = "head\n" + lead + tail;
+    const long = parseLines([toolResult("t1", [{ type: "text", text }])]).events[0] as {
+      text: string;
+      tail?: string;
+      tailLead?: string;
+    };
+    expect(long.tail).toBe(text.slice(-4096));
+    expect(long.tail).toBe(tail);
+    expect(long.tailLead).toBe(lead);
+  });
+
+  test("a secret that sits only in the look-behind is stored on tailLead, not on tail", () => {
+    const first = "2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const lead = "cmd --password hunter2xyz ";
+    const text = lead + tail;
+    const long = parseLines([toolResult("t1", [{ type: "text", text }])]).events[0] as { tail?: string; tailLead?: string };
+    expect(long.tail).toBe(text.slice(-4096));
+    expect(long.tail).not.toContain("hunter2xyz");
+    expect(long.tailLead).toContain("hunter2xyz");
+  });
 });
 
 describe("path cuts", () => {
