@@ -2,6 +2,7 @@ import { createPatch, extractPatch, type RawPatch } from "./diff.js";
 import { emptyStats, EVIDENCE_LINES_MAX, scanContent, scanDiffLines, type EditStats } from "./hints.js";
 import { cutForDisplay, cutPath, flatRedacted } from "./redact.js";
 import type { Warning } from "./schema.js";
+import { isBuiltinTool } from "./unknown-writers.js";
 
 /**
  * Tolerant, push-based normalizer of Claude Code session log lines into a small event stream.
@@ -33,6 +34,8 @@ export interface ToolInput {
   contentLines?: number;
   /** Assertion and skip-marker counters of the written content (Write only; first 2000 lines). */
   contentStats?: EditStats;
+  /** Non-built-in tools only: the input has a path key and a body key (no value is kept). */
+  writeShape?: boolean;
   /** Detail mode only: pattern, url, query, description or directory of the call (<= 200 chars). */
   hint?: string;
 }
@@ -319,6 +322,17 @@ function hintOf(input: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+const SHAPE_PATH_KEYS = new Set(["path", "file_path", "filepath", "file", "filename", "target_file", "notebook_path", "relative_path"]);
+const SHAPE_BODY_KEYS = new Set(["content", "contents", "new_string", "old_string", "new_text", "old_text", "edits", "diff", "patch", "changes", "replacement", "new_content"]);
+
+/** A path key and a body key in the object, or in an object inside one of its array values. */
+function hasWriteShape(o: Record<string, unknown>, nested = true): boolean {
+  const keys = Object.keys(o).map((k) => k.toLowerCase());
+  if (keys.some((k) => SHAPE_PATH_KEYS.has(k)) && keys.some((k) => SHAPE_BODY_KEYS.has(k))) return true;
+  if (!nested) return false;
+  return Object.values(o).some((v) => Array.isArray(v) && v.some((x) => isObj(x) && hasWriteShape(x, false)));
+}
+
 function sanitizeInput(name: string, input: unknown, detail: boolean): ToolInput {
   const out: ToolInput = {};
   if (!isObj(input)) return out;
@@ -338,6 +352,7 @@ function sanitizeInput(name: string, input: unknown, detail: boolean): ToolInput
     scanContent(input.content, stats);
     out.contentStats = stats;
   }
+  if (!isBuiltinTool(name) && hasWriteShape(input)) out.writeShape = true;
   if (detail) {
     const h = hintOf(input);
     if (h !== undefined) out.hint = h;

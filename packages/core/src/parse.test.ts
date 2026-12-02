@@ -531,3 +531,33 @@ describe("task notifications", () => {
     expect(kinds([prompt("what is a <task-notification> block?")])).toEqual(["prompt"]);
   });
 });
+
+describe("writeShape (S-44)", () => {
+  const shapeOf = (name: string, input: Record<string, unknown>) => {
+    const ev = parseLines([prompt("go"), toolUse("t1", name, input)]).events.find((e) => e.type === "tool_use");
+    return ev?.type === "tool_use" ? ev.input : undefined;
+  };
+
+  test("a path key and a body key mark a non-built-in call; no value is kept", () => {
+    const input = shapeOf("mcp__fs__save", { path: "/secret/key.txt", content: "TOP SECRET BODY" });
+    expect(input?.writeShape).toBe(true);
+    expect(JSON.stringify(input)).not.toContain("TOP SECRET");
+    expect(JSON.stringify(input)).not.toContain("/secret/key.txt");
+  });
+
+  test("a path with a query is not a write shape", () => {
+    expect(shapeOf("mcp__fs__search", { path: "/x", query: "foo" })?.writeShape).toBeUndefined();
+  });
+
+  test("a body without a path is not a write shape", () => {
+    expect(shapeOf("mcp__x__t", { content: "x" })?.writeShape).toBeUndefined();
+  });
+
+  test("one level into an array value (push_files style)", () => {
+    expect(shapeOf("mcp__github__push_files", { files: [{ path: "a.ts", content: "x" }] })?.writeShape).toBe(true);
+  });
+
+  test("built-in tools carry no writeShape", () => {
+    expect(shapeOf("Edit", { file_path: "/a", old_string: "a", new_string: "b" })?.writeShape).toBeUndefined();
+  });
+});
