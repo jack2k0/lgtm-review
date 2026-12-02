@@ -118,3 +118,28 @@ describe("display cuts leave no secret prefix", () => {
     for (const out of [summary, ...steps]) expect(out).not.toContain("AKIAIOSF");
   });
 });
+
+describe("path sentinel", () => {
+  test("[long-path] survives --summary Markdown and HTML export", async () => {
+    const extra = (n: number, type: string, message: unknown, more: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        type,
+        uuid: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+        sessionId: SID,
+        timestamp: `2026-01-01T00:00:${String(n).padStart(2, "0")}.000Z`,
+        cwd: PROJECT,
+        gitBranch: "main",
+        version: "2.1.0",
+        message,
+        ...more,
+      });
+    const lines = [
+      user(1, "write it"),
+      extra(2, "assistant", { role: "assistant", content: [{ type: "tool_use", id: "w1", name: "Write", input: { file_path: "x".repeat(1001), content: "a\n" } }] }),
+      extra(3, "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "w1", content: "ok" }] }, { toolUseResult: { type: "create", content: "a\n", structuredPatch: [] } }),
+    ];
+    const [summary, html] = await render("long-path", lines);
+    expect(summary).toContain("[long-path]");
+    expect(html).toContain("[long-path]");
+  });
+});

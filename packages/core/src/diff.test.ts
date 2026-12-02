@@ -183,6 +183,32 @@ describe("truncation (enforced while parsing)", () => {
     expect(d.truncated).toBe(true);
   });
 
+  test("a long added line keeps its + marker and is read as added by toHunk", () => {
+    const line = "+" + "Ab1/".repeat(600);
+    const patch = extractPatch([h(1, 0, 1, 1, [line])])!;
+    expect(patch.hunks[0]!.lines[0]!.startsWith("+")).toBe(true);
+    const d = buildFileDiff(`${P}/a.ts`, "M", false, [patch]);
+    expect(d.hunks[0]!.lines[0]!.t).toBe("+");
+  });
+
+  test("a long space-prefixed diff line keeps the space marker", () => {
+    const line = " " + "Ab1/".repeat(600);
+    const patch = extractPatch([h(1, 1, 1, 1, [line])])!;
+    expect(patch.hunks[0]!.lines[0]!.startsWith(" ")).toBe(true);
+    const d = buildFileDiff(`${P}/a.ts`, "M", false, [patch]);
+    expect(d.hunks[0]!.lines[0]!.t).toBe(" ");
+  });
+
+  test("a long markerless diff line is cut as a whole line", () => {
+    const line = "Ab1/".repeat(600);
+    const patch = extractPatch([h(1, 1, 1, 1, [line])])!;
+    const stored = patch.hunks[0]!.lines[0]!;
+    expect(stored.startsWith("+")).toBe(false);
+    expect(stored.startsWith("-")).toBe(false);
+    const d = buildFileDiff(`${P}/a.ts`, "M", false, [patch]);
+    expect(d.hunks[0]!.lines[0]!.t).toBe(" ");
+  });
+
   test("Write create: first 2000 lines, header keeps the real line count", () => {
     const content = many(2600, "row").join("\n");
     const a = analyzer([prompt("p"), ...edit("w", `${P}/big.txt`, { type: "create", content }, "Write")]);

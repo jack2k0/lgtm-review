@@ -375,6 +375,44 @@ describe("result tail", () => {
   });
 });
 
+describe("path cuts", () => {
+  test("a long file_path is stored non-empty and ends at a slash", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const { events } = parseLines([toolUse("t1", "Read", { file_path: path })]);
+    const stored = events[0]?.type === "tool_use" ? events[0].input.filePath : undefined;
+    expect(stored).toBeDefined();
+    expect(stored!.length).toBeGreaterThan(0);
+    expect(stored!.length).toBeLessThanOrEqual(1000);
+    expect(stored!.endsWith("/")).toBe(true);
+    expect(stored).not.toContain("ghp_");
+  });
+
+  test("a file_path with no slash over PATH_MAX is [long-path]", () => {
+    const { events } = parseLines([toolUse("t1", "Read", { file_path: "a".repeat(1001) })]);
+    expect(events[0]).toMatchObject({ type: "tool_use", input: { filePath: "[long-path]" } });
+  });
+
+  test("SendMessage to uses the path cut", () => {
+    const { events } = parseLines([toolUse("t1", "SendMessage", { to: "a".repeat(1001) })]);
+    expect(events[0]).toMatchObject({ type: "tool_use", input: { to: "[long-path]" } });
+  });
+
+  test("a long bash-edit path is stored non-empty", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const { events } = parseLines([
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          bashEditDiff: { files: [{ filePath: path, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }] }] },
+        },
+      }),
+    ]);
+    const stored = events[0]?.type === "tool_result" ? events[0].bashEditDiff?.[0]?.path : undefined;
+    expect(stored).toBeDefined();
+    expect(stored!.length).toBeGreaterThan(0);
+    expect(stored!.endsWith("/")).toBe(true);
+  });
+});
+
 describe("task notifications", () => {
   const notes = (lines: string[]) => parseLines(lines).events.filter((e) => e.type === "task-notification");
 

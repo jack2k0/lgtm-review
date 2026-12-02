@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
-import { cutForDisplay, trimPartialSecret } from "./redact.js";
+import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
 import { PROMPT_TEXT_MAX, parseLines } from "./parse.js";
 import { prompt } from "./testing/records.js";
 
@@ -1450,6 +1450,44 @@ describe("cutForDisplay", () => {
     expect(cutForDisplay("shortENER", 6)).toBe("short…");
     expect(cutForDisplay("a".repeat(30), 12)).toBe(`${"a".repeat(11)}…`);
     expect(cutForDisplay(`${"a".repeat(8)}b`, 8, "")).toBe("a".repeat(8));
+  });
+
+  test("low-entropy token tails are kept (dropTokenTail exception)", () => {
+    const line = "+" + "x".repeat(2100);
+    expect(cutForDisplay(line, 2001, "")).toBe(line.slice(0, 2001));
+    expect(cutForDisplay(line, 2001, "")).toHaveLength(2001);
+  });
+});
+
+describe("cutPath", () => {
+  test("a long repeating path cut to 1000 is non-empty, ends at a slash, and keeps no prefix of the cut segment", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const out = cutPath(path, 1000);
+    expect(out.length).toBeGreaterThan(0);
+    expect(out.endsWith("/")).toBe(true);
+    expect(path.startsWith(out)).toBe(true);
+    const cutSeg = path.slice(out.length).split("/")[0]!;
+    expect(cutSeg.length).toBeGreaterThan(0);
+    expect(out.endsWith(cutSeg.slice(0, Math.min(3, cutSeg.length)))).toBe(false);
+  });
+
+  test("a cut landing at …/dir/ghp_ab keeps no ghp_ prefix", () => {
+    const path = "x/".repeat(495) + "dir/ghp_ab" + "Z9y".repeat(40);
+    const out = cutPath(path, 1000);
+    expect(out).toContain("/dir/");
+    expect(out).not.toContain("ghp_");
+  });
+
+  test("a path with no slash over the limit is [long-path]", () => {
+    expect(cutPath("a".repeat(1001), 1000)).toBe("[long-path]");
+  });
+
+  test("cutPath of an empty string is empty", () => {
+    expect(cutPath("", 10)).toBe("");
+  });
+
+  test("a path under the limit is unchanged", () => {
+    expect(cutPath("/short/path.ts", 1000)).toBe("/short/path.ts");
   });
 });
 

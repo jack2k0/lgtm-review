@@ -59,7 +59,12 @@ export function extractPatch(raw: unknown, maxLines: number = DIFF_LINES_MAX): R
       if (lines.length < left) {
         // The stored line keeps its one-character prefix, so the text itself is cut at DIFF_LINE_CHARS_MAX.
         if (l.length > DIFF_LINE_CHARS_MAX + 1) {
-          lines.push(cutForDisplay(l, DIFF_LINE_CHARS_MAX + 1, ""));
+          const mark = l.charAt(0);
+          if (mark === "+" || mark === "-" || mark === " ") {
+            lines.push(mark + cutForDisplay(l.slice(1), DIFF_LINE_CHARS_MAX, ""));
+          } else {
+            lines.push(cutForDisplay(l, DIFF_LINE_CHARS_MAX + 1, ""));
+          }
           cut = true;
         } else lines.push(l);
       } else cut = true;

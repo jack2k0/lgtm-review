@@ -1,6 +1,6 @@
 import { createPatch, extractPatch, type RawPatch } from "./diff.js";
 import { emptyStats, EVIDENCE_LINES_MAX, scanContent, scanDiffLines, type EditStats } from "./hints.js";
-import { cutForDisplay } from "./redact.js";
+import { cutForDisplay, cutPath } from "./redact.js";
 import type { Warning } from "./schema.js";
 
 /**
@@ -306,10 +306,10 @@ function sanitizeInput(name: string, input: unknown, detail: boolean): ToolInput
     if (c !== undefined) out.command = cutCommand(c);
   }
   const p = str(input.file_path) ?? str(input.notebook_path);
-  if (p !== undefined) out.filePath = cutText(p, PATH_MAX);
+  if (p !== undefined) out.filePath = cutPath(p, PATH_MAX);
   if (name === "SendMessage") {
     const to = str(input.to);
-    if (to !== undefined) out.to = cutText(to, PATH_MAX);
+    if (to !== undefined) out.to = cutPath(to, PATH_MAX);
   }
   if (name === "Write" && typeof input.content === "string") {
     out.contentLines = countLines(input.content);
@@ -347,7 +347,7 @@ function parseBashEdits(diff: unknown, detail: boolean): BashEdit[] | undefined 
     const deleted = hunks.length > 0 && hunks.every((h) => h.newStart === 0 && h.newLines === 0);
     const created = hunks.length > 0 && hunks.every((h) => h.oldStart === 0 && h.oldLines === 0);
     const edit: BashEdit = {
-      path: cutText(path, PATH_MAX),
+      path: cutPath(path, PATH_MAX),
       kind: deleted ? "D" : created ? "A" : "M",
       added,
       removed,

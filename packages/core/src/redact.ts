@@ -579,6 +579,19 @@ export function cutForDisplay(s: string, max: number, ellipsis = "…", wordWind
 
 const TOKEN_BODY = /[A-Za-z0-9_+\-/=.~%]/;
 
+/**
+ * Stored and step-target cut of a file path. A mid-segment cut drops back to the last `/`
+ * with no entropy threshold. A non-empty input over `max` is never `""`; if no `/` survives,
+ * the result is `[long-path]`. Inputs that already fit, and `""`, are unchanged.
+ */
+export function cutPath(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const slash = cut.lastIndexOf("/");
+  if (slash >= 0) return cut.slice(0, slash + 1);
+  return "[long-path]";
+}
+
 /** `s` without a trailing run of 8+ token-body characters, unless the run has fewer than 4 distinct characters. */
 function dropTokenTail(s: string): string {
   let i = s.length;

@@ -4,6 +4,7 @@ import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type R
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
 import { createParser, type Event, type TaskNotificationEvent, type ToolInput, type ToolResultEvent } from "./parse.js";
 import { agentWorktreeRoot, resolveCheckScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope } from "./scope.js";
+import { cutPath } from "./redact.js";
 import { ACTIONS_MAX, buildSteps, failureExcerpt, kindOf, oneLine, QUOTES_PER_STEP, type ActionRec } from "./steps.js";
 import { actionPhase, createTimingTracker, parseTs, type TimingTracker } from "./timing.js";
 import { createSubagentCollector, emptyFlags, mergeSubagents, planContinuations, textWeight, type MergeContext, type MergeFlags, type SubagentTranscript } from "./subagents.js";
@@ -789,7 +790,12 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             action = {
               tool: ev.name,
               kind,
-              target: oneLine(ev.input.command ?? ev.input.filePath ?? ev.input.hint ?? "", 200),
+              target:
+                ev.input.command !== undefined
+                  ? oneLine(ev.input.command, 200)
+                  : ev.input.filePath !== undefined
+                    ? cutPath(ev.input.filePath, 200)
+                    : oneLine(ev.input.hint ?? "", 200),
               done: false,
               ok: false,
               phase: actionPhase(ev.name, { isCheck: check !== null, edited: false }, cur.failing.has(thread)),
