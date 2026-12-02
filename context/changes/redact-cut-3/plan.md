@@ -12,10 +12,10 @@ Roadmap S-55 (v0.7, High), review rows R7 (checked), R10, R11 and the open "S-45
 
 ## Desired End State
 
-- A cut path keeps whole leading path components (the tail walk stops at `/`) and is never `""`; if nothing survives, it is the sentinel `<long-path>`. Step targets use the same path cut.
-- A cut diff line keeps its `+`/`-`/space marker.
-- `trimPartialSecret` drops the trailing run when any suffix starting after a delimiter (`= : , { [ ( " ' \` ; | &`) is URL credentials, a token prefix or a secret assignment (key regex accepts a closing quote before `:`/`=`). Still linear time.
-- The masked-failure line taken from a tail is redacted with up to 512 chars of look-behind context from before the cut; `ev.tail` itself stays exactly `slice(-4096)`.
+- A cut path keeps whole leading path components: on any mid-segment cut it drops back to the last `/` unconditionally (no 8-char / 4-distinct threshold), so no prefix of the cut segment survives. It is never `""` for a non-empty input over the limit; if nothing survives, it is the sentinel `[long-path]` (`cutPath("", max)` returns `""`; inputs under the limit unchanged). Only `filePath` step targets (not `command`/`hint`) use the path cut.
+- A cut diff line keeps its marker when it starts with `+`, `-` or a space (mirror `toHunk`, `diff.ts:139-140`); any other line (`\ No newline…`, markerless) is cut whole as today.
+- `trimPartialSecret` drops the trailing run when any suffix starting after a delimiter (`= : , { [ ( " ' \` ; | & ? #`) is URL credentials, a token prefix or a secret assignment (key regex accepts a closing quote before `:`/`=`); `isPrevSecret` also tests the previous word's last delimiter-separated segment (`Authorization:Bearer abc`, `x=Bearer abc`). Linear time: sticky (`/y`) regexes or `startsWith(prefix, pos)`, no per-delimiter slicing; a `*.perf.test.ts` case with a delimiter-heavy run.
+- The masked-failure line taken from a tail is redacted with look-behind context: `tailLead` = up to 512 chars before the cut, limited to the text after its last `\n`. When `tailLead` does not end in whitespace, the partial first token of the tail is dropped (for `ev.tail` of length exactly 4096 and for the `MASKED_TAIL_MAX` cut of `ev.text`). The redacted lead is removed by matching `redact(lead)` as a prefix of `redact(lead + firstLine)`, not by raw index; if it does not match, the line is dropped (fail closed). `ev.tail` itself stays exactly `slice(-4096)`.
 - No golden, label or existing expectation changes; `analyze.test.ts` "a cut command with a revert reverts everything" stays green.
 
 ## What We're NOT Doing (orchestrator decisions 2026-12-02; owner may override)
@@ -25,23 +25,25 @@ Roadmap S-55 (v0.7, High), review rows R7 (checked), R10, R11 and the open "S-45
 - R11 does not drop the partial first line (that would break `check-patterns.test.ts:519-529` and `parse.test.ts:367-375`).
 - No schema change (`tailLead` is an internal event field; confirm it is not part of `schema.ts`), no new dependency.
 
+Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 5 findings folded in (`reviews/plan-review-agy.md`).
+
 ## Phase 1: paths and diff markers (R7)
 
 **Files**: `packages/core/src/redact.ts` (path variant: exported `cutPath(s, max)` whose tail walk stops at `/`, never returns `""`), `packages/core/src/parse.ts` (`:309`, `:312`, `:350` use it), `packages/core/src/diff.ts` (`:61-62` cut `l.slice(1)` and re-prefix `l[0]`), `packages/core/src/analyze.ts` / `steps.ts` (path target at `:792` uses `cutPath`), tests in `redact.test.ts`, `parse.test.ts`, `diff.test.ts`.
 
-**Tests** (research §1 reproductions): `"/" + "src/abcDEF12/".repeat(90)` cut to 1000 is non-empty, ends at a `/` boundary, keeps no 8-char prefix of the cut segment; a path with no `/` → `<long-path>`; `"+" + "Ab1/".repeat(600)` keeps `+` and is read as an added line by `toHunk`; a long path step target is non-empty; low-entropy `"+" + "x".repeat(2100)` unchanged (named test of the exception).
+**Tests** (research §1 reproductions): `"/" + "src/abcDEF12/".repeat(90)` cut to 1000 is non-empty, ends at a `/` boundary, keeps no prefix of the cut segment; a cut landing at `…/dir/ghp_ab` keeps no `ghp_`; a path with no `/` → `[long-path]`; `cutPath("", 10)` → `""`; `[long-path]` survives `--summary` Markdown and HTML export; long `" "`-prefixed and markerless diff lines; `"+" + "Ab1/".repeat(600)` keeps `+` and is read as an added line by `toHunk`; a long path step target is non-empty; low-entropy `"+" + "x".repeat(2100)` unchanged (named test of the exception).
 
 ## Phase 2: partial secrets after delimiters (R10)
 
 **Files**: `packages/core/src/redact.ts` `trimPartialSecret`, tests in `redact.test.ts` and one case in `packages/cli/src/redact-cut.test.ts`.
 
-**Tests**: every input listed in research §2 is trimmed (`not.toContain` of the value prefix); every existing "unchanged" case in the `trimPartialSecret` suite still passes; `a=1,b=2` unchanged; a trimmed command is still length 4000 with only trailing spaces added (S-45 padding row).
+**Tests**: every input listed in research §2 is trimmed, plus `https://h/p?token=abcd`, `Authorization:Bearer abc`, `x=Bearer abc`, `{"a":1,"password": "hunter` (`not.toContain` of the value prefix); every existing "unchanged" case in the `trimPartialSecret` suite still passes; `a=1,b=2` unchanged; a trimmed command is still length 4000 with only trailing spaces added (S-45 padding row).
 
 ## Phase 3: tail look-behind (R11)
 
 **Files**: `packages/core/src/parse.ts` (`tailLead`, up to 512 chars before the cut, set next to `tail` at `:477-478`), `packages/core/src/check-patterns.ts` and/or `packages/core/src/analyze.ts` (`:828`, `:860`: redact `tailLead + firstLine`, keep only the part inside the tail; same for the `MASKED_TAIL_MAX` cut of `ev.text`), tests.
 
-**Tests**: a tool result whose 4096 tail starts with ` hunter2 2 failed` after `--password ` → the reported masked line has no `hunter2`; `check-patterns.test.ts:519-529` and `parse.test.ts:367-375` unchanged.
+**Tests**: a tool result whose 4096 tail starts with ` hunter2 2 failed` after `--password ` → the reported masked line has no `hunter2`; a secret inside `tailLead` itself; a tail of length 4096 that starts mid-token (`AKIA…EXAMPLE 2 failed`) → `/^2 failed/`; the `MASKED_TAIL_MAX` cut of `ev.text`; `check-patterns.test.ts:519-529` and `parse.test.ts:367-375` unchanged.
 
 ## Success Criteria (each phase)
 
@@ -53,6 +55,7 @@ Roadmap S-55 (v0.7, High), review rows R7 (checked), R10, R11 and the open "S-45
 ```gate
 allow: ^packages/core/src/(redact|parse|diff|analyze|steps|check-patterns)(\.test)?\.ts$
 allow: ^packages/cli/src/redact-cut\.test\.ts$
+allow: ^packages/core/src/redact\.perf\.test\.ts$
 allow: ^context/(changes|archive)/redact-cut-3/
 deps: no
 schema: no
