@@ -2130,6 +2130,68 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
   });
 });
 
+describe("conditional check reasons (S-58)", () => {
+  const alternate = "pnpm test || pnpm lint";
+  const run = (command: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", command, outcome)]);
+
+  test.each([
+    alternate,
+    "pnpm test | tail -5 || printf x | pnpm lint",
+    "pnpm test || echo retry || pnpm lint",
+    "(pnpm test) || (pnpm lint)",
+  ])("%s describes the successful shell result", (command) => {
+    expect(run(command)).toMatchObject({
+      status: "checked",
+      reason: "Check command returned successfully after last edit (exit code not verified)",
+    });
+  });
+
+  test("a non-zero shell exit carries no conjunctive attribution", () => {
+    expect(run(alternate, { exit: 2, output: "" })).toMatchObject({
+      status: "failing",
+      reason: "Check command failed (exit 2)",
+    });
+  });
+
+  test("a failure retains the available output evidence", () => {
+    expect(run(alternate, { exit: 1, output: "2 failed" })).toMatchObject({
+      status: "failing",
+      reason: "Check command failed: 2 failed",
+    });
+    expect(run(alternate, { output: "2 failed" })).toMatchObject({
+      status: "failing",
+      reason: "Check command output indicates failures (exit code masked)",
+    });
+  });
+
+  test("a failure of another family retains its reason without naming both later alternatives", () => {
+    expect(one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm build", { exit: 1 }), ...bash("b2", alternate)])).toMatchObject({
+      status: "failing",
+      reason: "pnpm build failed (exit 1) (not cleared by the later check command's successful exit)",
+    });
+  });
+
+  test.each([
+    ["pnpm test && pnpm lint", "pnpm test + pnpm lint passed after last edit"],
+    ["pnpm test || echo 'pnpm lint'", "pnpm test passed after last edit (exit code not verified)"],
+    ["pnpm test || echo ok; pnpm lint", "pnpm test + pnpm lint passed after last edit (exit code not verified)"],
+    ["pnpm test && (echo ok || echo fallback) && pnpm lint", "pnpm test + pnpm lint passed after last edit (exit code not verified)"],
+  ])("%s keeps its existing reason", (command, reason) => {
+    expect(run(command)).toMatchObject({ status: "checked", reason });
+  });
+
+  test("Steps still show the recorded command", () => {
+    const analyzer = createAnalyzer({ detail: true });
+    for (const line of [prompt("q"), ...edit("e1"), ...bash("b1", alternate)]) analyzer.push(line);
+    analyzer.finish();
+    expect(analyzer.details()[0]!.steps.find((s) => s.check !== undefined)).toMatchObject({
+      check: { command: alternate, exitCode: 0, passed: true },
+      actions: [{ tool: "Bash", summary: alternate }],
+    });
+  });
+});
+
 describe("status-chain-2 (S-53) phase 4: negation", () => {
   const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
     one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
