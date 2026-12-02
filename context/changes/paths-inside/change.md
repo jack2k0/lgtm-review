@@ -1,7 +1,7 @@
 ---
 change_id: paths-inside
 title: Output dirs refuse paths inside the repo; refused archive exits non-zero; 0600 exports (S-48)
-status: planned
+status: implemented
 created: 2026-12-02
 updated: 2026-12-02
 archived_at: null
