@@ -557,6 +557,29 @@ describe("writeShape (S-44)", () => {
     expect(shapeOf("mcp__github__push_files", { files: [{ path: "a.ts", content: "x" }] })?.writeShape).toBe(true);
   });
 
+  test("camelCase and dashed keys are normalised (S-44 round 1)", () => {
+    expect(shapeOf("mcp__x__t", { targetFile: "a.ts", newContent: "x" })?.writeShape).toBe(true);
+    expect(shapeOf("mcp__x__t", { relativePath: "a.ts", newText: "x" })?.writeShape).toBe(true);
+    expect(shapeOf("mcp__x__t", { filePath: "a.ts", oldString: "a", newString: "b" })?.writeShape).toBe(true);
+    expect(shapeOf("mcp__x__t", { "file-path": "a.ts", "new-text": "x" })?.writeShape).toBe(true);
+  });
+
+  test("value types count: a flag is not a body, an empty path is not a path (S-44 round 1)", () => {
+    expect(shapeOf("mcp__git__get_log", { path: "a.ts", patch: true })?.writeShape).toBeUndefined();
+    expect(shapeOf("mcp__fs__search", { path: "src", content: false })?.writeShape).toBeUndefined();
+    expect(shapeOf("mcp__fs__search", { path: "src", content: null })?.writeShape).toBeUndefined();
+    expect(shapeOf("mcp__fs__search", { path: "src", changes: 3 })?.writeShape).toBeUndefined();
+    expect(shapeOf("mcp__fs__t", { path: "", content: "x" })?.writeShape).toBeUndefined();
+    expect(shapeOf("mcp__fs__t", { path: 5, content: "x" })?.writeShape).toBeUndefined();
+    expect(shapeOf("mcp__fs__t", { path: "a.ts", edits: [{ a: 1 }] })?.writeShape).toBe(true);
+    expect(shapeOf("mcp__fs__t", { path: "a.ts", content: "" })?.writeShape).toBe(true);
+  });
+
+  test("serena and JetBrains keys (S-44 round 1)", () => {
+    expect(shapeOf("mcp__x__t", { relative_path: "a.ts", regex: "a", repl: "b" })?.writeShape).toBe(true);
+    expect(shapeOf("mcp__x__t", { pathInProject: "a.ts", text: "a", repl: "b" })?.writeShape).toBe(true);
+  });
+
   test("built-in tools carry no writeShape", () => {
     expect(shapeOf("Edit", { file_path: "/a", old_string: "a", new_string: "b" })?.writeShape).toBeUndefined();
   });

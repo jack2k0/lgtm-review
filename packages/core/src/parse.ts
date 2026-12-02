@@ -322,13 +322,18 @@ function hintOf(input: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-const SHAPE_PATH_KEYS = new Set(["path", "file_path", "filepath", "file", "filename", "target_file", "notebook_path", "relative_path"]);
-const SHAPE_BODY_KEYS = new Set(["content", "contents", "new_string", "old_string", "new_text", "old_text", "edits", "diff", "patch", "changes", "replacement", "new_content"]);
+/** Key sets are compared lower-cased without `_` and `-`: `file_path`, `filePath` and `file-path` are one key. */
+const normKey = (k: string): string => k.toLowerCase().replace(/[_-]/g, "");
+const SHAPE_PATH_KEYS = new Set(["path", "filepath", "file", "filename", "targetfile", "notebookpath", "relativepath", "pathinproject"]);
+const SHAPE_BODY_KEYS = new Set(["content", "contents", "newstring", "oldstring", "newtext", "oldtext", "edits", "diff", "patch", "changes", "replacement", "newcontent", "regex", "repl"]);
 
 /** A path key and a body key in the object, or in an object inside one of its array values. */
 function hasWriteShape(o: Record<string, unknown>, nested = true): boolean {
-  const keys = Object.keys(o).map((k) => k.toLowerCase());
-  if (keys.some((k) => SHAPE_PATH_KEYS.has(k)) && keys.some((k) => SHAPE_BODY_KEYS.has(k))) return true;
+  // The path must be a non-empty string and the body a string, array or object: a flag or null is not a body.
+  const entries = Object.entries(o).map(([k, v]) => [normKey(k), v] as const);
+  const hasPath = entries.some(([k, v]) => SHAPE_PATH_KEYS.has(k) && typeof v === "string" && v !== "");
+  const hasBody = entries.some(([k, v]) => SHAPE_BODY_KEYS.has(k) && (typeof v === "string" || (typeof v === "object" && v !== null)));
+  if (hasPath && hasBody) return true;
   if (!nested) return false;
   return Object.values(o).some((v) => Array.isArray(v) && v.some((x) => isObj(x) && hasWriteShape(x, false)));
 }

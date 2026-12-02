@@ -20,6 +20,11 @@ describe("isUnknownWriter: edits", () => {
     "mcp__fs__writeFile",
     "mcp__a__b__c__write_file",
     "write_file",
+    "mcp__serena__replace_regex",
+    "mcp__jetbrains__rename_refactoring",
+    "mcp__jetbrains__reformat_file",
+    "mcp__serena__replace_symbol_body",
+    "mcp__x__apply_patch",
   ])("%s", (name) => {
     expect(isUnknownWriter(name, {})).toBe(true);
   });
@@ -51,11 +56,21 @@ describe("isUnknownWriter: not edits", () => {
     "mcp__x__update_ticket",
     "mcp__x__read_file",
     "mcp__x",
+    "mcp__playwright__browser_mouse_move",
+    "mcp__browser__browser_insert_text",
+    "mcp__slack__channel_rename",
+    "mcp__linear__issue_edit",
+    "mcp__git__git_get_patch",
+    "mcp__github__update_code_scanning_alert",
+    "mcp__shop__add_line_item",
   ])("%s", (name) => {
     expect(isUnknownWriter(name, {})).toBe(false);
   });
 
   test("built-in tools are never consulted", () => {
+    for (const n of ["TodoRead", "LSP", "ListMcpResourcesTool", "ReadMcpResourceTool", "EnterWorktree", "ExitWorktree", "CronCreate", "CronDelete", "CronList", "Monitor"]) {
+      expect(isBuiltinTool(n), n).toBe(true);
+    }
     for (const n of ["TodoWrite", "Agent", "SendMessage", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "TaskCreate", "TaskUpdate", "Read", "Grep"]) {
       expect(isBuiltinTool(n)).toBe(true);
       expect(isUnknownWriter(n, shaped)).toBe(false);

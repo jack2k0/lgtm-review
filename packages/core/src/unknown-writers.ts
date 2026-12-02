@@ -26,17 +26,29 @@ const BUILTIN_TOOLS = new Set([
   "AskUserQuestion",
   "Skill",
   "ToolSearch",
+  "TodoRead",
+  "LSP",
+  "ListMcpResourcesTool",
+  "ReadMcpResourceTool",
+  "EnterWorktree",
+  "ExitWorktree",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "Monitor",
 ]);
 
 export function isBuiltinTool(name: string): boolean {
   return BUILTIN_TOOLS.has(name) || name.startsWith("Task");
 }
 
-const STRONG = new Set(["write", "edit", "replace", "insert", "patch", "append", "overwrite", "rename", "move", "apply"]);
+const STRONG = new Set(["write", "edit", "replace", "insert", "patch", "append", "overwrite", "rename", "move", "apply", "reformat"]);
 const WEAK = new Set(["create", "delete", "remove", "update", "add", "save", "put", "push"]);
-const FILE_NOUNS = new Set(["file", "files", "dir", "directory", "folder", "notebook", "symbol", "line", "lines", "code"]);
+const FILE_NOUNS = new Set(["file", "files", "dir", "directory", "folder", "notebook", "symbol"]);
+/** Nouns that name a place in a file; they count only next to a STRONG verb (`insert_line`, not `add_line_item`). */
+const LINE_NOUNS = new Set(["line", "lines"]);
 /** Words that may follow a STRONG word without naming another object (`replace_symbol_body`, `apply_patch`). */
-const NEUTRAL = new Set(["body", "content", "contents", "text", "string", "to", "in", "at", "after", "before", "by", "with", "on", "the", "a"]);
+const NEUTRAL = new Set(["body", "regex", "refactoring", "content", "contents", "text", "string", "to", "in", "at", "after", "before", "by", "with", "on", "the", "a"]);
 const READ_FIRST = new Set(["get", "list", "read", "search", "find", "view", "show", "fetch", "describe", "query", "grep"]);
 
 /** The tool part of `mcp__<server>__<tool>` (the server name never counts); the whole name for other tools. */
@@ -60,11 +72,10 @@ function nameRule(name: string): boolean {
   if (w.length === 0 || READ_FIRST.has(w[0]!)) return false;
   const hasFileNoun = w.some((x) => FILE_NOUNS.has(x));
   if (w.some((x) => WEAK.has(x)) && hasFileNoun) return true;
-  for (let i = 0; i < w.length; i++) {
-    if (!STRONG.has(w[i]!)) continue;
-    if (hasFileNoun || w.slice(i + 1).every((x) => STRONG.has(x) || NEUTRAL.has(x))) return true;
-  }
-  return false;
+  const strong = w.some((x) => STRONG.has(x));
+  if (strong && (hasFileNoun || w.some((x) => LINE_NOUNS.has(x)))) return true;
+  // A STRONG word without a file noun: no other object noun may appear anywhere (`write`, `apply_patch`; not `channel_rename`).
+  return strong && w.every((x) => STRONG.has(x) || NEUTRAL.has(x));
 }
 
 /**
