@@ -67,7 +67,7 @@ Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 7 findings folde
 ```gate
 allow: ^packages/core/src/(scope|analyze|hints|check-patterns|check-patterns-scope|check-patterns-tree|check-patterns-classify)(\.test)?\.ts$
 allow: ^packages/core/src/node/(read|git|index)(\.test)?\.ts$
-allow: ^packages/cli/src/(api|cli|list|summary|export)(\.test)?\.ts$
+allow: ^packages/cli/src/(api|cli|list|summary|export|sessions)(\.test)?\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/foundation/prd\.md$
 allow: ^context/(changes|archive)/status-tree-2/
