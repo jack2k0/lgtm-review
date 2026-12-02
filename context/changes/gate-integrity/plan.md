@@ -52,6 +52,12 @@ Scope includes `.github/workflows/{ci,release}.yml`, `scripts/{gate-ci,gate.test
 
 **`.github/workflows/release.yml`.** Replace the existing checkout, pnpm setup, and Node setup tags with the full verified upstream commit SHAs for those major versions. Record a version comment beside each pin. Resolve and verify the pins against the official action repositories at implementation. Preserve the trigger, permissions, history depth, version guard, and publish command.
 
+Verified the upstream major tag targets on 2026-12-02.
+
+- `actions/checkout@v7` resolves to `3d3c42e5aac5ba805825da76410c181273ba90b1`. [Upstream tag](https://github.com/actions/checkout/releases/tag/v7), [upstream commit](https://github.com/actions/checkout/commit/3d3c42e5aac5ba805825da76410c181273ba90b1).
+- `pnpm/action-setup@v6` resolves to `73e46992e05b19abd31f2f3c20e0e7370d762115`. [Upstream tag](https://github.com/pnpm/action-setup/releases/tag/v6), [upstream commit](https://github.com/pnpm/action-setup/commit/73e46992e05b19abd31f2f3c20e0e7370d762115).
+- `actions/setup-node@v7` resolves to `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`. [Upstream tag](https://github.com/actions/setup-node/releases/tag/v7), [upstream commit](https://github.com/actions/setup-node/commit/8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce).
+
 ### Verification
 
 - Exercise the workflow runner against synthetic Git history. Verify the PR base, first-parent push ranges, historical plan resolution, missing input failure, and exact advisory acknowledgement. Validate workflow YAML using the available workflow tooling.
@@ -63,7 +69,7 @@ Scope includes `.github/workflows/{ci,release}.yml`, `scripts/{gate-ci,gate.test
 
 - AGENTS.md says to stop and report an expectation conflict. The golden test at `packages/cli/src/gate.test.ts:113-118` currently requires exit 2 and `EYES goldens` when no plan is passed. R15 and the repository golden rule require exit 1 and `FAIL goldens`. Obtain explicit approval for that two-assertion correction. The matching-pattern and wrong-pattern assertions still exercise the existing contract. The subprocess setup migration from Phase 1 preserves its result assertions.
 - Confirm the CI advisory policy before implementation. Strict PR status means a currently valid `deps: yes` change still needs an explicit owner-reviewed integration path. The proposed path is the existing local High merge and recorded EYES explanation. The current unpushed main history contains one recorded exit 2, `bdef8e9`. Its merge body has the Gate block and an `EYES explained:` line for the same three import changes. Verify the complete rollout range with the new implementation before relying on historical receipts. If needed, use an explicit prospective cutoff for the first owner push so existing unpushed history is handled visibly with an owner-reviewed boundary.
-- The owner reviews the High gate and CI policy before pushing. Resolve release pins during implementation, since no upstream lookups were made for this draft.
+- The owner reviews the High gate and CI policy before pushing. The release pin evidence is recorded in Phase 3.
 
 ```gate
 allow: ^scripts/(gate(\.test)?|gate-ci)\.mjs$
