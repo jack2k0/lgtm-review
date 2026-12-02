@@ -10,6 +10,7 @@ import {
   parseLogNameStatus,
   parseStatusZ,
   runGit,
+  sessionRepoRoot,
   type GitCrosscheckInput,
   type RunGit,
 } from "./git.js";
@@ -856,5 +857,43 @@ describe("gitCrosscheck filterOverrides (fake run)", () => {
     expect(res.available).toBe(true);
     expect(res.notes).toContain(skipNote);
     expect(res.notes).not.toContain(unreadNote);
+  });
+});
+
+describe("sessionRepoRoot", () => {
+  it("calls runGit with rev-parse --show-toplevel and realpaths the result", async () => {
+    const calls: { dir: string; args: readonly string[] }[] = [];
+    const fakeRun: RunGit = async (dir, args) => {
+      calls.push({ dir, args });
+      return "/tmp/not-the-real-path\n";
+    };
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-session-root-")));
+    try {
+      const git = (...a: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-C", repo, ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(repo, "f.txt"), "x\n");
+      git("add", ".");
+      git("commit", "-q", "-m", "init");
+      const sub = join(repo, "packages", "web");
+      mkdirSync(sub, { recursive: true });
+      const root = await sessionRepoRoot(sub);
+      expect(root).toBe(repo);
+      const mocked = await sessionRepoRoot(sub, fakeRun);
+      expect(calls).toEqual([{ dir: sub, args: ["rev-parse", "--show-toplevel"] }]);
+      expect(mocked).toBe("/tmp/not-the-real-path");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when git is missing or the directory is not a repo", async () => {
+    expect(await sessionRepoRoot("/not-a-repo", async () => null)).toBeNull();
+    const dir = mkdtempSync(join(tmpdir(), "lgtm-not-git-"));
+    try {
+      expect(await sessionRepoRoot(dir)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -227,7 +227,11 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
     for (const f of files) {
       if (f === file) continue;
       try {
-        const a = await analyzeFile(f.path, { repo: await repoFor(f.root ?? cmd.dir), sessionId: f.id, file: `${f.id}.jsonl` });
+        const a = await analyzeFile(f.path, {
+          repo: await repoFor(f.root ?? cmd.dir),
+          sessionId: f.id,
+          file: `${f.id}.jsonl`,
+        });
         if (f.archived) a.archived = true;
         if (f.worktree !== undefined) a.worktree = f.worktree;
         all.push(a);

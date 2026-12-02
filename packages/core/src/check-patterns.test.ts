@@ -717,6 +717,78 @@ describe("checkScope", () => {
   });
 });
 
+describe("quoted option values are not scope roots (S-43)", () => {
+  test("vitest -t 'a b' is the cwd", () => {
+    expect(checkScope("vitest -t 'a b'")).toEqual(["."]);
+  });
+
+  test("pytest -k \"a and b\" is the cwd", () => {
+    expect(checkScope('pytest -k "a and b"')).toEqual(["."]);
+  });
+
+  test("an attached --flag=\"a b\" is the cwd", () => {
+    expect(checkScope('vitest --testNamePattern="a b"')).toEqual(["."]);
+    expect(checkScope('pytest -k="a and b"')).toEqual(["."]);
+  });
+
+  test("an unterminated quote fails safe as the cwd", () => {
+    expect(checkScope("vitest -t 'a b")).toEqual(["."]);
+    expect(checkScope('pytest -k "a and b')).toEqual(["."]);
+  });
+
+  test("a real path argument still scopes", () => {
+    expect(checkScope("vitest -t 'a b' src/math")).toEqual(["src/math"]);
+    expect(checkScope('pytest -k "a and b" tests/unit')).toEqual(["tests/unit"]);
+  });
+
+  test("a quoted restore --source value is not a path", () => {
+    expect(treeOps("git restore --source 'a b' src/a.ts")).toEqual([{ kind: "revert", paths: ["src/a.ts"] }]);
+    expect(treeOps('git restore --source="a b" src/a.ts')).toEqual([{ kind: "revert", paths: ["src/a.ts"] }]);
+  });
+});
+
+describe("outside path arguments are scope roots (S-43)", () => {
+  test("vitest --root is a scope", () => {
+    expect(checkScope("vitest --root packages/core")).toEqual(["packages/core"]);
+    expect(checkScope("vitest --root=packages/core")).toEqual(["packages/core"]);
+  });
+
+  test("vitest --root joins onto relative positionals only", () => {
+    expect(checkScope("vitest --root a b/c.test.ts")).toEqual(["a/b/c.test.ts"]);
+    expect(checkScope("vitest --root=a b/c.test.ts")).toEqual(["a/b/c.test.ts"]);
+    expect(checkScope("vitest --root a /abs/x.test.ts")).toEqual(["/abs/x.test.ts"]);
+  });
+
+  test("jest --rootDir is a scope", () => {
+    expect(checkScope("jest --rootDir ../x")).toEqual(["../x"]);
+    expect(checkScope("jest --rootDir=../x")).toEqual(["../x"]);
+  });
+
+  test("cargo --manifest-path is the manifest directory", () => {
+    expect(checkScope("cargo test --manifest-path ../x/Cargo.toml")).toEqual(["../x"]);
+    expect(checkScope("cargo test --manifest-path=../x/Cargo.toml")).toEqual(["../x"]);
+  });
+
+  test("mvn -f is a file or directory root", () => {
+    expect(checkScope("mvn -f ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn -f=../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn --file ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn --file=../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn -f ../x test")).toEqual(["../x"]);
+    expect(checkScope("mvn -f pom.xml test")).toEqual(["."]);
+  });
+
+  test("pytest --rootdir is not a scope", () => {
+    expect(checkScope("pytest --rootdir ../x")).toEqual(["."]);
+    expect(checkScope("pytest --rootdir=../x")).toEqual(["."]);
+    expect(checkScope("pytest --rootdir ../x tests/unit")).toEqual(["tests/unit"]);
+  });
+
+  test("placeCheckScope keeps a cd prefix when the command is whole", () => {
+    expect(placeCheckScope("cd ../x && pnpm -r test")).toEqual(["../x"]);
+  });
+});
+
 describe("status-accuracy-7 stripHeredocs forms", () => {
   test("backslash delimiter is recognised", () => {
     expect(stripHeredocs("cat <<\\EOF\nbody\nEOF\npnpm check")).toBe("cat <<\\EOF\npnpm check");
@@ -1312,5 +1384,43 @@ describe("status-chain-2 (S-53) phase 5: pipe sinks head, true, :", () => {
     ["pnpm test 2>&1 | tail -5", false],
   ])("unobserved %j -> %s", (cmd, hidden) => {
     expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+});
+
+describe("S-43 review round 1: scope roots", () => {
+  test("jest --rootDir joins onto relative path arguments (F1)", () => {
+    expect(checkScope("jest --rootDir ../other foo.test.ts")).toEqual(["../other/foo.test.ts"]);
+    expect(checkScope("jest --rootDir=../other foo.test.ts")).toEqual(["../other/foo.test.ts"]);
+    expect(checkScope("jest --rootDir ../other --testPathPattern foo")).toEqual(["../other/foo"]);
+    expect(checkScope("jest --rootDir ../other /abs/foo.test.ts")).toEqual(["/abs/foo.test.ts"]);
+  });
+
+  test("jest --rootDir alone scopes to the rootDir; `--rootDir .` plus a path stays on that path (F1)", () => {
+    expect(checkScope("jest --rootDir ../other")).toEqual(["../other"]);
+    expect(checkScope("jest --rootDir . foo.test.ts")).toEqual(["foo.test.ts"]);
+    expect(checkScope("jest --rootDir . --testPathPattern foo")).toEqual(["foo"]);
+  });
+
+  test("cargo --manifest-path wins over -p/--workspace (F3)", () => {
+    expect(checkScope("cargo test --manifest-path ../other/Cargo.toml --workspace")).toEqual(["../other"]);
+    expect(checkScope("cargo test -p core --manifest-path=../other/Cargo.toml")).toEqual(["../other"]);
+    expect(checkScope("cargo test --workspace")).toBeNull();
+  });
+
+  test("mvn -f wins over -pl/-p, also quoted (F3)", () => {
+    expect(checkScope("mvn -pl a -f ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn -pl a --file ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope('mvn -f="../x/pom.xml" test')).toEqual(["../x"]);
+    expect(checkScope("mvn -pl a test")).toBeNull();
+  });
+
+  test("an escaped backslash inside double quotes closes the quote (F6)", () => {
+    expect(checkScope('vitest -t "foo\\\\" src/a.ts')).toEqual(["src/a.ts"]);
+    expect(checkScope('vitest -t "foo\\"bar" src/a.ts')).toEqual(["src/a.ts"]);
+  });
+
+  test("a cd prefix is normalised (F7)", () => {
+    expect(placeCheckScope("cd ../x/.. && pnpm -r test")).toEqual([".."]);
+    expect(placeCheckScope("cd a/b/../c && pnpm -r test")).toEqual(["a/c"]);
   });
 });

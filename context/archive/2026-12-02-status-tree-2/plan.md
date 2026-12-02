@@ -67,7 +67,7 @@ Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 7 findings folde
 ```gate
 allow: ^packages/core/src/(scope|analyze|hints|check-patterns|check-patterns-scope|check-patterns-tree|check-patterns-classify)(\.test)?\.ts$
 allow: ^packages/core/src/node/(read|git|index)(\.test)?\.ts$
-allow: ^packages/cli/src/(api|cli|list|summary|export)(\.test)?\.ts$
+allow: ^packages/cli/src/(api|cli|list|summary|export|sessions)(\.test)?\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/foundation/prd\.md$
 allow: ^context/(changes|archive)/status-tree-2/
@@ -83,36 +83,36 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate
 
 ### Phase 2: outside path arguments
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass
+- [x] 2.2 pnpm check and gate
 
 ### Phase 3: tree rule (H2)
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass
+- [x] 3.2 pnpm check and gate
 
 ### Phase 4: L13 note
 
 #### Automated
 
-- [ ] 4.1 New tests fail on the old code and pass
-- [ ] 4.2 pnpm check and gate
+- [x] 4.1 New tests fail on the old code and pass
+- [x] 4.2 pnpm check and gate
 
 ### Phase 5: FR-017 + audit
 
 #### Automated
 
-- [ ] 5.1 pnpm check and gate
+- [x] 5.1 pnpm check and gate
 
 #### Manual
 
-- [ ] 5.2 Orchestrator records the real-log audit
+- [x] 5.2 Orchestrator records the real-log audit

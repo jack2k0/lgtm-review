@@ -1,4 +1,5 @@
 import type { Hint, HintRule, Recommendation, Severity, Status } from "./schema.js";
+import { OUTSIDE_TREE_NOTE } from "./scope.js";
 
 /**
  * Review hints ("look here") and the per-prompt recommendation (docs/PROPOSAL.md 9.7).
@@ -432,7 +433,13 @@ export function computeHints(input: HintInput): Hint[] {
         add("unchecked-edit", "warn", f.path, last === null ? "edited and no check completed in this prompt" : "edited after the last completed check");
       }
       const scopedTo = input.outOfScope?.get(f.path);
-      if (scopedTo !== undefined) add("check-scope", "warn", f.path, `outside the scope of the passing check (${scopedTo})`);
+      if (scopedTo !== undefined) {
+        const reason =
+          scopedTo === OUTSIDE_TREE_NOTE
+            ? "outside the session tree of the passing check"
+            : `outside the scope of the passing check (${scopedTo})`;
+        add("check-scope", "warn", f.path, reason);
+      }
       if (isManifestPath(f.rel)) add("dependency-change", "warn", f.path, "dependency manifest or lockfile edited");
       if (!f.isTest) {
         const surface = publicSurfaceKind(f.rel);

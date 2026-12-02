@@ -3,7 +3,7 @@ import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, t
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
 import { createParser, type Event, type TaskNotificationEvent, type ToolInput, type ToolResultEvent } from "./parse.js";
-import { agentWorktreeRoot, resolveCheckScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope } from "./scope.js";
+import { agentWorktreeRoot, inSessionTree, isAbs, OUTSIDE_TREE_NOTE, resolveCheckScope, resolveScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope, type TreeRoots } from "./scope.js";
 import { cutPath } from "./redact.js";
 import { ACTIONS_MAX, buildSteps, failureExcerpt, kindOf, oneLine, QUOTES_PER_STEP, type ActionRec } from "./steps.js";
 import { actionPhase, createTimingTracker, parseTs, type TimingTracker } from "./timing.js";
@@ -28,6 +28,16 @@ export interface AnalyzeOptions {
    * A transcript whose id matches no `Agent` call is reported as a warning and attributed to no prompt.
    */
   subagents?: ReadonlyMap<string, SubagentTranscript> | Iterable<readonly [string, SubagentTranscript]>;
+  /**
+   * Git toplevel of the session directory, realpath'd. When omitted (not a repo, git missing, pure-core
+   * callers) the session tree is the session root.
+   */
+  repoRoot?: string | null;
+  /**
+   * The same toplevel spelled through the session directory's symlinked parent (`/link` for the session
+   * `/link/packages/web` when `repoRoot` is `/real`), so edit paths logged with the symlinked spelling stay in the tree.
+   */
+  repoRootLogical?: string | null;
 }
 
 export interface Analyzer {
@@ -343,9 +353,23 @@ function plural(n: number, word: string): string {
 }
 
 /** Scope of a check run from `cwd`; inside an agent worktree it is always the worktree (or a directory in it). */
-function checkScopeOf(placed: PlacedScope, cwd: string | null, sessionRoot: string | null): ResolvedScope | null {
+function checkScopeOf(
+  placed: PlacedScope,
+  cwd: string | null,
+  sessionRoot: string | null,
+  repoRoot?: TreeRoots,
+): ResolvedScope | null {
   const wt = agentWorktreeRoot(cwd);
-  if (wt === null) return resolveCheckScope(placed, cwd, sessionRoot);
+  if (wt === null) {
+    if (placed === "whole") {
+      // A whole check whose cwd sits outside the session tree is rooted there; it covers none of the tree.
+      if (cwd !== null && isAbs(cwd) && !inSessionTree(cwd, repoRoot, sessionRoot)) {
+        return resolveScope([cwd], cwd, sessionRoot);
+      }
+      return null;
+    }
+    return resolveCheckScope(placed, cwd, sessionRoot);
+  }
   // An unplaced filter inside a worktree covers no more of it than it does of the main checkout.
   if (typeof placed === "object" && !Array.isArray(placed)) return unplacedScope(placed.unplaced, wt);
   return resolveWorktreeScope(Array.isArray(placed) ? placed : null, cwd as string, wt, sessionRoot);
@@ -354,7 +378,7 @@ function checkScopeOf(placed: PlacedScope, cwd: string | null, sessionRoot: stri
 /** Absolute path of an edited file: as logged, or a relative edit-tool path resolved against the call's directory; `null` when unknown. */
 function editedAbs(e: EditRec, f: FileTouch): string | null {
   if (f.path.startsWith("/")) return f.path;
-  if (f.path === SHELL_EDIT_FILE || f.path.startsWith("~") || e.cwd === null || !e.cwd.startsWith("/")) return null;
+  if (f.path === SHELL_EDIT_FILE || /^~(?:\/|$)/.test(f.path) || e.cwd === null || !isAbs(e.cwd)) return null;
   return normalizePath(`${e.cwd}/${f.path}`);
 }
 
@@ -471,7 +495,12 @@ function hiddenFailure(completed: readonly CheckRec[], lastEdit: number, lastEdi
   return found;
 }
 
-function judge(p: PromptState, by: (thread: string) => string): { status: Status; reason: string; outOfScope: Map<string, string> } {
+function judge(
+  p: PromptState,
+  by: (thread: string) => string,
+  tree: TreeRoots,
+  sessionRoot: string | null,
+): { status: Status; reason: string; outOfScope: Map<string, string> } {
   const via = (thread: string): string => (thread === "" ? "" : ` (by subagent ${by(thread)})`);
   if (p.edits.length === 0) return { status: "no-changes", reason: "no edits", outOfScope: new Map() };
   // Git operations, documentation and scratch files need no check (FR-015, S-20): none of them moves the status.
@@ -539,6 +568,8 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
             completed
               .filter((c) => c.useSeq > rec.lastUseSeq)
               .map((c) => ({ coveredSeq: c.coveredSeq, passed: c.exit === 0 && !c.masked, scope: c.scope, reverted: c.reverted })),
+            tree,
+            sessionRoot,
           ),
         );
       }
@@ -551,22 +582,35 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
         const notes = new Set<string>();
         for (const gap of gaps) {
           const reverted = lastCompleted.reverted.has(gap);
-          outOfScope.set(gap, reverted ? REVERT_NOTE : scopeLabel);
-          notes.add(reverted ? REVERT_NOTE : `scoped to ${scopeLabel}`);
+          const outsideTree = !reverted && lastCompleted.scope === null && !inSessionTree(gap, tree, sessionRoot);
+          const label = reverted ? REVERT_NOTE : outsideTree ? OUTSIDE_TREE_NOTE : scopeLabel;
+          outOfScope.set(gap, label);
+          notes.add(reverted ? REVERT_NOTE : outsideTree ? OUTSIDE_TREE_NOTE : `scoped to ${scopeLabel}`);
         }
         scopeNote = ` (${[...notes].join("; ")})`;
       }
       // A scoped pass after a failing run of the whole project clears that failure (same family, newest result), but it proves less.
+      // L13: a full-project fail that finished before the last edit stays visible too, unless a later full/aggregate
+      // pass of that family exists. A fail launched before the last edit and finished after it is in-flight overlap, not earlier.
+      const sameFamilyAsLast = (c: CheckRec): boolean =>
+        c.families.some((f) => (lastCompleted.aggregate ? true : lastCompleted.families.includes(f)));
+      const newerPassingFull = (failed: CheckRec): boolean =>
+        completed.some(
+          (p) =>
+            p.exit === 0 &&
+            !p.masked &&
+            p.scope === null &&
+            p.coveredSeq > failed.coveredSeq &&
+            (p.aggregate || p.families.some((f) => failed.families.includes(f))),
+        );
       const supersedes =
         lastCompleted.scope !== null &&
-        completed.some(
-          (c) =>
-            checkFailed(c) &&
-            c.scope === null &&
-            coversEdit(c, lastEdit, lastEditUse) &&
-            c.coveredSeq < lastCompleted.coveredSeq &&
-            c.families.some((f) => (lastCompleted.aggregate ? true : lastCompleted.families.includes(f))),
-        );
+        completed.some((c) => {
+          if (!checkFailed(c) || c.scope !== null || c.coveredSeq >= lastCompleted.coveredSeq || !sameFamilyAsLast(c)) return false;
+          if (c.useSeq <= lastEditUse && c.coveredSeq > lastEdit) return false;
+          if (newerPassingFull(c)) return false;
+          return coversEdit(c, lastEdit, lastEditUse) || c.coveredSeq < lastEdit;
+        });
       if (supersedes) {
         scopeNote = scopeNote === "" ? ` (scoped to ${lastCompleted.scope?.label}; earlier full run failed)` : `${scopeNote} (earlier full run failed)`;
       }
@@ -600,6 +644,7 @@ function reasonOf(p: PromptState, reason: string): string {
 }
 
 export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
+  const treeRoots: TreeRoots = [opts.repoRoot, opts.repoRootLogical];
   const parser = createParser({ ...(opts.file !== undefined ? { file: opts.file } : {}), detail: opts.detail === true });
   const prompts: PromptState[] = [];
   const pending = new Map<string, PendingUse>();
@@ -804,7 +849,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               maskedLine: "",
               output: "",
               thread,
-              scope: checkScopeOf(placeCheckScope(ev.input.command, opts.repo), ev.cwd ?? parser.meta().cwd, parser.meta().cwd),
+              scope: checkScopeOf(placeCheckScope(ev.input.command, opts.repo), ev.cwd ?? parser.meta().cwd, parser.meta().cwd, treeRoots),
               reverted: new Set(),
             };
             cur.checks.push(check);
@@ -1139,7 +1184,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
       }
       const meta = parser.meta();
       const out: PromptAnalysis[] = prompts.map((p) => {
-        const j = judge(p, byLabel);
+        const j = judge(p, byLabel, treeRoots, meta.cwd);
         const last = lastCheckCoverage(p);
         const hints = computeHints({
           edits: evidenceOf(p),
