@@ -102,3 +102,56 @@ describe("symlinked --dir (S-47)", () => {
     clean(html);
   });
 });
+
+describe("ANSI-wrapped secrets in CLI outputs (S-56)", () => {
+  const E = String.fromCharCode(27);
+  const BEL = String.fromCharCode(7);
+  const TOK = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+  const PW = "hunter" + "2xyz9";
+  const text = [
+    `colour ${E}[31m${TOK}${E}[0m end`,
+    `split ${TOK.slice(0, 10)}${E}[0m${TOK.slice(10)} end`,
+    `link ${E}]8;;http://example.test${BEL}${TOK}${E}]8;;${BEL} end`,
+    `password=${E}[1m${PW}${E}[0m end`,
+    `ctrl ${TOK.slice(0, 12)}\u0000${TOK.slice(12)} end`,
+  ].join("\n");
+  let dir: string;
+  let proj: string;
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-cli-ansi-")));
+    proj = join(dir, "projects");
+    const pd = join(proj, "-home-user-project");
+    mkdirSync(pd, { recursive: true });
+    const base = { sessionId: "ansi-1", cwd: PROJECT, version: "2.0.0" };
+    const lines = [
+      { ...base, type: "user", uuid: "u1", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: text } },
+      { ...base, type: "assistant", uuid: "a1", timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } },
+    ];
+    writeFileSync(join(pd, "ansi-1.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const clean = (out: string) => {
+    expect(out).not.toContain(TOK.slice(4, 16));
+    expect(out).not.toContain(TOK.slice(14, 26));
+    expect(out).not.toContain(PW);
+  };
+
+  test.each([
+    ["--json", ["--json"]],
+    ["--summary", ["--summary"]],
+    ["--list", ["--list"]],
+  ])("%s leaks nothing", (_n, args) => {
+    const r = run([...args, "--projects-dir", proj, "--dir", PROJECT], { NO_COLOR: "1" });
+    expect(r.status, r.stderr).toBe(0);
+    clean(r.stdout);
+    expect(r.stdout).toContain("[redacted:");
+  });
+
+  test("--raw keeps the escape sequences", () => {
+    const r = run(["--json", "--raw", "--projects-dir", proj, "--dir", PROJECT]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("\\u001b[31m");
+  });
+});

@@ -239,7 +239,7 @@ What is redacted:
 - `key=value` / `key: value` assignments with secret-like names (`password`, `token`, `secret`, `api_key`, ...), `--password <value>` style flags, and every value in `.env*` files.
 - Tool password flags (`docker login -p`, `redis-cli -a`, `mysql -p<value>`, `sshpass -p`), `.netrc` entries (`machine h login u password <value>`), the text of XML elements whose name ends in a secret word (`<password>`, `<dbPassword>`, `<apiKey>`; not `<passwordPolicy>`), `=>` assignments (`'password' => '...'`, `:token => "..."`), and the literal default of a secret-named variable (`process.env.API_TOKEN || "..."`, `os.environ.get("X", "...")`, `getenv("X", "...")`).
 - Also: `ldapsearch -w <value>` (and the other `ldap*` tools, `ldappasswd -s/-a`), `htpasswd -b` passwords, `.pgpass` lines (`host:port:db:user:password`), Docker config `"auth": "<base64 user:password>"`, `dckr_pat_` tokens, `SSHPASS=`, `?key=` / `&key=` URL parameters, and the lines of a YAML block scalar (`|`, `>`, `|-`, ...) under a secret-named key (a long block is redacted to its end; blank lines stay). Display layers strip indents, so when the first content line is not indented under the key the block is read leniently: redaction runs on until a blank line, a `key:` line, a list item, a comment, a code fence, `---`, `...` or a line that is only `}` or `]`.
-- Control characters are removed from the text listing (`--list` output) before redaction; `--raw` keeps the raw text.
+- Terminal escape sequences (colour and cursor codes, OSC links, charset switches) and control characters are removed from the text listing (`--list`), the JSON strings, the summary, the export and the LLM input before redaction, so a colour code inside or around a secret does not hide it; `--raw` keeps the raw text.
 - The repository directory is hidden under both its given path and its real path (a symlinked `--dir`).
 - References and placeholders are left as they are: `${DB_PASSWORD}`, `$TOKEN`, `%TOKEN%`, `<your-api-key>`, `YOUR_PASSWORD`, `CHANGE_ME`.
 - High-entropy strings with a secret-like context or a known prefix.
@@ -250,6 +250,8 @@ Known gaps (these can stay in the file):
 - A secret shorter than 3 characters (4 for a `key: value` with a plain word), and capital-only values (below).
 - A high-entropy string shorter than 40 characters with neither a context word nor a known prefix.
 - Passwords made only of capital letters and `_`.
+- An unquoted secret value that contains `(`, `[` or `{` (`password=abc(def`); quoted values are redacted.
+- The 8-bit CSI character (U+009B) and an unterminated escape string are not treated as escape sequences.
 - A `.pgpass` line whose password has spaces, only lower-case letters and no digit (it cannot be told apart from an ordinary `host:port:db:user:message` log line), and a `.pgpass` line that does not start the line.
 - Other URL query parameters that carry secrets (`sig`, `signature`, `code`, `auth`); only `key` is redacted.
 - A pretty-printed JSON value on the line after its key (`"password":` then `"value"`) is hidden in the listing, JSON, summary and export, but not by the bare `redact()` function of `@lgtm/core`.

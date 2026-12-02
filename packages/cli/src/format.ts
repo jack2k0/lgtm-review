@@ -61,7 +61,7 @@ export function redactAnalysis(
         return val;
       }
       if (val === "") return "";
-      return redactKeepBreaks(val, currentOpts).text;
+      return redactKeepBreaks(stripDroppedControls(val), currentOpts).text;
     }
     if (Array.isArray(val)) {
       return val.map((item) => redactValue(item, key, currentOpts));
