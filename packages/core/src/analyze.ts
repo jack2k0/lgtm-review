@@ -78,8 +78,9 @@ interface FileTouch {
 
 interface EditRec {
   /**
-   * Position in the event stream when the edit result arrived. An edit in the same command as a check is
-   * ordered by segment: half a step before the result when the check ran on it, half a step after otherwise.
+   * Coverage position. An edit-tool call (Edit, Write, MultiEdit, NotebookEdit) uses its tool_use (launch) seq.
+   * A shell edit uses the result seq, re-based around the check's launch when the same command carries a check:
+   * half a step before that launch when the check ran on it, half a step after the result otherwise.
    */
   seq: number;
   files: FileTouch[];
@@ -101,8 +102,8 @@ interface CheckRec {
   resultSeq: number;
   /**
    * Position up to which the check's outcome covers the edits: an edit with a greater `seq` is not covered.
-   * Foreground checks: the result position. Background checks: the position of the launch (`useSeq`), so an edit
-   * made while the check was running stays uncovered.
+   * The launch position (`useSeq`) for every check, so an edit made while the check was running stays uncovered.
+   * `resultSeq` is the completion position.
    */
   coveredSeq: number;
   completed: boolean;
@@ -117,7 +118,7 @@ interface CheckRec {
   /** Exit 130/137/143/144, foreground or from a notification: neither passed nor failed (Q5). Not `stopped`. */
   signalStop: boolean;
   label: string;
-  /** Families the result belongs to (test, typecheck, lint, build, other); the status keeps the newest result of each. */
+  /** Families the result belongs to (test, typecheck, lint, build, other); the status keeps the latest-launched result of each. */
   families: CheckFamily[];
   /** A pass counts for every family (`pnpm check`); a failure is kept under `other` only. */
   aggregate: boolean;
@@ -184,6 +185,8 @@ interface PendingUse {
   name: string;
   input: ToolInput;
   check: CheckRec | null;
+  /** Event-stream position of this tool_use (the launch seq). */
+  useSeq: number;
   /** Working directory recorded on the tool_use record; null when absent. */
   cwd: string | null;
   /** Timestamps (ms) of the previous event and of this tool_use; null when unknown. */
@@ -318,8 +321,10 @@ function gitMvDirectoryPaths(items: readonly { t: FileTouch; gitMade: boolean }[
 }
 
 /** Sequence number of an edit made in the same command as a check, ordered by segment. */
-function orderedSeq(seq: number, order: "before-check" | "after-check" | "unknown"): number {
-  return order === "before-check" ? seq - 0.5 : order === "after-check" ? seq + 0.5 : seq;
+function orderedSeq(seq: number, order: "before-check" | "after-check" | "unknown", launchSeq?: number): number {
+  if (order === "after-check") return seq + 0.5;
+  const base = launchSeq ?? seq;
+  return order === "before-check" ? base - 0.5 : base;
 }
 
 function failureOutput(output: string): string {
@@ -497,7 +502,7 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
       const note = lastCompleted.probe ? " (edits may have been reverted)" : lastCompleted.unreliable ? " (exit code not verified)" : "";
       const docsAfter = p.edits.filter((e) => e.doc && !e.gitOp && e.seq > lastCompleted.coveredSeq).length;
       const nonCodeAfter = p.edits.filter((e) => !e.gitOp && (e.doc || e.scratch) && e.seq > lastCompleted.coveredSeq).length;
-      // Every code file is checked against the passing checks that finished after its last edit (D5).
+      // Every code file is checked against the passing checks that launched after its last edit (D5).
       const files = new Map<string, number>();
       for (const e of edits) {
         for (const f of e.files) {
@@ -811,7 +816,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             detailChars += 200 + action.target.length + action.quotes.reduce((n, q) => n + q.length, 0);
           }
         }
-        pending.set(pendingKey(thread, ev.id), { prompt: cur, thread, name: ev.name, input: ev.input, check, cwd: ev.cwd ?? null, prevTs, useTs: ts, failing: cur.failing.has(thread), action });
+        pending.set(pendingKey(thread, ev.id), { prompt: cur, thread, name: ev.name, input: ev.input, check, useSeq: seq, cwd: ev.cwd ?? null, prevTs, useTs: ts, failing: cur.failing.has(thread), action });
         return;
       }
       case "tool_result": {
@@ -841,7 +846,6 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.completed = true;
               use.check.exit = ev.exitCode;
               use.check.resultSeq = seq;
-              use.check.coveredSeq = seq;
               use.check.output = ev.text;
               setFailing(use.prompt, use.thread, ev.exitCode !== 0);
             }
@@ -849,7 +853,6 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             use.check.completed = true;
             use.check.exit = 0;
             use.check.resultSeq = seq;
-            use.check.coveredSeq = seq;
             if (use.check.skippedOnPass || use.check.neverRan) {
               // `A || T` on exit 0: T cannot have failed (that would be non-zero). `false && T` never ran.
               use.check.completed = false;
@@ -978,7 +981,9 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             if (groups.some((g) => !g.gitOp)) use.prompt.shellHeuristic = true;
           }
           for (const g of groups) {
-            const seqAt = g.gitOp ? seq : orderedSeq(seq, sm.order);
+            const seqAt = g.gitOp
+              ? seq
+              : orderedSeq(seq, sm.order, use.check && !use.check.ignored ? use.check.useSeq : undefined);
             const doc = g.files.every((t) => isDocPath(t.path));
             const rec: EditRec = { seq: seqAt, files: g.files, gitOp: g.gitOp, doc, scratch: !doc && g.files.every((t) => t.cls !== "code"), thread: use.thread, cwd: null };
             use.prompt.edits.push(rec);
@@ -988,7 +993,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         if (groups.length === 0 && touches.length > 0) {
           const doc = touches.every((t) => isDocPath(t.path));
           const rec: EditRec = {
-            seq,
+            seq: EDIT_TOOLS.has(use.name) ? use.useSeq : seq,
             files: touches,
             gitOp: false,
             doc,

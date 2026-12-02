@@ -18,7 +18,7 @@ Coverage is `CheckRec.coveredSeq` compared with `EditRec.seq` (edit result posit
 ## What We're NOT Doing (orchestrator decisions, 2026-12-02; owner may override)
 
 - Q-A: ordering between checks (`lastCompleted`, `hiddenFailure`, `supersedes`) follows `coveredSeq`, so it becomes launch order for all checks, as for background checks today (test `:631`). Risk: an earlier-launched, late-finishing failing check behind a later-launched pass. Accepted only if the audit shows zero `failing → checked`; otherwise stop and replan (prefer unresolved concurrent failures in `hiddenFailure`).
-- Q-B: parallel tool_use blocks (edit and check in one message): the edit counts at its result position, so an edit whose result arrives after the check's launch is not covered (conservative).
+- Q-B (revised during implementation, 2026-12-02): an edit made with an edit tool (Edit, Write, MultiEdit, NotebookEdit, and the same in subagents) counts at its `tool_use` position (launch), not its result. Reason: the existing expectation `packages/core/src/subagents.test.ts` "finding 1.2" (parallel subagents, edit called before the check, same timestamps) pins `checked`, and AGENTS.md forbids editing it. R6's case (edit launched after the check launched) stays uncovered. Cost: in parallel blocks an edit launched before the check but finishing after it counts as covered. Shell edits keep `orderedSeq` (result-based, re-based as above).
 - Q-C: a failing check overtaken by an edit becomes `unchecked: edits after last check`, not `failing` (same as background).
 - Q-D: no rename of `coveredSeq`; fix its doc comment (`analyze.ts:103-106`).
 - No schema change, no new dependency, no change to hints, scope or subagent merging.
@@ -81,8 +81,8 @@ labels: new-only
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate
 
 #### Manual
 
