@@ -1004,6 +1004,28 @@ function isPasswordValue(v: string): boolean {
   return PASSWORD_PLAIN_VALUE.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v) && !PASSWORD_SQL_TYPE.test(v) && !PASSWORD_HASH_NAME.test(v);
 }
 
+/** A YAML list line: `-` then a space or the end of the line. */
+const LIST_LINE = /^[ \t]*[-*]([ \t]|$)/;
+/** A dash item glued to its value (`-value`): not a list line by itself, but an item of an open list. */
+const GLUED_ITEM = /^[ \t]*-[^\s-]/;
+
+/** Visual indent of a line, with a tab advancing to the next multiple of 4. */
+function indentCols(line: string): number {
+  let col = 0;
+  for (const ch of line) {
+    if (ch === " ") col++;
+    else if (ch === "\t") col += 4 - (col % 4);
+    else break;
+  }
+  return col;
+}
+/** A plural `tokens` key, which is not a secret key by itself: its list counts only when the items look like secrets. */
+const TOKENS_KEY = /(?:^|[_.-])tokens$/i;
+
+function isTokenListValue(v: string): boolean {
+  return isStrictValue(v) || (v.length >= 8 && hasTokenPrefixAt(v, 0));
+}
+
 function redactNextLine(text: string, st: State): string {
   if (!text.includes("\n") || (!text.includes("=") && !text.includes(":"))) return text;
   const re = /(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]*[:=][ \t]*)(?:(""|'')[ \t]*)?(?=\r?\n)/gi;
@@ -1015,7 +1037,9 @@ function redactNextLine(text: string, st: State): string {
     const emptyQuotes = m[4];
     const isAuth = ident.toLowerCase() === "authorization" || ident.toLowerCase().endsWith("authorization");
     const isSec = isSecretKey(ident);
-    if (!isAuth && !isSec) {
+    // `tokens:` only when the key starts its line (a list after prose is not a secret list).
+    const tokensKey = !isSec && !isAuth && TOKENS_KEY.test(ident) && /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, m.index - 80), m.index));
+    if (!isAuth && !isSec && !tokensKey) {
       continue;
     }
     if (emptyQuotes !== undefined && !isSec) {
@@ -1039,29 +1063,56 @@ function redactNextLine(text: string, st: State): string {
       continue;
     }
 
-    // A list item, also under an empty value (`password: ""`, then `- value`): the empty quotes stay.
-    if (isSec) {
-      const listMatch = /^([ \t]*-[ \t]+)(\S+)$/.exec(fullNextLine);
-      if (listMatch !== null) {
-        const listPrefix = listMatch[1]!;
-        const listWord = listMatch[2]!;
-        // A quoted item `- "value"`: the inner value takes the list rule's test and is hidden alone, both quotes stay.
-        const quote =
-          listWord.length >= 2 && (listWord[0] === '"' || listWord[0] === "'") && listWord[listWord.length - 1] === listWord[0]
-            ? listWord[0]!
-            : null;
-        if (quote !== null ? isStrictValue(listWord.slice(1, -1)) : isStrictValue(listWord)) {
-          const replacedLine =
-            quote !== null ? `${listPrefix}${quote}${ph("secret")}${quote}` : `${listPrefix}${ph("secret")}`;
-          out += text.slice(from, nextLineStart) + replacedLine;
-          from = nextLineEnd;
-          st.count++;
-          re.lastIndex = nextLineEnd;
-          continue;
+    // List items, also under an empty value (`password: ""`, then `- value`): the empty quotes stay. Every consecutive
+    // item at the same or a deeper indent is checked; a blank line, a de-indent or a non-list line ends the list.
+    if (isSec || tokensKey) {
+      if (LIST_LINE.test(fullNextLine)) {
+        const baseIndent = indentCols(fullNextLine);
+        let pos = nextLineStart;
+        let end = nextLineEnd;
+        let line = fullNextLine;
+        for (;;) {
+          const listMatch = /^([ \t]*[-*][ \t]+|[ \t]*-)(\S+)([ \t]*(?:#.*)?)$/.exec(line);
+          // An item that is itself a key with an empty value is left to the outer rule.
+          if (/[:=][ \t]*(?:""|'')?[ \t]*$/.test(line) && LIST_LINE.test(line)) {
+            end = pos;
+            break;
+          }
+          if (listMatch !== null) {
+            const listPrefix = listMatch[1]!;
+            const listWord = listMatch[2]!;
+            const glued = !/[ \t]$/.test(listPrefix);
+            // A quoted item `- "value"`: the inner value takes the list rule's test and is hidden alone, both quotes stay.
+            const quote =
+              listWord.length >= 2 && (listWord[0] === '"' || listWord[0] === "'") && listWord[listWord.length - 1] === listWord[0]
+                ? listWord[0]!
+                : null;
+            const value = quote !== null ? listWord.slice(1, -1) : listWord;
+            if ((tokensKey ? isTokenListValue(value) : isStrictValue(value)) && (!glued || (quote === null && !listWord.startsWith("-")))) {
+              const replacedLine =
+                (quote !== null ? `${listPrefix}${quote}${ph("secret")}${quote}` : `${listPrefix}${ph("secret")}`) + listMatch[3]!;
+              out += text.slice(from, pos) + replacedLine;
+              from = end;
+              st.count++;
+            }
+          }
+          let p = end;
+          if (text[p] === "\r") p++;
+          if (text[p] !== "\n") break;
+          p++;
+          if (p >= text.length) break;
+          let e = p;
+          while (e < text.length && text[e] !== "\r" && text[e] !== "\n") e++;
+          const next = text.slice(p, e);
+          if (!(LIST_LINE.test(next) || GLUED_ITEM.test(next)) || indentCols(next) < baseIndent) break;
+          pos = p;
+          end = e;
+          line = next;
         }
-        re.lastIndex = nextLineStart;
+        re.lastIndex = end;
         continue;
-      } else if (/^[ \t]*-([ \t]|$)/.test(fullNextLine)) {
+      }
+      if (tokensKey) {
         re.lastIndex = nextLineStart;
         continue;
       }
@@ -1700,6 +1751,54 @@ export function redact(input: string, opts: RedactOptions = {}): RedactResult {
     return whole;
   }
   return scoped;
+}
+
+const HAS_BREAK = /[\r\n\v\f\u0085\u2028\u2029]/;
+/** Line breaks other than `\n` and `\r`: pass 1 reads them as `\n`, because its next-line rules look for `\n` only. */
+const EXOTIC_BREAKS = /[\v\f\u0085\u2028\u2029]/g;
+const normalizeBreaks = (s: string): string => s.replace(EXOTIC_BREAKS, "\n");
+
+function collapseWs(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Flatten after redaction. Pass 1 (`redact` on the raw string) runs only when the input has a line break;
+ * pass 2 is always `redact(collapseWs(...))`. Counts of both passes are summed. Pass 2 is idempotent on
+ * placeholders (`count: 0`).
+ */
+export function redactThenFlat(input: string, opts: RedactOptions = {}): RedactResult {
+  let count = 0;
+  let text = input;
+  if (HAS_BREAK.test(input)) {
+    const first = redact(normalizeBreaks(input), opts);
+    count += first.count;
+    text = first.text;
+  }
+  const second = redact(collapseWs(text), opts);
+  return { text: second.text, count: count + second.count };
+}
+
+/** Flattened text for a later cut. Both passes when the input has a line break; otherwise collapse only. */
+export function flatRedacted(input: string, opts: RedactOptions = {}): string {
+  if (HAS_BREAK.test(input)) return redactThenFlat(input, opts).text;
+  return collapseWs(input);
+}
+
+/**
+ * Keep line breaks unless flattening finds more secrets (fail closed).
+ * `--json` and other newline-preserving outputs use this so a heredoc stays a heredoc, while
+ * `"password":\n"V"` still redacts.
+ */
+export function redactKeepBreaks(input: string, opts: RedactOptions = {}): RedactResult {
+  const kept = redact(input, opts);
+  if (!HAS_BREAK.test(input)) return kept;
+  // Pass 1 is `kept` (or its line-break-normalised twin); only pass 2 (flat) is new work.
+  const normalized = normalizeBreaks(input);
+  const first = normalized === input ? kept : redact(normalized, opts);
+  const second = redact(collapseWs(first.text), opts);
+  const total = first.count + second.count;
+  return total > kept.count ? { text: second.text, count: total } : kept;
 }
 
 /** Escaping is removed one level at a time; a level whose redaction finds nothing still drives the next level. */

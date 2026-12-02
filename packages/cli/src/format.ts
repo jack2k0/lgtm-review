@@ -1,4 +1,4 @@
-import { cutForDisplay, inheritedSource, redact as coreRedact } from "@lgtm/core";
+import { cutForDisplay, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
 import { osUsernames } from "./export.js";
 
@@ -58,7 +58,8 @@ export function redactAnalysis(
       if (key !== undefined && EXEMPT_KEYS.has(key)) {
         return val;
       }
-      return val === "" ? "" : coreRedact(val, currentOpts).text;
+      if (val === "") return "";
+      return redactKeepBreaks(val, currentOpts).text;
     }
     if (Array.isArray(val)) {
       return val.map((item) => redactValue(item, key, currentOpts));
@@ -112,7 +113,8 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
     usernames: opts.redact?.usernames ?? osUsernames(),
     repoDir: opts.redact?.repoDir ?? opts.dir,
   };
-  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : coreRedact(s, redactOpts).text);
+  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactKeepBreaks(s, redactOpts).text);
+  const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactThenFlat(s, redactOpts).text);
   const out: string[] = [];
   const warnings: string[] = [];
   for (const s of sortSessions(sessions)) {
@@ -124,12 +126,12 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
       .join(", ");
     const archived = (s.archived ? " (archived)" : "") + (s.worktree !== undefined && s.worktree !== "." ? ` [worktree ${s.worktree}]` : "");
     out.push(
-      `${paint(opts, "1", s.sessionId.slice(0, 8))}  ${oneLine(red(s.title), 60)}  [${red(s.branch)}]  ${red(s.startedAt ?? "unknown start")}${red(archived)}`,
+      `${paint(opts, "1", s.sessionId.slice(0, 8))}  ${oneLine(redFlat(s.title), 60)}  [${red(s.branch)}]  ${red(s.startedAt ?? "unknown start")}${red(archived)}`,
     );
     out.push(`  ${own.length} prompt(s)${counts ? `: ${counts}` : ""}${inh ? ` (+${inh.count} inherited from ${inh.from.slice(0, 8)}${inheritedOthers(inh)})` : ""}`);
     for (const p of s.prompts) {
       const mark = p.inheritedFrom === undefined ? "" : ` (inherited from ${p.inheritedFrom.slice(0, 8)})`;
-      out.push(`  ${p.index + 1}. ${paint(opts, CODES[p.status], p.status.padEnd(10))} ${oneLine(red(p.text), 200)}${mark}`);
+      out.push(`  ${p.index + 1}. ${paint(opts, CODES[p.status], p.status.padEnd(10))} ${oneLine(redFlat(p.text), 200)}${mark}`);
       out.push(`       ${red(p.reason)}`);
       for (const f of p.files) out.push(`       ${fileLine(f, red)}`);
     }

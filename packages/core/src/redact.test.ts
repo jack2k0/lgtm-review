@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
 import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
+import { redactThenFlat } from "./redact.js";
+import { redactKeepBreaks } from "./redact.js";
 import { PROMPT_TEXT_MAX, parseLines } from "./parse.js";
 import { prompt, toolUse } from "./testing/records.js";
 
@@ -1604,4 +1606,106 @@ describe("redact-shapes-2 phase 1: URL credentials and reference exemptions", ()
   ])("unchanged: %s", (text) => {
     expect(redact(text)).toEqual({ text, count: 0 });
   });
+});
+
+describe("redactThenFlat", () => {
+  const v = "Hunter2" + "Xyz9Qk";
+  const pemLine = "7" + "Q".repeat(62);
+  const pem = ["-----BEGIN " + "RSA PRIVATE KEY-----", pemLine, pemLine, "-----END " + "RSA PRIVATE KEY-----"].join("\n");
+
+  const rows: [string, string, string][] = [
+    ["password next line (flat-first)", "password:\nhunter2", "hunter2"],
+    ["pretty JSON (flat-first)", `"password":\n"${v}"`, v],
+    ["flag on next line (flat-first)", `--password\n${v}`, v],
+    ["secret table (redact-first)", "| user | password |\n|---|---|\n| alice | hunter2secret |", "hunter2secret"],
+    ["YAML list (redact-first)", `password:\n- "${v}"`, v],
+    ["PEM (redact-first)", pem, pemLine],
+  ];
+
+  test.each(rows)("%s hides the secret", (_name, input, secret) => {
+    const r = redactThenFlat(input);
+    expect(r.text).not.toContain(secret);
+    expect(r.text).toContain("[redacted");
+    expect(r.text).not.toMatch(/[\r\n\u2028\u2029]/);
+    expect(r.count).toBeGreaterThan(0);
+  });
+
+  test("pass 2 count is 0 on an already-redacted placeholder", () => {
+    const hidden = redactThenFlat("a [redacted:secret] b");
+    expect(hidden.text).toBe("a [redacted:secret] b");
+    expect(hidden.count).toBe(0);
+  });
+
+  test("a second pass over a two-pass result adds count 0", () => {
+    const once = redactThenFlat("password:\nhunter2");
+    expect(once.text).toBe("password: [redacted:secret]");
+    expect(once.count).toBeGreaterThan(0);
+    const twice = redactThenFlat(once.text);
+    expect(twice.text).toBe(once.text);
+    expect(twice.count).toBe(0);
+  });
+});
+
+describe("every list item under a secret key (S-46 phase 4)", () => {
+  const A = body(12, 41);
+  const B = body(12, 42);
+  const C = body(12, 43);
+  const H = "[redacted:secret]";
+
+  const rows: [string, string, string][] = [
+    ["two bare items", `api_keys:\n  - ${A}\n  - ${B}`, `api_keys:\n  - ${H}\n  - ${H}`],
+    ["three bare items", `password:\n  - ${A}\n  - ${B}\n  - ${C}`, `password:\n  - ${H}\n  - ${H}\n  - ${H}`],
+    ["quoted items", `api_keys:\n  - "${A}"\n  - '${B}'`, `api_keys:\n  - "${H}"\n  - '${H}'`],
+    ["nested deeper items", `secrets:\n  - ${A}\n    - ${B}\n  - ${C}`, `secrets:\n  - ${H}\n    - ${H}\n  - ${H}`],
+    ["CRLF lines", `password:\r\n- ${A}\r\n- ${B}`, `password:\r\n- ${H}\r\n- ${H}`],
+    ["tokens list of token-like values", `tokens:\n  - ${A}\n  - ${B}`, `tokens:\n  - ${H}\n  - ${H}`],
+    ["tokens list, quoted", `tokens:\n  - "${A}"`, `tokens:\n  - "${H}"`],
+    ["items stop at a blank line", `password:\n- ${A}\n\n- ${B}`, `password:\n- ${H}\n\n- ${B}`],
+    ["items stop at a de-indent", `  password:\n    - ${A}\n  - ${B}`, `  password:\n    - ${H}\n  - ${B}`],
+    ["items stop at a non-list line", `password:\n- ${A}\nnote ${B}\n- ${C}`, `password:\n- ${H}\nnote ${B}\n- ${C}`],
+    ["prose item between secrets", `api_keys:\n- ${A}\n- see the docs\n- ${B}`, `api_keys:\n- ${H}\n- see the docs\n- ${H}`],
+  ];
+  for (const [name, input, want] of rows) {
+    test(name, () => {
+      expect(redact(input).text).toBe(want);
+    });
+  }
+
+  const roundOne: [string, string, string][] = [
+    ["R1 trailing spaces", `api_keys:\n  - ${A}  \n  - ${B}\t`, `api_keys:\n  - ${H}  \n  - ${H}\t`],
+    ["R1 trailing YAML comment", `api_keys:\n  - ${A} # prod\n  - ${B}`, `api_keys:\n  - ${H} # prod\n  - ${H}`],
+    ["R2 mapping item with the value below", `secrets:\n  - client_secret:\n      ${A}`, `secrets:\n  - client_secret:\n      ${H}`],
+    ["R3 tab-indented item after spaces", `password:\n  - ${A}\n\t- ${B}`, `password:\n  - ${H}\n\t- ${H}`],
+    ["R4 star bullet", `password:\n* ${A}`, `password:\n* ${H}`],
+    ["R4 dash without space, strict value", `api_keys:\n- ${A}\n-${B}`, `api_keys:\n- ${H}\n-${H}`],
+  ];
+  for (const [name, input, want] of roundOne) {
+    test(name, () => {
+      expect(redact(input).text).toBe(want);
+    });
+  }
+
+  const benign: [string, string][] = [
+    ["prose-preceded bullets", "Reset password:\n- click save\n- open settings"],
+    ["tokens of lexer words", "tokens:\n  - identifier\n  - keyword\n  - Number1"],
+    ["tokens of CSS words", "tokens:\n  - color-primary\n  - spacing-large"],
+    ["prose before tokens key", "The tokens:\n- " + body(12, 44)],
+    ["a blank line before the list", "password:\n\n- " + body(12, 45)],
+  ];
+  for (const [name, input] of benign) {
+    test(`benign: ${name}`, () => {
+      expect(redact(input).text).toBe(input);
+    });
+  }
+});
+
+describe("vertical tab, form feed and NEL count as line breaks (S-46 review)", () => {
+  for (const br of ["\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+    test(`password:${JSON.stringify(br)}value`, () => {
+      const v = body(12, 61);
+      for (const fn of [redactThenFlat, redactKeepBreaks]) {
+        expect(fn(`password:${br}${v}`).text).not.toContain(v);
+      }
+    });
+  }
 });

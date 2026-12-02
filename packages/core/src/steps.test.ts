@@ -510,5 +510,21 @@ describe("oneLine", () => {
     expect(oneLine("hello world", 5)).toBe("hello");
     expect(oneLine("hello world", 6)).toBe("hello");
   });
+
+  test("a multi-line secret is redacted before flattening", () => {
+    expect(oneLine("password:\nhunter2", 200)).toBe("password: [redacted:secret]");
+  });
+
+  test("a flat-first shape is redacted before a mid-secret cut", () => {
+    const secret = "Hunter2" + "Xyz9Qk";
+    const input = `"password":\n"${secret} and more secret text here"`;
+    const flat = `"password": "${secret} and more secret text here"`;
+    const max = flat.indexOf("secret text") + 3;
+    expect(max).toBeGreaterThan(flat.indexOf(secret));
+    expect(max).toBeLessThan(flat.length);
+    const got = oneLine(input, max);
+    expect(got).not.toContain(secret);
+    expect(got).toContain("[redacted");
+  });
 });
 

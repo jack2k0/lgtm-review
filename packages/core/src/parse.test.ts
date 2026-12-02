@@ -320,6 +320,13 @@ describe("slash command prompts", () => {
     expect(texts([prompt([{ type: "text", text: "<command-name>/review</command-name>" }])])).toEqual(["/review"]);
   });
 
+  test("slash args with a multi-line secret are redacted before flattening", () => {
+    expect(texts([cmd("review", "password:\nhunter2")])).toEqual(["/review password: [redacted:secret]"]);
+    const v = "Hunter2" + "Xyz9Qk";
+    expect(texts([cmd("review", `--password\n${v}`)])[0]).not.toContain(v);
+    expect(texts([cmd("review", `--password\n${v}`)])[0]).toBe(`/review --password [redacted:secret]`);
+  });
+
   test("args whose closing tag ends just before the 4000-character input cap are kept", () => {
     const head = "<command-name>/review</command-name>\n<command-args>";
     const tail = "</command-args>";
@@ -400,6 +407,13 @@ describe("result tail", () => {
     expect(long.tail).toBe(text.slice(-4096));
     expect(long.tail).not.toContain("hunter2xyz");
     expect(long.tailLead).toContain("hunter2xyz");
+  });
+});
+
+describe("tool-call hints", () => {
+  test("a multi-line secret in description is redacted before flattening", () => {
+    const { events } = parseLines([toolUse("g1", "Grep", { description: "password:\nhunter2" })], { detail: true });
+    expect(events[0]).toMatchObject({ type: "tool_use", input: { hint: "password: [redacted:secret]" } });
   });
 });
 

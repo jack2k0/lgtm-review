@@ -214,6 +214,39 @@ describe("session fields", () => {
     expect(analyzeSession([prompt("x")], { title: "T", sessionId: "S" })).toMatchObject({ title: "T", sessionId: "S" });
   });
 
+  test("opts.title with a multi-line secret is redacted and flattened", () => {
+    const a = analyzeSession([prompt("x")], { title: "password:\nhunter2" });
+    expect(a.title).toBe("password: [redacted:secret]");
+  });
+
+  test("meta.title with a multi-line secret is redacted and flattened", () => {
+    const a = analyzeSession([
+      JSON.stringify({
+        type: "ai-title",
+        aiTitle: "password:\nhunter2",
+        uuid: "00000000-0000-4000-8000-000000000099",
+        sessionId: "00000000-0000-4000-8000-000000000001",
+        timestamp: "2026-01-01T00:00:01.000Z",
+        cwd: "/home/user/project",
+        gitBranch: "main",
+      }),
+      prompt("hello"),
+    ]);
+    expect(a.title).toBe("password: [redacted:secret]");
+  });
+
+  test("a PEM longer than 200 chars in PromptAnalysis.text does not leak in the title", () => {
+    const chunk = "7" + "Q".repeat(62);
+    const pem = ["-----BEGIN " + "RSA PRIVATE KEY-----", chunk, chunk, chunk, "-----END " + "RSA PRIVATE KEY-----"].join("\n");
+    expect(pem.length).toBeGreaterThan(200);
+    const a = analyzeSession([prompt(pem)]);
+    expect(a.prompts[0]!.text.length).toBeLessThanOrEqual(200);
+    expect(a.title).not.toContain("BEGIN");
+    expect(a.title).not.toContain(chunk);
+    expect(a.title).toContain("[redacted");
+    expect(a.title).not.toMatch(/[\r\n]/);
+  });
+
   test("unknown branch and empty session", () => {
     const a = analyzeSession([]);
     expect(a).toEqual({ sessionId: "unknown", title: "", branch: "unknown", startedAt: null, prompts: [], warnings: [] });

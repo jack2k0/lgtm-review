@@ -1,5 +1,5 @@
 import { inheritedInfo, inheritedOthers } from "./format.js";
-import { cutForDisplay, needsAttention, redact as coreRedact } from "@lgtm/core";
+import { cutForDisplay, needsAttention, redact as coreRedact, redactThenFlat } from "@lgtm/core";
 import type { Hint, PromptAnalysis, RedactOptions, Recommendation, SessionAnalysis, Status } from "@lgtm/core";
 import { stripDroppedControls } from "./export-html.js";
 import { osUsernames } from "./export.js";
@@ -19,14 +19,23 @@ export const TITLE_MAX = 80;
 const REC_LABEL: Record<Recommendation, string> = { skim: "Skim", "read-flagged": "Read flagged", "read-all": "Read all" };
 const STATUS_ORDER: Status[] = ["checked", "unchecked", "failing", "no-changes"];
 
-/** Replaces secrets, user names, and repo paths using the core redactor. */
-export function redact(s: string, opts: RedactOptions = {}): string {
-  const stripped = stripDroppedControls(s);
-  const options: RedactOptions = {
+function redactOptions(opts: RedactOptions = {}): RedactOptions {
+  return {
     ...opts,
     usernames: opts.usernames ?? osUsernames(),
   };
-  return stripped === "" ? "" : coreRedact(stripped, options).text;
+}
+
+/** Replaces secrets, user names, and repo paths using the core redactor. */
+export function redact(s: string, opts: RedactOptions = {}): string {
+  const stripped = stripDroppedControls(s);
+  return stripped === "" ? "" : coreRedact(stripped, redactOptions(opts)).text;
+}
+
+/** Two-pass flatten: redact, collapse whitespace, redact again. Cuts happen after this. */
+function redFlat(s: string, opts: RedactOptions = {}): string {
+  const stripped = stripDroppedControls(s);
+  return stripped === "" ? "" : redactThenFlat(stripped, redactOptions(opts)).text;
 }
 
 function flat(s: string): string {
@@ -64,8 +73,7 @@ function relPath(path: string, root: string | undefined): string {
 
 /** Prompt title for the summary: one line, redacted, at most 80 characters, escaped; "Prompt N" without titles or text. */
 export function summaryTitle(text: string, index: number, titles: boolean, opts?: SummaryOptions): string {
-  const red = (s: string) => redact(s, { repoDir: opts?.root, usernames: opts?.usernames });
-  const t = titles ? shorten(red(flat(text)), TITLE_MAX) : "";
+  const t = titles ? shorten(redFlat(text, { repoDir: opts?.root, usernames: opts?.usernames }), TITLE_MAX) : "";
   return t === "" ? `Prompt ${index + 1}` : mdText(t);
 }
 
@@ -77,15 +85,15 @@ function promptHeading(p: PromptAnalysis, titles: boolean, opts?: SummaryOptions
 
 /** Why a prompt is not "checked", without any command output: a failing check keeps only `<command> failed`. */
 export function summaryReason(p: Pick<PromptAnalysis, "status" | "reason">, opts?: SummaryOptions): string {
-  const red = (s: string) => redact(s, { repoDir: opts?.root, usernames: opts?.usernames });
+  const optsRedact = { repoDir: opts?.root, usernames: opts?.usernames };
   if (p.status === "failing") {
     const m = /^([\s\S]*?) failed(?:: |\s*\(exit|$)/.exec(p.reason);
-    const label = m ? shorten(red(flat(m[1]!)), 60) : "";
+    const label = m ? shorten(redFlat(m[1]!, optsRedact), 60) : "";
     return label === "" ? "check failed" : `${label} failed`;
   }
   // The "not analysed" hedge is dropped (as before); "transcript truncated" and "by subagent" stay in the reason.
   const r = p.reason.replace(/;\s*subagent activity not analysed(?: \(depth > 3\))?/g, "");
-  return shorten(red(flat(r)), 120);
+  return shorten(redFlat(r, optsRedact), 120);
 }
 
 function totals(p: PromptAnalysis): { added: number; removed: number } {
@@ -142,7 +150,7 @@ export function formatSummary(s: SessionAnalysis, opts: SummaryOptions): string 
   const red = (text: string): string =>
     redact(text, { repoDir: opts.root, usernames: opts.usernames });
   const out: string[] = [];
-  const title = opts.titles ? shorten(red(flat(s.title)), TITLE_MAX) : "";
+  const title = opts.titles ? shorten(redFlat(s.title, { repoDir: opts.root, usernames: opts.usernames }), TITLE_MAX) : "";
   out.push(title === "" ? "# Review summary" : `# Review summary: ${mdText(title)}`, "");
   const date = s.startedAt && /^\d{4}-\d{2}-\d{2}/.test(s.startedAt) ? s.startedAt.slice(0, 10) : "unknown date";
   out.push(`Branch: ${mdCode(red(s.branch))} · Date: ${date} · Session: ${mdCode(red(s.sessionId.slice(0, 8)))}`, "");

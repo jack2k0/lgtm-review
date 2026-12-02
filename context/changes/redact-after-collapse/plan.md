@@ -34,6 +34,8 @@ Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 5 findings folde
 **Files**: `packages/cli/src/summary.ts` (4 sites), `packages/cli/src/format.ts` (~127, ~132), `packages/cli/src/export-html.ts` (~130; its `(N redactions)` count must not double-count), `packages/core/src/llm-input.ts` only if its normalisation collapses newlines before redaction (verify first and report), `failureExcerpt` consumers (`steps.ts:118`) traced, their tests.
 **Tests**: a multi-line secret in the first prompt does not leak in `formatSummary` (titles on/off), `formatText`, `--json`, `renderExport`.
 
+**Deviation (phase 3, orchestrator 2026-12-02):** `redactAnalysis` (`--json`) keeps line breaks: use `redact(x)`; only when `redactThenFlat(x)` finds more secrets than `redact(x)` (higher count) use the flattened two-pass result (fail closed). A heredoc command in `--json` keeps its newlines; pretty JSON `"password":\n"V"` in a `--json` field is still redacted. Helper: `redactKeepBreaks` in `redact.ts`, also used by HTML export `t()` and `condenseForTitle` so flatten-first shapes do not leak there.
+
 ## Phase 3: multi-line corpus
 
 **Files**: new `packages/cli/src/redact-multiline-corpus.test.ts` (research §5: shapes × contexts × outputs, `leaks()` with MIN_LEAK 8, positive control, idempotence, `condenseForTitle` for the LLM input).
@@ -67,26 +69,26 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate
 
 ### Phase 2: renderers
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass
+- [x] 2.2 pnpm check and gate
 
 ### Phase 3: multi-line corpus
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass
+- [x] 3.2 pnpm check and gate
 
 ### Phase 4: list items under a secret key
 
 #### Automated
 
-- [ ] 4.1 New tests fail on the old code and pass
-- [ ] 4.2 pnpm check and gate
+- [x] 4.1 New tests fail on the old code and pass
+- [x] 4.2 pnpm check and gate

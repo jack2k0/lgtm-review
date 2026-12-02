@@ -1,4 +1,4 @@
-import { cutForDisplay } from "./redact.js";
+import { cutForDisplay, flatRedacted } from "./redact.js";
 import type { Action, Step, StepCheck } from "./schema.js";
 import { actionIntervals, unionMs, type Interval, type Phase } from "./timing.js";
 
@@ -69,8 +69,7 @@ export interface ActionRec {
 }
 
 export function oneLine(s: string, max: number): string {
-  const t = s.replace(/\s+/g, " ").trim();
-  return cutForDisplay(t, max, "", Infinity);
+  return cutForDisplay(flatRedacted(s), max, "", Infinity);
 }
 
 export function relPath(path: string, cwd: string | null): string {
