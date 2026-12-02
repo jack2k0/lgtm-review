@@ -78,11 +78,15 @@ interface FileTouch {
 
 interface EditRec {
   /**
-   * Coverage position. An edit-tool call (Edit, Write, MultiEdit, NotebookEdit) uses its tool_use (launch) seq.
-   * A shell edit uses the result seq, re-based around the check's launch when the same command carries a check:
-   * half a step before that launch when the check ran on it, half a step after the result otherwise.
+   * Position in the event stream when the edit result arrived. An edit in the same command as a check is
+   * ordered by segment: half a step before the result when the check ran on it, half a step after otherwise.
    */
   seq: number;
+  /**
+   * Event-stream position of the edit's tool_use (launch). A shell edit in the same command as a check is
+   * ordered around that check's launch: half a step before it, equal to it (unknown), or half a step after.
+   */
+  useSeq: number;
   files: FileTouch[];
   /** Produced by a command whose only mutating segments are git operations: never changes the status. */
   gitOp: boolean;
@@ -102,8 +106,9 @@ interface CheckRec {
   resultSeq: number;
   /**
    * Position up to which the check's outcome covers the edits: an edit with a greater `seq` is not covered.
-   * The launch position (`useSeq`) for every check, so an edit made while the check was running stays uncovered.
-   * `resultSeq` is the completion position.
+   * Foreground checks: the result position. Background checks: the position of the launch (`useSeq`), so an edit
+   * made while the check was running stays uncovered. An edit is covered only when this is greater than the
+   * edit's result seq and `useSeq` is greater than the edit's launch seq.
    */
   coveredSeq: number;
   completed: boolean;
@@ -118,7 +123,7 @@ interface CheckRec {
   /** Exit 130/137/143/144, foreground or from a notification: neither passed nor failed (Q5). Not `stopped`. */
   signalStop: boolean;
   label: string;
-  /** Families the result belongs to (test, typecheck, lint, build, other); the status keeps the latest-launched result of each. */
+  /** Families the result belongs to (test, typecheck, lint, build, other); the status keeps the newest result of each. */
   families: CheckFamily[];
   /** A pass counts for every family (`pnpm check`); a failure is kept under `other` only. */
   aggregate: boolean;
@@ -224,12 +229,16 @@ function lastCheckSeq(p: PromptState): number | null {
 }
 
 function evidenceOf(p: PromptState): EditEvidence[] {
+  let last: CheckRec | null = null;
+  for (const c of p.checks) if (!c.ignored && c.completed && (last === null || c.coveredSeq > last.coveredSeq)) last = c;
   const out: EditEvidence[] = [];
   for (const e of p.edits) {
     if (e.gitOp) continue;
+    // An edit launched after the last completed check is after it even when the result arrived first (R6).
+    const seq = last !== null && last.useSeq < e.useSeq ? Math.max(e.seq, last.coveredSeq + 1) : e.seq;
     for (const t of e.files) {
       if (t.cls === "scratch") continue;
-      out.push({ seq: e.seq, path: t.path, inFix: t.inFix, changed: t.added + t.removed, stats: t.stats });
+      out.push({ seq, path: t.path, inFix: t.inFix, changed: t.added + t.removed, stats: t.stats });
     }
   }
   return out;
@@ -321,10 +330,13 @@ function gitMvDirectoryPaths(items: readonly { t: FileTouch; gitMade: boolean }[
 }
 
 /** Sequence number of an edit made in the same command as a check, ordered by segment. */
-function orderedSeq(seq: number, order: "before-check" | "after-check" | "unknown", launchSeq?: number): number {
-  if (order === "after-check") return seq + 0.5;
-  const base = launchSeq ?? seq;
-  return order === "before-check" ? base - 0.5 : base;
+function orderedSeq(seq: number, order: "before-check" | "after-check" | "unknown"): number {
+  return order === "before-check" ? seq - 0.5 : order === "after-check" ? seq + 0.5 : seq;
+}
+
+/** True when the check's result covers the edit's result and the check launched after the edit launched. */
+function coversEdit(c: Pick<CheckRec, "coveredSeq" | "useSeq">, seq: number, useSeq: number): boolean {
+  return c.coveredSeq > seq && c.useSeq > useSeq;
 }
 
 function failureOutput(output: string): string {
@@ -421,10 +433,10 @@ function failureReason(c: CheckRec, via: (thread: string) => string): string {
  * The newest failed check whose family has no newer pass, among the covering checks after the last edit (S-38).
  * Each family keeps its newest result; a pass of an aggregate counts for every family, its failure only for `other`.
  */
-function hiddenFailure(completed: readonly CheckRec[], lastEdit: number): CheckRec | null {
+function hiddenFailure(completed: readonly CheckRec[], lastEdit: number, lastEditUse: number): CheckRec | null {
   const newest = new Map<CheckFamily, CheckRec>();
   const ordered = completed
-    .filter((c) => c.coveredSeq > lastEdit)
+    .filter((c) => coversEdit(c, lastEdit, lastEditUse))
     .sort((a, b) => a.coveredSeq - b.coveredSeq || a.resultSeq - b.resultSeq);
   for (const c of ordered) {
     const families: readonly CheckFamily[] = c.aggregate && !checkFailed(c) ? CHECK_FAMILIES : c.families;
@@ -452,6 +464,7 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
     return { status: "no-changes", reason: `no code edits (${what})`, outOfScope: new Map() };
   }
   const lastEdit = edits.reduce((m, e) => Math.max(m, e.seq), -1);
+  const lastEditUse = edits.reduce((m, e) => Math.max(m, e.useSeq), -1);
   // An unobserved result (trailing `&`, hidden output behind a masked exit, count-only pipe) is not an outcome: the check does not count.
   const real = p.checks.filter((c) => !c.ignored);
   // An agent-worktree check that passed but covers none of the edited files proves nothing about them.
@@ -482,7 +495,7 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
   const incomplete = real.filter(
     (c) => !c.completed && !c.stopped && !c.signalStop && c.useSeq > lastEdit && (lastCompleted === null || c.useSeq > lastCompleted.resultSeq),
   );
-  const passCovers = lastCompleted !== null && lastCompleted.coveredSeq > lastEdit && lastCompleted.exit === 0 && !lastCompleted.masked;
+  const passCovers = lastCompleted !== null && coversEdit(lastCompleted, lastEdit, lastEditUse) && lastCompleted.exit === 0 && !lastCompleted.masked;
   const bgQuiet = incomplete.length > 0 && incomplete.every((c) => c.background) && passCovers;
   if (incomplete.length > 0 && !bgQuiet) return { status: "unchecked", reason: "check did not complete", outOfScope: new Map() };
   // A check whose result was not observed, run after the last result, leaves the status open like an incomplete one.
@@ -491,30 +504,37 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
     return { status: "unchecked", reason: "check did not complete", outOfScope: new Map() };
   }
 
-  if (lastCompleted !== null && lastCompleted.coveredSeq > lastEdit) {
+  if (lastCompleted !== null && coversEdit(lastCompleted, lastEdit, lastEditUse)) {
     if (checkFailed(lastCompleted)) return { status: "failing", reason: failureReason(lastCompleted, via), outOfScope: new Map() };
     if (lastCompleted.exit === 0) {
       // A later pass of another family does not clear a failure: the newest result of every family counts.
-      const hidden = hiddenFailure(completed, lastEdit);
+      const hidden = hiddenFailure(completed, lastEdit, lastEditUse);
       if (hidden !== null) {
         return { status: "failing", reason: `${failureReason(hidden, via)} (not cleared by the later ${lastCompleted.label} pass)`, outOfScope: new Map() };
       }
       const note = lastCompleted.probe ? " (edits may have been reverted)" : lastCompleted.unreliable ? " (exit code not verified)" : "";
-      const docsAfter = p.edits.filter((e) => e.doc && !e.gitOp && e.seq > lastCompleted.coveredSeq).length;
-      const nonCodeAfter = p.edits.filter((e) => !e.gitOp && (e.doc || e.scratch) && e.seq > lastCompleted.coveredSeq).length;
-      // Every code file is checked against the passing checks that launched after its last edit (D5).
-      const files = new Map<string, number>();
+      const docsAfter = p.edits.filter((e) => e.doc && !e.gitOp && (e.seq > lastCompleted.coveredSeq || e.useSeq > lastCompleted.useSeq)).length;
+      const nonCodeAfter = p.edits.filter((e) => !e.gitOp && (e.doc || e.scratch) && (e.seq > lastCompleted.coveredSeq || e.useSeq > lastCompleted.useSeq)).length;
+      // Every code file is checked against the passing checks that finished after its last edit and launched after it (D5).
+      const files = new Map<string, { lastSeq: number; lastUseSeq: number }>();
       for (const e of edits) {
         for (const f of e.files) {
           if (f.cls !== "code") continue;
           const seen = files.get(f.path);
-          if (seen === undefined || e.seq > seen) files.set(f.path, e.seq);
+          if (seen === undefined || e.seq > seen.lastSeq) files.set(f.path, { lastSeq: e.seq, lastUseSeq: e.useSeq });
         }
       }
-      const gaps = scopeGaps(
-        [...files].map(([path, lastSeq]) => ({ path, lastSeq })),
-        completed.map((c) => ({ coveredSeq: c.coveredSeq, passed: c.exit === 0 && !c.masked, scope: c.scope, reverted: c.reverted })),
-      );
+      const gaps: string[] = [];
+      for (const [path, rec] of files) {
+        gaps.push(
+          ...scopeGaps(
+            [{ path, lastSeq: rec.lastSeq }],
+            completed
+              .filter((c) => c.useSeq > rec.lastUseSeq)
+              .map((c) => ({ coveredSeq: c.coveredSeq, passed: c.exit === 0 && !c.masked, scope: c.scope, reverted: c.reverted })),
+          ),
+        );
+      }
       const outOfScope = new Map<string, string>();
       let scopeNote = "";
       if (gaps.length > 0) {
@@ -536,7 +556,7 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
           (c) =>
             checkFailed(c) &&
             c.scope === null &&
-            c.coveredSeq > lastEdit &&
+            coversEdit(c, lastEdit, lastEditUse) &&
             c.coveredSeq < lastCompleted.coveredSeq &&
             c.families.some((f) => (lastCompleted.aggregate ? true : lastCompleted.families.includes(f))),
         );
@@ -557,7 +577,7 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
   if (real.some((c) => c.signalStop && c.useSeq > lastEdit)) return { status: "unchecked", reason: "check did not complete", outOfScope: new Map() };
   if (real.some((c) => c.stopped && c.useSeq > lastEdit)) return { status: "unchecked", reason: "check stopped", outOfScope: new Map() };
   if (lastCompleted === null) return { status: "unchecked", reason: "no checks ran", outOfScope: new Map() };
-  const afterEdits = edits.filter((e) => e.seq > lastCompleted.coveredSeq);
+  const afterEdits = edits.filter((e) => e.seq > lastCompleted.coveredSeq || e.useSeq > lastCompleted.useSeq);
   if (afterEdits.length === 0) return { status: "unchecked", reason: "edit in the same command as the last check", outOfScope: new Map() };
   const latest = afterEdits.reduce((m, e) => (e.seq > m.seq ? e : m));
   return { status: "unchecked", reason: `${plural(afterEdits.length, "edit")} after last check${via(latest.thread)}`, outOfScope: new Map() };
@@ -846,6 +866,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.completed = true;
               use.check.exit = ev.exitCode;
               use.check.resultSeq = seq;
+              use.check.coveredSeq = seq;
               use.check.output = ev.text;
               setFailing(use.prompt, use.thread, ev.exitCode !== 0);
             }
@@ -853,6 +874,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             use.check.completed = true;
             use.check.exit = 0;
             use.check.resultSeq = seq;
+            use.check.coveredSeq = seq;
             if (use.check.skippedOnPass || use.check.neverRan) {
               // `A || T` on exit 0: T cannot have failed (that would be non-zero). `false && T` never ran.
               use.check.completed = false;
@@ -981,11 +1003,12 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             if (groups.some((g) => !g.gitOp)) use.prompt.shellHeuristic = true;
           }
           for (const g of groups) {
-            const seqAt = g.gitOp
-              ? seq
-              : orderedSeq(seq, sm.order, use.check && !use.check.ignored ? use.check.useSeq : undefined);
+            const seqAt = g.gitOp ? seq : orderedSeq(seq, sm.order);
+            const useAt = g.gitOp
+              ? use.useSeq
+              : orderedSeq(use.check && !use.check.ignored ? use.check.useSeq : use.useSeq, sm.order);
             const doc = g.files.every((t) => isDocPath(t.path));
-            const rec: EditRec = { seq: seqAt, files: g.files, gitOp: g.gitOp, doc, scratch: !doc && g.files.every((t) => t.cls !== "code"), thread: use.thread, cwd: null };
+            const rec: EditRec = { seq: seqAt, useSeq: useAt, files: g.files, gitOp: g.gitOp, doc, scratch: !doc && g.files.every((t) => t.cls !== "code"), thread: use.thread, cwd: null };
             use.prompt.edits.push(rec);
             noteEdit(use.prompt, rec);
           }
@@ -993,7 +1016,8 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         if (groups.length === 0 && touches.length > 0) {
           const doc = touches.every((t) => isDocPath(t.path));
           const rec: EditRec = {
-            seq: EDIT_TOOLS.has(use.name) ? use.useSeq : seq,
+            seq,
+            useSeq: use.useSeq,
             files: touches,
             gitOp: false,
             doc,

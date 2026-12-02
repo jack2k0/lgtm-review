@@ -2127,7 +2127,7 @@ describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
     expect(one(lines)).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
   });
 
-  test("parallel blocks: edit tool_use before check tool_use is checked", () => {
+  test("parallel blocks: edit result before check result with edit launched first is checked", () => {
     const lines = [
       prompt("q"),
       parallelUse(editBlock("e1"), checkBlock("b1")),
@@ -2137,17 +2137,17 @@ describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
     expect(one(lines)).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
   });
 
-  test("parallel blocks: edit tool_use first, check result before edit result is checked", () => {
+  test("parallel blocks: edit result after check result is unchecked", () => {
     const lines = [
       prompt("q"),
       parallelUse(editBlock("e1"), checkBlock("b1")),
       toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
       toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]) }),
     ];
-    expect(one(lines)).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+    expect(one(lines)).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
   });
 
-  test("parallel blocks: check tool_use before edit tool_use is unchecked", () => {
+  test("parallel blocks: check launched before edit launch is unchecked", () => {
     const lines = [
       prompt("q"),
       parallelUse(checkBlock("b1"), editBlock("e1")),
@@ -2224,7 +2224,7 @@ describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
     });
   });
 
-  test("Q-A: later-launched pass of the same family decides over an earlier-launched late fail", () => {
+  test("Q-A: later-finishing fail of the same family decides (ordering as on main)", () => {
     const lines = [
       prompt("q"),
       ...edit("e1"),
@@ -2233,7 +2233,7 @@ describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
       toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
       toolResult("a1", "Exit code 1\nfail", { isError: true }),
     ];
-    expect(one(lines)).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+    expect(one(lines)).toMatchObject({ status: "failing", reason: "pnpm test failed: fail" });
   });
 
   test("subagent edit during a parent check is unchecked", () => {
