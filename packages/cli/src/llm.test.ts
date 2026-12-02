@@ -1099,3 +1099,92 @@ describe("createTitler", () => {
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
   });
 });
+
+describe("title cache dir inside forbidden roots", () => {
+  const temps: string[] = [];
+  const closers: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const c of closers.splice(0)) await c();
+    for (const t of temps.splice(0)) rmSync(t, { recursive: true, force: true });
+  });
+  function scratch(): string {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-cache-forbid-")));
+    temps.push(d);
+    return d;
+  }
+
+  test("resolveTitleCacheDir refuses <repo>/..cache", () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    mkdirSync(repo);
+    const got = resolveTitleCacheDir(join(repo, "..cache"), join(tmp, "p"), join(tmp, "a"), [repo]);
+    expect(got).toEqual({ error: expect.stringContaining("inside the repository") });
+  });
+
+  test("resolveTitleCacheDir refuses (does not throw) when the path cannot be resolved", () => {
+    const tmp = scratch();
+    symlinkSync(join(tmp, "b"), join(tmp, "a"));
+    symlinkSync(join(tmp, "a"), join(tmp, "b"));
+    const got = resolveTitleCacheDir(join(tmp, "a", "c"), join(tmp, "p"), join(tmp, "a2"), [join(tmp, "repo")]);
+    expect("error" in got).toBe(true);
+  });
+
+  test("CLI: --llm-cache-dir <repo>/..cache exits 1 and is not created", () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    const projects = join(tmp, "projects");
+    const archive = join(tmp, "archive");
+    const home = join(tmp, "home");
+    for (const d of [repo, projects, archive, home]) mkdirSync(d);
+    const r = run(
+      ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-open", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", join(repo, "..cache")],
+      { HOME: home },
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("inside the repository");
+    expect(existsSync(join(repo, "..cache"))).toBe(false);
+  });
+
+  async function runTitler(cacheDir: string, forbiddenDirs: string[]): Promise<{ warnings: string }> {
+    const f = await startFake("127.0.0.1", (_hit, res) => ok(res));
+    closers.push(() => f.close());
+    const warns: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    const t = createTitler({ endpoint: mustUrl(`http://127.0.0.1:${f.port}/v1`), model: "qwen3:4b", cacheDir, timeoutMs: 2000, forbiddenDirs });
+    t.enqueue("s", "1", [0], async () => ({ input: "Fix the add function", redact: {} }));
+    await t.settled();
+    expect(t.view("s").titles["0"]).toBe("Shipped the parser");
+    return { warnings: warns.join("\n") };
+  }
+
+  test("a cache dir reached through a symlink into the repo is not created; a warning, titles still work", async () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, "inner"), { recursive: true });
+    symlinkSync(join(repo, "inner"), join(tmp, "link"));
+    const { warnings } = await runTitler(join(tmp, "link", "cache"), [repo]);
+    expect(readdirSync(join(repo, "inner"))).toEqual([]);
+    expect(warnings).toContain("cache");
+  });
+
+  test("an existing cache dir that really sits in the repo, projects dir or archive root is not written", async () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    const projects = join(tmp, "projects");
+    const archive = join(tmp, "archive");
+    for (const base of [repo, projects, archive]) {
+      mkdirSync(join(base, "inner", "cache"), { recursive: true });
+      symlinkSync(join(base, "inner"), join(tmp, `link-${base.slice(tmp.length + 1)}`));
+      await runTitler(join(tmp, `link-${base.slice(tmp.length + 1)}`, "cache"), [repo, projects, archive]);
+      expect(readdirSync(join(base, "inner", "cache"))).toEqual([]);
+    }
+  });
+
+  test("a cache dir outside every forbidden root still works", async () => {
+    const tmp = scratch();
+    const cache = join(tmp, "titles");
+    await runTitler(cache, [join(tmp, "repo")]);
+    expect(readdirSync(cache).length).toBe(1);
+  });
+});

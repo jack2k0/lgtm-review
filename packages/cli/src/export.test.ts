@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -177,5 +178,24 @@ describe("exportDate: SOURCE_DATE_EPOCH", () => {
 
   test("unset gives today's date", () => {
     expectToday({});
+  });
+});
+
+describe("runExport file mode", () => {
+  test("the export is written 0644 under umask 0, with and without --force", async () => {
+    const old = process.umask(0);
+    try {
+      const out = join(tmp, "mode-fresh.html");
+      expect(await runExport(cmd(out))).toBe(0);
+      expect(statSync(out).mode & 0o777).toBe(0o644);
+
+      const forced = join(tmp, "mode-forced.html");
+      writeFileSync(forced, "old", { mode: 0o666 });
+      expect(await runExport(cmd(forced, { force: true }))).toBe(0);
+      expect(statSync(forced).mode & 0o777).toBe(0o644);
+      expect(readdirSync(tmp).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    } finally {
+      process.umask(old);
+    }
   });
 });

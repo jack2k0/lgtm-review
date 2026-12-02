@@ -1,25 +1,30 @@
 import { realpathSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-/** Real path of `p`; when it does not exist yet, the real path of its nearest existing parent plus the rest. */
+/**
+ * Real path of `p`; when it does not exist yet, the real path of its nearest existing parent plus the rest.
+ * Fails closed: only a missing component (ENOENT) is walked past; any other error (EACCES, ELOOP, ENOTDIR, ...)
+ * is rethrown, and so is a miss at the filesystem root. Callers must handle the throw and refuse.
+ */
 export function realResolve(p: string): string {
   let cur = resolve(p);
   const rest: string[] = [];
   for (;;) {
     try {
-      return join(realpathSync(cur), ...rest.reverse());
-    } catch {
+      return join(realpathSync.native(cur), ...rest.reverse());
+    } catch (err) {
       const parent = dirname(cur);
-      if (parent === cur) return resolve(p);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" || parent === cur) throw err;
       rest.push(basename(cur));
       cur = parent;
     }
   }
 }
 
+/** True when `child` is `parent` itself or sits below it; a child named `..foo` still sits below it. */
 export function isInside(child: string, parent: string): boolean {
   const rel = relative(parent, child);
-  return rel === "" || (!rel.startsWith("..") && !rel.startsWith("/") && !/^[A-Za-z]:/.test(rel));
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || /^[A-Za-z]:/.test(rel));
 }
 
 const physicalCache = new Map<string, readonly string[]>();
@@ -37,7 +42,12 @@ export function repoDirOpts(...dirs: ReadonlyArray<string | undefined>): { repoD
     all.add(d);
     let phys = physicalCache.get(d);
     if (phys === undefined) {
-      const real = realResolve(d);
+      let real = d;
+      try {
+        real = realResolve(d);
+      } catch {
+        // unresolvable: only the given spelling is redacted
+      }
       phys = real === d ? [] : [real];
       physicalCache.set(d, phys);
     }

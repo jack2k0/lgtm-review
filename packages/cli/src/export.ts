@@ -1,12 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { chmod, link, lstat, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { realpath as realpathCb } from "node:fs";
+import { chmod, link, lstat, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { basename, dirname, join, resolve } from "node:path";
 import { markInherited } from "@lgtm/core";
 import type { Analyzer, FileDiff, RepoScripts, SessionAnalysis } from "@lgtm/core";
 import { analyzeFile, analyzeFileDetail, discoverRootSessions, loadRepoScripts, projectDirFor, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { renderExport, type ExportInput } from "./export-html.js";
-import { repoDirOpts } from "./paths.js";
+import { isInside, repoDirOpts } from "./paths.js";
+
+/** Native realpath: a case-different spelling on a case-insensitive filesystem resolves to the canonical one. */
+const realpath = promisify(realpathCb.native);
 
 /** Total diff text (characters) put into one export; further diffs are left out. */
 export const EXPORT_DIFF_CHARS_MAX = 5 * 1024 * 1024;
@@ -100,12 +105,6 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** True when `path` is `dir` itself or sits below it (both absolute); a child named `..foo` still sits below it. */
-function insideDir(path: string, dir: string): boolean {
-  const rel = relative(dir, path);
-  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
-}
-
 /**
  * The place a write to `path` would land at: the real path of the closest existing ancestor (symlinked directories
  * in the parent chain are followed) with the missing names joined on lexically. An existing `path` resolves to its
@@ -184,7 +183,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
     }
     for (const [dir, what] of storage) {
       const real = await resolveTarget(dir);
-      if (insideDir(target, real)) {
+      if (isInside(target, real)) {
         console.error(`lgtm-review: --out ${out} resolves to ${target}, inside ${real} (${what}); refusing to write there; choose another --out`);
         return 1;
       }

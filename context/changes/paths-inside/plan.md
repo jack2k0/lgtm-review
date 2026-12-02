@@ -49,6 +49,8 @@ schema: no
 4. The archive guard checks every worktree root before any `archiveSessions` call (no partial archive on refusal). Exports: write with `wx`, `chmod 0o600`, then `rename`/`link`; the final file is 0600 under `umask(0)` for both the `--force` and the normal path; re-check the resolved target after any `mkdir`.
 5. Tests also: `realResolve` ELOOP/ENOTDIR; 0600 under umask(0) for both export paths; `isInside` equal path, drive, symlink, case; `cacheRoot` existing-dir, projects-dir and archive-root refusals; multi-worktree archive refusal. (The export `..foo` case already works; dedupe only.)
 
+0600 exports deferred to the owner: e2e.test.ts:268 pins 0644.
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles. See `references/progress-format.md`.
@@ -57,5 +59,5 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate

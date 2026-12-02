@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -271,6 +272,50 @@ describe("--archive refuses unsafe archive dirs", () => {
 
       r = run([...base, "--archive-dir", join(tmp, "ok-archive")]);
       expect(r.status).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("--archive refuses archive dirs inside the repository, '..' names included", () => {
+  test("--archive-dir <repo>/..arch exits 1 and is not created", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-dots-")));
+    try {
+      const repo = join(tmp, "repo");
+      const projectsDir = join(tmp, "projects");
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(projectDirFor(repo, projectsDir), { recursive: true });
+      const r = run(["--archive", "--no-worktrees", "--dir", repo, "--projects-dir", projectsDir, "--archive-dir", join(repo, "..arch")]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("inside the repository");
+      expect(existsSync(join(repo, "..arch"))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("a refusal for one worktree means no worktree is archived", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-wt-")));
+    try {
+      const repo = join(tmp, "repo");
+      const wt = join(tmp, "wt");
+      const projectsDir = join(tmp, "projects");
+      mkdirSync(repo, { recursive: true });
+      const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "init");
+      git("worktree", "add", "-q", wt, "-b", "side");
+      for (const d of [repo, wt]) {
+        mkdirSync(projectDirFor(d, projectsDir), { recursive: true });
+        writeFileSync(join(projectDirFor(d, projectsDir), "11111111-1111-4111-8111-111111111111.jsonl"), "{}\n");
+      }
+      // the archive root sits inside the second worktree only (as a '..' name)
+      const root = join(wt, "..arch");
+      const r = run(["--archive", "--dir", repo, "--projects-dir", projectsDir, "--archive-dir", root]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("inside the repository");
+      expect(existsSync(root)).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

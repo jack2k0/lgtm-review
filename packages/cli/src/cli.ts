@@ -27,10 +27,14 @@ const VERSION = __LGTM_VERSION__;
 
 /** Error text when the archive dir would overlap a repository checkout or the Claude Code projects dir; else null. */
 function unsafeArchiveDir(archiveDir: string, projectsDir: string, repoDirs: readonly string[]): string | null {
-  const arch = realResolve(archiveDir);
-  if (isInside(arch, realResolve(projectsDir))) return `archive dir ${archiveDir} is inside the Claude Code projects dir ${projectsDir}`;
-  for (const d of repoDirs) {
-    if (isInside(arch, realResolve(d))) return `archive dir ${archiveDir} is inside the repository ${d}`;
+  try {
+    const arch = realResolve(archiveDir);
+    if (isInside(arch, realResolve(projectsDir))) return `archive dir ${archiveDir} is inside the Claude Code projects dir ${projectsDir}`;
+    for (const d of repoDirs) {
+      if (isInside(arch, realResolve(d))) return `archive dir ${archiveDir} is inside the repository ${d}`;
+    }
+  } catch (err) {
+    return `cannot check archive dir ${archiveDir} (${(err as NodeJS.ErrnoException).code ?? "error"}); refusing it`;
   }
   return null;
 }
@@ -83,10 +87,10 @@ async function serve(
   roots: SessionRoot[],
   port: number,
   noOpen: boolean,
-  llm?: { endpoint: URL; model: string; cacheDir: string },
+  llm?: { endpoint: URL; model: string; cacheDir: string; forbiddenDirs: readonly string[] },
 ): Promise<number> {
   const webRoot = join(dirname(fileURLToPath(import.meta.url)), "web");
-  const titler = llm === undefined ? undefined : createTitler({ endpoint: llm.endpoint, model: llm.model, cacheDir: llm.cacheDir });
+  const titler = llm === undefined ? undefined : createTitler({ endpoint: llm.endpoint, model: llm.model, cacheDir: llm.cacheDir, forbiddenDirs: llm.forbiddenDirs });
   let running;
   try {
     running = await startServer({
@@ -417,14 +421,14 @@ async function main(): Promise<number> {
   const projectDir = roots[0]!.projectDir;
   const archiveDir = roots[0]!.archiveDir!;
 
-  let llm: { endpoint: URL; model: string; cacheDir: string } | undefined;
+  let llm: { endpoint: URL; model: string; cacheDir: string; forbiddenDirs: readonly string[] } | undefined;
   if (llmEndpoint !== undefined) {
     const resolved = resolveTitleCacheDir(values["llm-cache-dir"] ?? defaultTitleCacheDir(), projectsDir, archiveRoot, roots.map((r) => r.dir));
     if ("error" in resolved) {
       console.error(`lgtm-review: ${resolved.error}; choose another --llm-cache-dir`);
       return 1;
     }
-    llm = { endpoint: llmEndpoint, model: values["llm-model"]!, cacheDir: resolved.dir };
+    llm = { endpoint: llmEndpoint, model: values["llm-model"]!, cacheDir: resolved.dir, forbiddenDirs: [...roots.map((r) => r.dir), projectsDir, archiveRoot] };
   }
 
   if (values.archive) return runArchive(roots, projectsDir);
