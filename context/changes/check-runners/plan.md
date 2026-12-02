@@ -62,29 +62,29 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass — 662b8dd
+- [x] 1.2 pnpm check and gate — 662b8dd
 
 ### Phase 2: tox, nox, mocha, playwright, cypress
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass — 38cf379
+- [x] 2.2 pnpm check and gate — 38cf379
 
 ### Phase 3: rspec, mix, swift, ctest, bazel, phpunit
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass — e8ec3c0
+- [x] 3.2 pnpm check and gate — e8ec3c0
 
 ### Phase 4: README and audit
 
 #### Automated
 
-- [ ] 4.1 pnpm check and gate
+- [x] 4.1 pnpm check and gate
 
 #### Manual
 
-- [ ] 4.2 Orchestrator records the real-log audit
+- [x] 4.2 Orchestrator records the real-log audit

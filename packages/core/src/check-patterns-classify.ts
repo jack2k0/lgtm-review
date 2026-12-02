@@ -35,7 +35,9 @@ const CHECK_SCRIPT_NAMES = new Set(["test", "t", "lint", "typecheck", "check", "
 const MAKE_TARGETS = new Set(["test", "check", "lint", "build"]);
 const JUST_RECIPES = new Set(["test", "check", "lint"]);
 /** Check tools that package managers run directly (`pnpm vitest`, `yarn eslint`, `bun tsc`). */
-export const PM_CHECK_BINS = new Set(["tsc", "vitest", "jest", "eslint", "pytest", "py.test", "mypy", "ruff", "flake8", "golangci-lint", "biome", "bats", "shellcheck", "hadolint"]);
+export const PM_CHECK_BINS = new Set(["tsc", "vitest", "jest", "eslint", "pytest", "py.test", "mypy", "ruff", "flake8", "golangci-lint", "biome", "bats", "shellcheck", "hadolint", "mocha"]);
+/** Tools that package managers run only with a subcommand (`pnpm playwright test`, `yarn cypress run`; not `install` or `open`). */
+export const PM_SUBCOMMAND_BINS = new Set(["playwright", "cypress"]);
 /** Script names that count as checks by name alone (no repo listing needed; sessions often start outside the repo). */
 const SCRIPT_FILE_RE = /(^|\/)(check|test|lint|ci|verify|validate|gate|mutation|smoke)[^/\s]*\.sh$/;
 const LABEL_MAX = 80;
@@ -85,6 +87,7 @@ const SECRET_VALUE_OPTS = new Set([
   "--auth",
   "--credentials",
   "--private-key",
+  "--key", // cypress run --key <record key>
 ]);
 
 export function parseArgs(toks: readonly string[], start: number, valueOpts: ReadonlySet<string>, stopAtPositional = false): ParsedArgs {
@@ -139,6 +142,8 @@ const PREFIXES: RegExp[] = [
   /^(?:npx|bunx)\s+(?:-{1,2}[\w-]+\s+)*/,
   /^pnpm\s+(?:exec|dlx)\s+/,
   /^yarn\s+dlx\s+/,
+  /^(?:[\w.~-]*\/)*bundle\s+exec\s+(?:--keep-file-descriptors\s+)?/,
+  /^hatch\s+run\s+(?:(?:-e|--env)\s+\S+\s+|\+\S+\s+)*(?:[\w.-]+:(?=\S))?/,
 ];
 
 const WORD_RE = /^(?:"[^"]*"|'[^']*'|\S+)/;
@@ -195,14 +200,127 @@ function stripWrapper(s: string): string | null {
   return null;
 }
 
-function walkPrefixes(seg: string): { stripped: string; negated: boolean } {
+/** Container wrapper facts: the wrapped command runs in a container; `whole` when a workdir/project override makes its scope unknown. */
+export interface ContainerInfo {
+  whole: boolean;
+}
+
+const COMPOSE_GLOBAL_VALUE = new Set(["-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--parallel", "-H", "--host", "--context", "-c", "--progress"]);
+const COMPOSE_GLOBAL_FLAGS = new Set(["--compatibility", "--verbose", "--no-ansi", "--all-resources"]);
+const CONTAINER_VALUE_LONG: Record<"exec" | "run", ReadonlySet<string>> = {
+  exec: new Set(["--env", "--user", "--workdir", "--env-file", "--detach-keys", "--index"]),
+  run: new Set(["--env", "--user", "--workdir", "--env-file", "--volume", "--publish", "--name", "--label", "--cap-add", "--cap-drop", "--pull", "--detach-keys"]),
+};
+const CONTAINER_FLAGS_LONG = new Set(["--interactive", "--tty", "--no-TTY", "--privileged", "--rm", "--no-deps", "--build", "--service-ports", "--use-aliases", "--quiet-pull", "--remove-orphans"]);
+const CONTAINER_VALUE_SHORT: Record<"exec" | "run", string> = { exec: "euw", run: "euwvpl" };
+const CONTAINER_FLAGS_SHORT = "itTP";
+
+/**
+ * Strips `docker compose|docker-compose [opts] exec|run [opts] <svc>` and `docker [container] exec [opts] <ctr>`,
+ * then one level of `sh|bash -c "<cmd>"` when the quoted payload is a single command (no unquoted shell operator).
+ * Word by word; anything it does not know (an unknown option, `--help`, `--entrypoint`, `--dry-run`) gives null.
+ */
+function stripContainerWrapper(s: string): { rest: string; info: ContainerInfo } | null {
+  const head = /^(?:docker-compose|docker\s+compose|docker\s+(?:container\s+)?exec)\s+/.exec(s);
+  if (!head) return null;
+  const compose = /compose/.test(head[0]);
+  let rest = s.slice(head[0].length).trimStart();
+  let whole = false;
+  let mode: "exec" | "run" = "exec";
+  if (compose) {
+    for (let guard = 0; ; guard++) {
+      if (guard > 50) return null;
+      const w = nextWord(rest);
+      if (w === null) return null;
+      if (w.word === "exec" || w.word === "run") {
+        mode = w.word;
+        rest = w.rest;
+        break;
+      }
+      const eq = w.word.indexOf("=");
+      const name = w.word.startsWith("--") && eq > 0 ? w.word.slice(0, eq) : w.word;
+      if (COMPOSE_GLOBAL_VALUE.has(name)) {
+        if (name === "-f" || name === "--file" || name === "--project-directory") whole = true;
+        rest = w.rest;
+        if (name === w.word) {
+          const v = nextWord(rest);
+          if (v === null) return null;
+          rest = v.rest;
+        }
+      } else if (COMPOSE_GLOBAL_FLAGS.has(w.word)) rest = w.rest;
+      else return null;
+    }
+  }
+  let serviceSeen = false;
+  for (let guard = 0; guard < 50 && !serviceSeen; guard++) {
+    const w = nextWord(rest);
+    if (w === null) return null;
+    const word = w.word;
+    rest = w.rest;
+    if (word === "--") continue;
+    if (word === "--detach" || word.startsWith("--detach=")) return null; // a detached run exits 0 before the tests finish
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      const name = eq > 0 ? word.slice(0, eq) : word;
+      if (CONTAINER_VALUE_LONG[mode].has(name)) {
+        if (name === "--workdir") whole = true;
+        if (eq < 0) {
+          const v = nextWord(rest);
+          if (v === null) return null;
+          rest = v.rest;
+        }
+      } else if (!CONTAINER_FLAGS_LONG.has(name) || eq > 0) return null;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) {
+      for (let k = 1; k < word.length; k++) {
+        const c = word[k] as string;
+        if (CONTAINER_VALUE_SHORT[mode].includes(c)) {
+          if (c === "w") whole = true;
+          if (k === word.length - 1) {
+            const v = nextWord(rest);
+            if (v === null) return null;
+            rest = v.rest;
+          }
+          break;
+        }
+        if (!CONTAINER_FLAGS_SHORT.includes(c)) return null;
+      }
+      continue;
+    }
+    serviceSeen = true;
+  }
+  if (!serviceSeen || rest === "") return null;
+  return { rest: unwrapShellC(rest), info: { whole } };
+}
+
+/** `sh|bash [-xc] "<cmd>"` with one quoted payload and no unquoted shell operator gives the payload; anything else stays as written. */
+function unwrapShellC(s: string): string {
+  const sh = /^(?:sh|bash)\s+-[a-zA-Z]*c\s+/.exec(s);
+  if (!sh) return s;
+  const w = nextWord(s.slice(sh[0].length));
+  if (w === null || w.rest !== "" || w.word.length < 2 || !/^["']/.test(w.word) || !w.word.endsWith(w.word[0] as string)) return s;
+  const payload = unquote(w.word).trim();
+  const segs = splitSegments(stripHeredocs(payload));
+  if (payload === "" || segs.length !== 1 || (segs[0] as Segment).op !== "") return s;
+  return payload;
+}
+
+function walkPrefixes(seg: string): { stripped: string; negated: boolean; container: ContainerInfo | null } {
   let s = seg.trim();
   let negated = false;
+  let container = null as ContainerInfo | null;
   for (let guard = 0; guard < 20; guard++) {
     let changed = false;
     const wrapped = stripWrapper(s);
     if (wrapped !== null && wrapped !== s) {
       s = wrapped.trimStart();
+      changed = true;
+    }
+    const boxed = stripContainerWrapper(s);
+    if (boxed !== null) {
+      s = boxed.rest.trimStart();
+      container = { whole: (container?.whole ?? false) || boxed.info.whole };
       changed = true;
     }
     // A closed `((...))` arithmetic command is not a `(` subshell prefix (also after `!` was stripped).
@@ -220,11 +338,22 @@ function walkPrefixes(seg: string): { stripped: string; negated: boolean } {
     }
     if (!changed) break;
   }
-  return { stripped: s, negated };
+  return { stripped: s, negated, container };
 }
 
 export function stripPrefixes(seg: string): string {
   return walkPrefixes(seg).stripped;
+}
+
+/** Like `stripPrefixes`, and tells whether a container wrapper (`docker exec`, `docker compose exec|run`) was stripped. */
+export function prefixInfo(seg: string): { stripped: string; container: ContainerInfo | null } {
+  const { stripped, container } = walkPrefixes(seg);
+  return { stripped, container };
+}
+
+/** `yarn workspace <w> <script>`: index of the script word after the two workspace words, or `i` when `toks[i]` is not that form. */
+export function skipYarnWorkspace(pm: string, toks: readonly string[], i: number): number {
+  return pm === "yarn" && toks[i] === "workspace" && toks[i + 1] !== undefined && toks[i + 2] !== undefined ? i + 2 : i;
 }
 
 /** True when the PREFIXES walk of `stripPrefixes` consumed a `!` (`time ! T`, `! time T`, `! FOO=1 T`). */
@@ -310,6 +439,7 @@ function findPackageManagerScript(pm: string, toks: readonly string[]): { script
     }
   };
   skipOptions();
+  i = skipYarnWorkspace(pm, toks, i);
   const word = toks[i];
   if (word === undefined) return null;
   if (word === "run" || word === "run-script") {
@@ -387,7 +517,7 @@ function isUpdateFlag(t: string): boolean {
 function isSnapshotUpdateRun(toks: readonly string[]): boolean {
   if (!toks.some(isUpdateFlag)) return false;
   const head = toks[0] as string;
-  if (head === "vitest" || head === "jest") return true;
+  if (head === "vitest" || head === "jest" || head === "playwright") return true;
   if (!SCRIPT_RUNNERS.has(head)) return false;
   const script = getRunnerScript(toks);
   if (script === null) return false;
@@ -395,11 +525,37 @@ function isSnapshotUpdateRun(toks: readonly string[]): boolean {
   return script === "test" || script.startsWith("test:");
 }
 
+const TOX_VALUE_OPTS = new Set(["-e", "-c", "--conf", "-f", "-x", "--override", "--root", "--workdir", "--work-dir", "--installpkg", "-k", "--skip-env", "--runner", "--discover"]);
+const TOX_NO_RUN_FLAGS = new Set(["-l", "--listenvs", "-a", "--listenvs-all", "--showconfig", "--notest", "--version", "--help"]);
+const TOX_NO_RUN_COMMANDS = new Set(["list", "l", "config", "c", "devenv", "d", "exec", "e", "depends", "de", "quickstart", "q"]);
+const NOX_NO_RUN_FLAGS = new Set(["-l", "--list", "--list-sessions", "--json", "--version", "--help"]);
+const MOCHA_NO_RUN_FLAGS = new Set(["-w", "--watch", "--list-interfaces", "--list-reporters"]);
+
+/** Runners that list, configure or watch instead of running once (`tox -l`, `nox --list`, `mocha -w`, `playwright test --ui`). Arguments after `--` are the tool's own. */
+function isRunnerNoRun(s: string, toks: string[]): boolean {
+  const cut = toks.indexOf("--");
+  const own = cut < 0 ? toks : toks.slice(0, cut);
+  if (/^tox(?:\s|$)/.test(s)) {
+    if (own.slice(1).some((t) => TOX_NO_RUN_FLAGS.has(t))) return true;
+    return TOX_NO_RUN_COMMANDS.has(parseArgs(own, 1, TOX_VALUE_OPTS).pos[0] ?? "");
+  }
+  if (/^nox(?:\s|$)/.test(s)) return own.slice(1).some((t) => NOX_NO_RUN_FLAGS.has(t));
+  if (/^mocha(?:\s|$)/.test(s)) return own.slice(1).some((t) => MOCHA_NO_RUN_FLAGS.has(t) || t.startsWith("--list-"));
+  if (/^playwright\s+test(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "--ui" || t.startsWith("--ui-"));
+  if (/^rspec(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "-v");
+  if (/^swift\s+test\b/.test(s)) return own.slice(2).some((t) => t === "-l" || t === "--list-tests" || t === "--build-tests" || t === "--show-codecov-path") || own[2] === "list";
+  if (/^ctest(?:\s|$)/.test(s)) return own.slice(1).some((t) => t === "-N" || t === "--show-only" || t.startsWith("--show-only=") || t.startsWith("--help"));
+  if (/^(?:bazel|bazelisk)\s/.test(s)) return own.slice(1).includes("--nobuild");
+  if (/^(?:php\s+(?:-\S+\s+)*(?:\S*\/)?)?phpunit(?:\s|$)/.test(s)) return own.slice(1).some((t) => t.startsWith("--list-") || t === "--generate-configuration" || t === "--migrate-configuration" || t === "--check-version");
+  return false;
+}
+
 /** `gh run watch` only fails the command with `--exit-status`; `ruff check --fix` edits files instead of checking. */
 function isExcludedForm(s: string, toks: string[]): boolean {
   if (isScriptAutofix(toks)) return true;
   if (/^cargo\s+clippy\b/.test(s) && toks.includes("--fix")) return true;
   if (isSnapshotUpdateRun(toks)) return true;
+  if (isRunnerNoRun(s, toks)) return true;
   const eslintIdx = toks.indexOf("eslint");
   if (eslintIdx !== -1 && (eslintIdx === 0 || /^(?:pnpm|npm|yarn|bun|npx|bunx)$/.test(toks[0]!))) {
     if (toks.some((t) => t === "--fix" || t.startsWith("--fix=") || t.startsWith("--fix-type"))) return true;
@@ -503,6 +659,7 @@ function matchPackageManager(pm: string, toks: string[], repo: RepoScripts | und
     }
   };
   skipOptions();
+  i = skipYarnWorkspace(pm, toks, i);
   const word = toks[i];
   if (word === undefined) return false;
   if (word === "exec" || word === "dlx") {
@@ -510,7 +667,7 @@ function matchPackageManager(pm: string, toks: string[], repo: RepoScripts | und
     if (toks[i] === "--") i++;
     return matchSegment(toks.slice(i).join(" "), repo);
   }
-  if (pm !== "npm" && PM_CHECK_BINS.has(word) && !repo?.packageScripts.includes(word)) return matchSegment(toks.slice(i).join(" "), repo);
+  if (pm !== "npm" && (PM_CHECK_BINS.has(word) || PM_SUBCOMMAND_BINS.has(word)) && !repo?.packageScripts.includes(word)) return matchSegment(toks.slice(i).join(" "), repo);
   if (word === "turbo" || word === "nx") return matchTaskRunner(word, toks.slice(i), repo);
   if (word === "run" || word === "run-script") {
     i++;
@@ -579,6 +736,12 @@ export const SIMPLE_RES: RegExp[] = [
   /^dotnet\s+(?:test|build)\b/,
   /^(?:python3?(?:\.\d+)?\s+(?:-\S+\s+)*)?(?:\S*\/)?manage\.py\s+test\b/,
   /^(?:bats|shellcheck|hadolint)(?:\s|$)/,
+  /^(?:tox|nox|mocha|rspec|ctest)(?:\s|$)/,
+  /^(?:mix|swift)\s+test(?:\s|$)/,
+  /^(?:bazel|bazelisk)\s+(?:--[\w-]+=\S+\s+)*test(?:\s|$)/,
+  /^(?:php\s+(?:-\S+\s+)*(?:\S*\/)?)?phpunit(?:\s|$)/,
+  /^playwright\s+test(?:\s|$)/,
+  /^cypress\s+run(?:\s|$)/,
   /^gh\s+pr\s+checks\b/,
   /^mvnw?\s+(?:.*\s)?(?:test|verify|package)(?:\s|$)/,
   /^gradlew?\s+(?:.*\s)?(?:test|check|build)(?:\s|$)/,
@@ -604,8 +767,12 @@ export function matchSegment(raw: string, repo: RepoScripts | undefined): boolea
   return matchScriptFile(toks, repo);
 }
 
+/** The cypress record key (`--key`, `-k`, `--record-key`) is a secret: its value never reaches a label. */
+const CYPRESS_KEY_RE = /(\s(?:--key|--record-key|-k))(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g;
+
 function labelOf(raw: string): string {
-  const s = normalizeFirstToken(stripPrefixes(raw)).replace(/\s+/g, " ");
+  let s = normalizeFirstToken(stripPrefixes(raw)).replace(/\s+/g, " ");
+  if (/\bcypress run\b/.test(s)) s = s.replace(CYPRESS_KEY_RE, "$1 [redacted]");
   return cutForDisplay(s, LABEL_MAX);
 }
 

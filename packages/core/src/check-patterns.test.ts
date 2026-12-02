@@ -1424,3 +1424,491 @@ describe("S-43 review round 1: scope roots", () => {
     expect(placeCheckScope("cd a/b/../c && pnpm -r test")).toEqual(["a/c"]);
   });
 });
+
+describe("check-runners (S-50) phase 1: wrappers and yarn workspace", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "docker compose exec web pytest",
+    "docker compose exec -T web pytest -x",
+    "docker-compose exec web pytest",
+    "docker compose -f ci.yml exec web pytest",
+    "docker compose --profile dev run --rm web pytest",
+    "docker compose run -e FOO=bar --rm web pytest",
+    "docker compose exec -u root web pytest",
+    "docker compose exec -itu root web pytest",
+    "docker compose exec -eFOO=1 web pytest",
+    "docker compose exec --env=FOO=1 web pytest",
+    "docker exec web pytest",
+    "docker exec -it web pytest",
+    "docker exec -itu root web pytest",
+    "docker exec -e TOKEN=x -w /app web vitest run",
+    "docker exec web bundle exec pytest",
+    'docker exec web sh -c "pytest"',
+    "docker exec web bash -lc 'pytest tests/'",
+    "bundle exec vitest",
+    "bundle exec eslint .",
+    "bin/bundle exec pytest",
+    "hatch run pytest",
+    "hatch run test:pytest",
+    "hatch run -e test pytest",
+    "yarn workspace web test",
+    "yarn workspace web run test",
+    "yarn workspace web vitest run",
+    "yarn workspace web lint",
+  ])("wrapped runner is a check: %s", (c) => {
+    expect(isCheck(c)).toBe(true);
+  });
+
+  test.each([
+    "docker compose up",
+    "docker compose exec db psql -U x",
+    "docker exec web ls",
+    "docker compose exec web sh -c \"pytest || true\"",
+    'docker exec web sh -c "pytest | tail"',
+    'docker exec web sh -c "cd /app && pytest"',
+    'docker exec web sh -c "pytest; echo done"',
+    'docker exec web sh -c "pytest &"',
+    "docker exec web sh -c pytest",
+    "docker exec --help web pytest",
+    "docker compose exec --help web pytest",
+    "docker compose --version",
+    "docker compose run --entrypoint pytest web",
+    "docker compose run --entrypoint=pytest web -x",
+    "docker compose --dry-run exec web pytest",
+    "docker compose exec --nonsense web pytest",
+    "docker run --rm img pytest",
+    "podman exec web pytest",
+    "bundle install",
+    "bundle exec rails server",
+    "hatch run lint:style",
+    "hatch run test",
+    "hatch run --help",
+    "yarn workspace web lint --fix",
+    "yarn workspace web run lint --fix",
+    "yarn workspace web",
+    "yarn workspaces foreach run test",
+    "yarn workspace web vitest -u",
+    "yarn workspace web test -u",
+  ])("not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test("a wrapped check keeps its label and family, without the container option values", () => {
+    expect(classifyCommand("docker exec -e TOKEN=sekret web pytest -x").label).toBe("pytest -x");
+    expect(classifyCommand("bundle exec vitest run").label).toBe("vitest run");
+    expect(checkFamilies("docker compose exec web pytest")).toEqual({ families: ["test"], aggregate: false });
+    expect(checkFamilies("yarn workspace web test")).toEqual({ families: ["test"], aggregate: false });
+    expect(checkFamilies("yarn workspace web lint")).toEqual({ families: ["lint"], aggregate: false });
+    expect(checkFamilies("hatch run pytest")).toEqual({ families: ["test"], aggregate: false });
+  });
+
+  test("a masked exit inside the wrapper command line is still unreliable", () => {
+    expect(classifyCommand("docker exec web pytest | tail").unreliable).toBe(true);
+    expect(classifyCommand('docker exec web sh -c "pytest"').unreliable).toBe(false);
+  });
+
+  test("container scope: inner roots kept, workdir and project overrides make it whole", () => {
+    expect(checkScope("docker exec web pytest tests/api")).toEqual(["tests/api"]);
+    expect(checkScope("docker compose exec web pytest")).toEqual(["."]);
+    expect(checkScope("docker exec -w /app web pytest tests/api")).toBeNull();
+    expect(checkScope("docker exec --workdir=/app web pytest")).toBeNull();
+    expect(checkScope("docker compose exec -w /app web pytest")).toBeNull();
+    expect(checkScope("docker compose --project-directory sub exec web pytest")).toBeNull();
+    expect(checkScope("docker compose -f sub/c.yml exec web pytest")).toBeNull();
+    expect(checkScope("bundle exec vitest run tests/api")).toEqual(["tests/api"]);
+    expect(checkScope("hatch run pytest tests/api")).toEqual(["tests/api"]);
+  });
+
+  test("a host cd before a container run is not applied to the container command", () => {
+    expect(checkScope("cd sub && docker exec web pytest tests/api")).toEqual(["tests/api"]);
+    expect(checkScope("cd sub && docker exec web pytest")).toEqual(["."]);
+    expect(checkScope("cd sub && docker exec -w /app web pytest")).toBeNull();
+    expect(checkScope("cd sub && bundle exec vitest run")).toEqual(["sub"]);
+  });
+
+  test("yarn workspace scope stays unplaced", () => {
+    expect(checkScope("yarn workspace web test")).toBeNull();
+    expect(checkScope("yarn workspace web vitest run")).toBeNull();
+    expect(placeCheckScope("yarn workspace web test")).toEqual({ unplaced: ["web"] });
+  });
+});
+
+describe("check-runners (S-50) phase 2: tox, nox, mocha, playwright, cypress", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "tox",
+    "tox -e py311",
+    "tox run",
+    "tox r -e py311",
+    "tox run-parallel",
+    "tox p",
+    "tox -p",
+    "tox legacy",
+    "tox -- -k foo",
+    "nox",
+    "nox -s tests",
+    "nox --sessions a b",
+    "nox -e tests-3.11",
+    "mocha",
+    "mocha test/unit",
+    "npx mocha",
+    "pnpm mocha",
+    "yarn mocha test/",
+    "mocha --reporter spec 'test/**/*.js'",
+    "playwright test",
+    "npx playwright test",
+    "pnpm playwright test",
+    "pnpm exec playwright test",
+    "yarn playwright test --project=chromium",
+    "cypress run",
+    "npx cypress run",
+    "pnpm cypress run",
+    "yarn cypress run --headed",
+    "cypress run --browser chrome",
+    "docker compose exec web tox",
+    "bundle exec mocha",
+  ])("runner is a check: %s", (c) => {
+    expect(isCheck(c)).toBe(true);
+  });
+
+  test.each([
+    "echo tox",
+    "tox -l",
+    "tox --listenvs",
+    "tox -a",
+    "tox --listenvs-all",
+    "tox --showconfig",
+    "tox --notest",
+    "tox -e py311 --notest",
+    "tox --version",
+    "tox --help",
+    "tox config",
+    "tox c",
+    "tox list",
+    "tox l",
+    "tox devenv venv",
+    "tox exec -e py311 -- python -V",
+    "tox depends",
+    "tox quickstart",
+    "nox -l",
+    "nox --list",
+    "nox --list-sessions",
+    "nox --json",
+    "nox --version",
+    "mocha --help",
+    "mocha -V",
+    "mocha --version",
+    "mocha -w",
+    "mocha --watch",
+    "mocha --list-interfaces",
+    "mocha --list-reporters",
+    "mocha --dry-run",
+    "pnpm mocha -w",
+    "playwright install",
+    "playwright install-deps",
+    "playwright show-report",
+    "playwright show-trace trace.zip",
+    "playwright codegen",
+    "playwright merge-reports",
+    "playwright --version",
+    "playwright test --list",
+    "playwright test --ui",
+    "playwright test -u",
+    "playwright test --update-snapshots",
+    "pnpm playwright install",
+    "yarn playwright install",
+    "npx playwright install",
+    "pnpm playwright test -u",
+    "cypress open",
+    "cypress verify",
+    "cypress install",
+    "cypress info",
+    "cypress cache list",
+    "cypress version",
+    "cypress run --help",
+    "yarn cypress open",
+    "pnpm cypress open",
+    "npx cypress open",
+  ])("not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    "tox -e py311",
+    "nox -s tests",
+    "mocha test",
+    "pnpm mocha",
+    "playwright test",
+    "pnpm playwright test",
+    "cypress run",
+    "yarn cypress run",
+  ])("family is test: %s", (c) => {
+    expect(checkFamilies(c)).toEqual({ families: ["test"], aggregate: false });
+  });
+
+  test.each([
+    ["tox -e py311", ["."]],
+    ["nox -s tests", ["."]],
+    ["mocha", ["."]],
+    ["mocha test/unit", ["test/unit"]],
+    ['mocha "test/**/*.js"', ["test"]],
+    ["mocha --spec test/a.js", ["test/a.js"]],
+    ["mocha -r ts-node/register test/a.js", ["test/a.js"]],
+    ["pnpm mocha test/unit", ["test/unit"]],
+    ["playwright test", ["."]],
+    ["playwright test e2e/login.spec.ts", ["e2e"]],
+    ["playwright test -c e2e/playwright.config.ts", ["e2e"]],
+    ["playwright test login", ["."]],
+    ["playwright test --project chromium", ["."]],
+    ["pnpm playwright test e2e/a.spec.ts", ["e2e"]],
+    ["cypress run", ["."]],
+    ["cypress run --project web", ["web"]],
+    ['cypress run --spec "cypress/e2e/**/*.cy.ts"', ["cypress/e2e"]],
+    ['cypress run -P web --spec "e2e/**/*.cy.js"', ["web/e2e"]],
+    ["cypress run --key abc123", ["."]],
+    ["cypress run --browser chrome", ["."]],
+  ])("scope %s", (c, roots) => {
+    expect(checkScope(c)).toEqual(roots);
+  });
+
+  test.each([
+    ["  py311: FAIL code 1 (2.34 seconds)\n  evaluation failed :( (2.50 seconds)\n", true],
+    ["  evaluation failed :( (3.1 seconds)\n", true],
+    ["\u001b[31m  py311: FAIL code 2 (1.0 seconds)\u001b[0m\n", true],
+    ["nox > Session tests-3.11 failed.\n", true],
+    ["  2 failing\n", true],
+    ["\u001b[31m  12 failing\u001b[0m\n", true],
+    ["  py311: OK (1.2 seconds)\n  congratulations :) (1.3 seconds)\n", false],
+    ["  py311: FAIL code 0 (1.0 seconds)\n", false],
+    ["note: the evaluation failed earlier in the CI log\n", false],
+    ["  0 failing\n  5 passing\n", false],
+    ["we saw 2 failing tests yesterday\n", false],
+    ["nox > Session tests-3.11 was successful.\n", false],
+    ["log: nox > Session lint failed earlier\n", false],
+  ])("signal %j", (output, failing) => {
+    expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+
+  test("the cypress record key is not shown in the label and is not a path", () => {
+    for (const c of ["cypress run --key abc123secret", "cypress run --key=abc123secret", "npx cypress run -k abc123secret --record", "cypress run --record-key abc123secret"]) {
+      const label = classifyCommand(c).label;
+      expect(label).toContain("cypress run");
+      expect(label).not.toContain("abc123secret");
+    }
+    expect(classifyCommand("pytest -k slow").label).toBe("pytest -k slow");
+    expect(checkScope("cypress run -k abc123secret")).toEqual(["."]);
+  });
+});
+
+describe("check-runners (S-50) phase 3: rspec, mix, swift, ctest, bazel, phpunit", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "rspec",
+    "rspec spec/models",
+    "bundle exec rspec",
+    "bin/rspec spec/a_spec.rb:12",
+    "docker compose exec web bundle exec rspec",
+    "docker exec web sh -c \"bundle exec rspec\"",
+    "mix test",
+    "mix test test/a_test.exs:10",
+    "MIX_ENV=test mix test --trace",
+    "swift test",
+    "swift test --filter FooTests",
+    "swift test --package-path sub",
+    "ctest",
+    "ctest --test-dir build",
+    "ctest -R x -j8 --output-on-failure",
+    "bazel test //...",
+    "bazelisk test //x:y",
+    "bazel --output_base=/tmp/b test //...",
+    "phpunit",
+    "vendor/bin/phpunit",
+    "php vendor/bin/phpunit tests/Unit",
+    "phpunit --filter testFoo",
+  ])("runner is a check: %s", (c) => {
+    expect(isCheck(c)).toBe(true);
+  });
+
+  test.each([
+    "echo rspec",
+    "cat spec.rb",
+    "rspec -v",
+    "rspec --version",
+    "rspec --help",
+    "rspec --init",
+    "rspec --dry-run",
+    "mix test.coverage",
+    "mix tests",
+    "mix compile",
+    "mix deps.get",
+    "mix test --help",
+    "swift build",
+    "swift package resolve",
+    "swift test --list-tests",
+    "swift test -l",
+    "swift test list",
+    "swift test --build-tests",
+    "swift test --show-codecov-path",
+    "swift test --help",
+    "ctest -N",
+    "ctest --show-only",
+    "ctest --show-only=json-v1",
+    "ctest --help",
+    "ctest --help-command add_test",
+    "ctest --version",
+    "cmake --build build",
+    "bazel build //...",
+    "bazel run //x:test",
+    "bazel query //...",
+    "bazel coverage //...",
+    "bazel test --nobuild //...",
+    "bazel test --help",
+    "bazel --batch test",
+    "bazel info",
+    "phpunit --list-tests",
+    "phpunit --list-suites",
+    "phpunit --list-groups",
+    "phpunit --list-tests-xml out.xml",
+    "phpunit --version",
+    "phpunit --help",
+    "phpunit --generate-configuration",
+    "phpunit --migrate-configuration",
+    "phpunit --check-version",
+    "vendor/bin/phpunit --list-tests",
+    "rake spec",
+    "rails test",
+    "composer test",
+    "pest",
+    "php artisan test",
+    "docker compose exec web mix compile",
+  ])("not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    "rspec",
+    "bundle exec rspec",
+    "mix test",
+    "swift test",
+    "ctest",
+    "bazel test //...",
+    "phpunit",
+    "php vendor/bin/phpunit",
+  ])("family is test: %s", (c) => {
+    expect(checkFamilies(c)).toEqual({ families: ["test"], aggregate: false });
+  });
+
+  test.each([
+    ["rspec", ["."]],
+    ["rspec spec/models spec/a_spec.rb", ["spec/models", "spec/a_spec.rb"]],
+    ["rspec spec/a_spec.rb:12", ["spec/a_spec.rb"]],
+    ["rspec spec/a_spec.rb[1:2]", ["spec/a_spec.rb"]],
+    ["rspec -e foo --format documentation spec/b_spec.rb", ["spec/b_spec.rb"]],
+    ["bundle exec rspec spec/models", ["spec/models"]],
+    ["mix test", ["."]],
+    ["mix test test/a_test.exs:10", ["test/a_test.exs"]],
+    ["mix test --only slow test/b", ["test/b"]],
+    ["swift test", ["."]],
+    ["swift test --filter FooTests", ["."]],
+    ["swift test --package-path sub", ["sub"]],
+    ["ctest", ["."]],
+    ["ctest -R x -j8", ["."]],
+    ["ctest --test-dir build", ["build"]],
+    ["bazel test //...", ["."]],
+    ["bazel test //pkg/...", ["pkg"]],
+    ["bazel test //pkg:t -//pkg/slow:t", ["pkg"]],
+    ["bazelisk test //a/b:c //d:e", ["a/b", "d"]],
+    ["bazel --output_base=/tmp/b test //x/y:z", ["x/y"]],
+    ["bazel test @ext//:t", null],
+    ["phpunit", ["."]],
+    ["phpunit tests/Unit", ["tests/Unit"]],
+    ["vendor/bin/phpunit tests/Unit/FooTest.php", ["tests/Unit"]],
+    ["php vendor/bin/phpunit -c app/phpunit.xml.dist", ["app"]],
+    ["phpunit --filter testFoo", ["."]],
+  ])("scope %s", (c, roots) => {
+    expect(checkScope(c)).toEqual(roots);
+  });
+
+  test("a container run keeps the inner roots; a workdir makes it whole", () => {
+    expect(checkScope("docker compose exec web bundle exec rspec spec/models")).toEqual(["spec/models"]);
+    expect(checkScope("docker compose exec -w /app web bundle exec rspec spec/models")).toBeNull();
+  });
+
+  test.each([
+    ["  1) Failure:\n\nFAILURES!\nTests: 5, Assertions: 7, Failures: 1.\n", true],
+    ["ERRORS!\nTests: 5, Assertions: 7, Errors: 2.\n", true],
+    ["Tests: 5, Assertions: 7, Failures: 1.\n", true],
+    ["Tests: 5, Assertions: 7, Failures: 0, Errors: 1.\n", true],
+    ["Test Suite 'FooTests' failed at 2026-01-01 10:00:00.000.\n", true],
+    ["\u001b[31mTest Suite 'All tests' failed at 2026-01-01 10:00:00.000.\u001b[0m\n", true],
+    ["✘ Test run with 3 tests in 1 suite failed after 0.002 seconds with 1 issue.\n", true],
+    ["Test run with 3 tests in 1 suite failed after 0.002 seconds with 1 issue.\n", true],
+    ["Tests: 5, Assertions: 7, Failures: 0.\n", false],
+    ["OK (5 tests, 7 assertions)\n", false],
+    ["Tests: 5, Assertions: 7, Skipped: 10.\n", false],
+    ["the output said FAILURES! once, long ago\n", false],
+    ["Test Suite 'All tests' passed at 2026-01-01 10:00:00.000.\n", false],
+    ["✔ Test run with 3 tests in 1 suite passed after 0.001 seconds.\n", false],
+    ["see: Test run with 3 tests failed in the CI docs\n", false],
+    ["note: Test Suite 'X' failed at earlier\n", false],
+  ])("signal %j", (output, failing) => {
+    expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+});
+
+describe("check-runners (S-50) review round 1", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "docker exec -d web pytest",
+    "docker exec --detach web pytest",
+    "docker compose run -d web pytest",
+    "docker compose exec -d web pytest",
+    "docker exec -itd web pytest",
+    "docker compose run --detach web pytest",
+  ])("a detached container run is not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    "playwright test-server",
+    "pnpm playwright test-server",
+    "cypress run-ct",
+  ])("subcommand prefix is not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    ["mocha --parallel test/unit", ["test/unit"]],
+    ["mocha --sort test/unit", ["test/unit"]],
+    ["mocha -S test/unit", ["test/unit"]],
+    ["mocha --diff test/unit", ["test/unit"]],
+    ["mix test --color test/a_test.exs", ["test/a_test.exs"]],
+    ["swift test --parallel --package-path sub", ["sub"]],
+    ["swift test --scratch-path .build-ci", ["."]],
+    ["ctest --schedule-random --test-dir build", ["build"]],
+    ["phpunit --colors tests/Unit", ["tests/Unit"]],
+    ["phpunit --coverage-text tests/Unit", ["tests/Unit"]],
+    ["bazel test --config ci //pkg:t", ["pkg"]],
+    ["bazel test -c opt //pkg:t", ["pkg"]],
+    ["bazel test --test_filter foo -- //pkg:t", ["pkg"]],
+    ["playwright test -c e2e/playwright.config.ts e2e/login.spec.ts", ["e2e"]],
+    ["docker exec web cd /app && pytest", ["."]],
+  ])("scope %s", (c, roots) => {
+    expect(checkScope(c)).toEqual(roots);
+  });
+
+  test.each([
+    ["  2 failing\n", true],
+    ["  2 failing\r\n", true],
+    ["  1 failing test was skipped\n", false],
+    ["✘ Test run with 3 tests in 1 suite failed after 0.002 seconds with 1 issue.\n", true],
+    ["Test run with 0 tests failed? no\n", false],
+    ["✘ Test run with 3 tests failed to start\n", false],
+  ])("signal %j", (output, failing) => {
+    expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+});

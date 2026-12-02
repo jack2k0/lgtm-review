@@ -4,10 +4,11 @@ import {
   parseArgs,
   valsOf,
   normalizeFirstToken,
-  stripPrefixes,
+  prefixInfo,
   unquote,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
+  PM_SUBCOMMAND_BINS,
   PM_VALUE_OPTS,
   SIMPLE_RES,
   TURBO_VALUE_OPTS,
@@ -117,7 +118,7 @@ function pmBinary(head: string, toks: string[]): { toks: string[]; idx: number }
   let i = 1;
   while (i < toks.length && (toks[i] as string).startsWith("-")) i += valueOpts.has(toks[i] as string) ? 2 : 1;
   const word = toks[i];
-  if (word === undefined || !PM_CHECK_BINS.has(word)) return null;
+  if (word === undefined || !(PM_CHECK_BINS.has(word) || PM_SUBCOMMAND_BINS.has(word))) return null;
   return { toks: toks.slice(i), idx: i };
 }
 
@@ -138,6 +139,16 @@ const LINT_OPTS = new Set(
   "-c --config --ext -f --format --max-warnings -o --output-file --rule --parser --ignore-path --cache-location --select --ignore --extend-select --target-version --line-length --output-format --config-file --python-version --cache-dir".split(" "),
 );
 const DOTNET_OPTS = new Set("-c --configuration -f --framework --filter -v --verbosity -r --runtime --logger -o --output -p -a --arch --os".split(" "));
+const MOCHA_OPTS = new Set("--spec --require -r --config --grep -g --reporter -R --timeout -t --ignore --extension --jobs -j --file --node-option --reporter-option -O --slow -s --retries --fgrep -f --ui -u --package --watch-files --watch-ignore".split(" "));
+const PLAYWRIGHT_OPTS = new Set("-c --config -g --grep -j --workers --project --reporter --shard --retries --timeout --max-failures --output --repeat-each --grep-invert --global-timeout --tsconfig --trace --ui-host --ui-port".split(" "));
+const CYPRESS_OPTS = new Set("-b --browser -s --spec -P --project -c --config -C --config-file -e --env -t --tag --group --ci-build-id -k --key --record-key -r --reporter -o --reporter-options --port --testing-type".split(" "));
+const TEST_FILE_EXTS = [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx"];
+const RSPEC_OPTS = new Set("-e --example -t --tag -r --require -I -O --options -f --format -o --out -P --pattern --exclude-pattern --default-path --seed --order --example-matches --backtrace-exclusion-pattern".split(" "));
+const MIX_OPTS = new Set("--only --exclude --include --seed --max-failures --partitions --slowest --timeout --formatter --exit-status --profile-require".split(" "));
+const SWIFT_OPTS = new Set("--filter --skip -c --configuration --num-workers --build-path --package-path --scratch-path --xunit-output --sanitize --jobs -j --vfs-overlay".split(" "));
+const CTEST_OPTS = new Set("-R -E -L -LE -j --test-dir -C --timeout -I -O --output-log -T -D -M -S -A --repeat --stop-time --max-width --resource-spec-file --test-load --tests-regex --exclude-regex".split(" "));
+const PHPUNIT_OPTS = new Set("-c --configuration --filter --testsuite --exclude-testsuite --group --exclude-group --bootstrap --log-junit --log-teamcity --log-testdox --coverage-clover --coverage-html --coverage-xml --coverage-php --coverage-cobertura --order-by --random-order-seed --cache-directory --include-path -d --test-suffix".split(" "));
+const BAZEL_OPTS = new Set("-c --compilation_mode --config --test_filter --test_output --test_arg --test_env -j --jobs --runs_per_test --test_timeout --define".split(" "));
 const MAKE_OPTS = new Set(["-C", "-f", "-j", "--directory", "--file", "--jobs"]);
 
 function goRoot(arg: string): string | null {
@@ -213,6 +224,9 @@ function segmentRoots(toks: string[], s: string): string[] | null {
     if (m < 0) return ["."]; // manage.py test
     tool = toks[m + 1] ?? "";
     args = toks.slice(m + 2);
+  } else if (head === "php") {
+    tool = "phpunit";
+    args = toks.slice(toks.findIndex((t) => /(?:^|\/)phpunit$/.test(t)) + 1);
   } else if (/manage\.py$/.test(head)) return ["."];
   switch (tool) {
     case "vitest": {
@@ -230,6 +244,59 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       // Like vitest `--root`: a rootDir is the scope itself, or the directory relative paths are joined onto.
       if (base === undefined || cleanPart(base) === ".") return orDot(paths);
       return paths.length > 0 ? paths.map((p) => joinPrefix(base, p)) : [base];
+    }
+    case "mocha": {
+      const o = parseArgs(args, 0, MOCHA_OPTS);
+      return orDot([...o.pos, ...valsOf(o, "--spec")].map(unquote).map(globRoot));
+    }
+    case "playwright": {
+      const o = parseArgs(args.slice(1), 0, PLAYWRIGHT_OPTS); // args[0] is `test`
+      const config = valsOf(o, "--config", "-c")[0];
+      const base = config === undefined ? null : dirOfFileRoot(config, TEST_FILE_EXTS);
+      // A filter is a substring of file paths: only a path-like one can be placed.
+      const paths = o.pos.filter((p) => p.includes("/") || TEST_FILE_EXTS.some((e) => p.endsWith(e)));
+      if (o.pos.length > paths.length || paths.length === 0) return [base === null || base === "." ? "." : base];
+      return paths.map((p) => dirOfFileRoot(globRoot(p), TEST_FILE_EXTS));
+    }
+    case "cypress": {
+      const o = parseArgs(args.slice(1), 0, CYPRESS_OPTS); // args[0] is `run`
+      const project = valsOf(o, "--project", "-P")[0];
+      const specs = valsOf(o, "--spec", "-s").flatMap((v) => unquote(v).split(","));
+      if (specs.length === 0) return [project === undefined ? "." : cleanPart(project)];
+      return specs.map((p) => joinPrefix(project === undefined ? null : project, globRoot(p)));
+    }
+    case "rspec": {
+      const o = parseArgs(args, 0, RSPEC_OPTS);
+      return orDot(o.pos.map((p) => p.replace(/\[[^\]]*\]$/, "").replace(/(?::\d+)+$/, "")));
+    }
+    case "mix": {
+      const o = parseArgs(args.slice(1), 0, MIX_OPTS); // args[0] is `test`
+      return orDot(o.pos.map((p) => p.replace(/(?::\d+)+$/, "")));
+    }
+    case "swift": {
+      const o = parseArgs(args.slice(1), 0, SWIFT_OPTS); // args[0] is `test`
+      return orDot(valsOf(o, "--package-path"));
+    }
+    case "ctest":
+      return orDot(valsOf(parseArgs(args, 0, CTEST_OPTS), "--test-dir"));
+    case "bazel":
+    case "bazelisk": {
+      const roots: string[] = [];
+      const testAt = args.indexOf("test"); // startup options (`--opt=value`) come first
+      // `--` ends the options; targets after it can start with `-` (an exclusion, which selects nothing).
+      const targets = parseArgs(args, testAt + 1, BAZEL_OPTS).pos.filter((t) => !t.startsWith("-"));
+      for (const t of targets) {
+        if (t.startsWith("@")) return null;
+        const pkg = (t.startsWith("//") ? t.slice(2) : t).replace(/:.*$/, "").replace(/(?:^|\/)\.\.\.$/, "");
+        roots.push(pkg === "" || pkg.startsWith(":") || !/[\w.-]/.test(pkg) ? "." : pkg);
+      }
+      return orDot(roots);
+    }
+    case "phpunit": {
+      const o = parseArgs(args, 0, PHPUNIT_OPTS);
+      if (o.pos.length > 0) return o.pos.map((p) => dirOfFileRoot(p, [".php"]));
+      const config = valsOf(o, "-c", "--configuration")[0];
+      return [config === undefined ? "." : dirOfFileRoot(config, [".xml", ".dist"])];
     }
     case "pytest":
     case "py.test":
@@ -409,14 +476,21 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
     let unplaced = false;
     for (const seg of splitSegments(stripHeredocs(command))) {
       for (let i = 0; i < seg.opens; i++) outerPrefixes.push(prefix);
-      const s = normalizeFirstToken(stripPrefixes(seg.text));
+      const info = prefixInfo(seg.text);
+      const s = normalizeFirstToken(info.stripped);
       const toks = stripRedirects(quotedTokens(s).map(unquote));
       const head = toks[0];
-      if (head === "cd" || head === "pushd") {
+      if (info.container === null && (head === "cd" || head === "pushd")) {
         const arg = toks[1];
         if (arg === undefined || arg === "-" || /^[~$]/.test(arg) || arg.includes("`") || arg.includes("$(")) return "whole";
         const next = collapseDots(joinPrefix(prefix, arg));
         prefix = next === "." ? null : next;
+      } else if (matchSegment(seg.text, repo) && info.container !== null) {
+        // The command ran in a container: a host `cd` does not apply, and a workdir or project override (or a root that
+        // cannot be placed) leaves its scope unknown. It does not prove the container saw the edits.
+        const r = info.container.whole ? null : segmentRoots(toks, s);
+        if (r === null) return "whole";
+        for (const x of r) roots.push(joinPrefix(null, x));
       } else if (matchSegment(seg.text, repo)) {
         const r = segmentRoots(toks, s);
         // A named package adds no root: it covers nothing the other segments do not.

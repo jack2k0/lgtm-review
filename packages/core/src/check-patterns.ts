@@ -107,6 +107,14 @@ const FAILURE_SIGNALS: RegExp[] = [
   /^make(?:\[\d+\])?: \*\*\*/, // `make: *** [test] Error 1`
   new RegExp(`${LINE_START}(?:[\\w./-]+: )(?:line \\d+: )?(?:[\\w./+-]+: )?command not found\\b`), // `bash: vitest: command not found`, `zsh: command not found: pytest`
   new RegExp(`${LINE_START}ERR_PNPM_\\w+`), // `ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL`
+  new RegExp(`${LINE_START}\\S+: FAIL code [1-9]\\d*\\b`), // tox 4 `  py311: FAIL code 1 (2.3 seconds)`
+  new RegExp(`${LINE_START}evaluation failed(?:\\s*:\\(|\\s*$)`), // tox 4 summary `  evaluation failed :( (2.5 seconds)`
+  new RegExp(`${LINE_START}nox > Session \\S+ failed\\b`), // nox `nox > Session tests-3.11 failed.`
+  new RegExp(`${LINE_START}[1-9]\\d* failing\\s*(?:${ESC}\\[[0-9;]*m)*\\s*$`), // mocha and cypress `  2 failing`
+  new RegExp(`${LINE_START}(?:FAILURES|ERRORS)!`), // phpunit
+  new RegExp(`${LINE_START}Tests: \\d+,.*\\b(?:Failures|Errors): [1-9]\\d*\\b`), // phpunit `Tests: 5, Assertions: 7, Failures: 1.`
+  new RegExp(`${LINE_START}Test Suite '.*' failed at\\b`), // swift test (XCTest)
+  new RegExp(`${LINE_START}(?:[^\\w\\s]\\s+)?Test run with \\d+ tests?\\b.*\\bfailed after\\b`), // swift-testing `✘ Test run with 3 tests in 1 suite failed after ...`
   // pytest's `FAILED tests/x.py::t - ...` summary line is already matched by `\bFAILED\b` above.
 ];
 const TRACEBACK = /Traceback \(most recent call last\)/;

@@ -8,8 +8,10 @@ import {
   valsOf,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
+  PM_SUBCOMMAND_BINS,
   PM_VALUE_OPTS,
   TURBO_VALUE_OPTS,
+  skipYarnWorkspace,
   type RepoScripts,
 } from "./check-patterns-classify.js";
 
@@ -103,6 +105,7 @@ function addPackageManager(acc: Acc, pm: string, toks: string[], repo: RepoScrip
     while (i < toks.length && (toks[i] as string).startsWith("-")) i += valueOpts.has(toks[i] as string) ? 2 : 1;
   };
   skipOptions();
+  i = skipYarnWorkspace(pm, toks, i);
   const word = toks[i];
   if (word === undefined) return;
   if (word === "exec" || word === "dlx") {
@@ -111,7 +114,7 @@ function addPackageManager(acc: Acc, pm: string, toks: string[], repo: RepoScrip
     addSegment(acc, toks.slice(i).join(" "), repo);
     return;
   }
-  if (pm !== "npm" && PM_CHECK_BINS.has(word) && !repo?.packageScripts.includes(word)) {
+  if (pm !== "npm" && (PM_CHECK_BINS.has(word) || PM_SUBCOMMAND_BINS.has(word)) && !repo?.packageScripts.includes(word)) {
     addSegment(acc, toks.slice(i).join(" "), repo);
     return;
   }
@@ -159,7 +162,7 @@ function directFamily(s: string, toks: readonly string[]): CheckFamily {
   const py = /^python3?(?:\.\d+)?\s+(?:-\S+\s+)*-m\s+/.exec(s);
   const body = py ? s.slice(py[0].length) : s;
   if (/^(?:tsc|mypy|pyright)(?:\s|$)/.test(body) || /^deno\s+check\b/.test(body) || /^cargo\s+(?:\+\S+\s+)?check\b/.test(body)) return "typecheck";
-  if (/^(?:vitest|jest|pytest|py\.test|unittest|bats)(?:\s|$)/.test(body) || /^node\s+(?:\S+\s+)*--test\b/.test(s)) return "test";
+  if (/^(?:vitest|jest|pytest|py\.test|unittest|bats|tox|nox|mocha|rspec|ctest|phpunit)(?:\s|$)/.test(body) || /^(?:mix|swift)\s+test\b/.test(body) || /^(?:bazel|bazelisk)\s/.test(body) || /^playwright\s+test(?:\s|$)/.test(body) || /^cypress\s+run(?:\s|$)/.test(body) || /^php\s.*phpunit(?:\s|$)/.test(body) || /^node\s+(?:\S+\s+)*--test\b/.test(s)) return "test";
   if (/^deno\s+test\b/.test(body) || /^go\s+test\b/.test(body) || /^cargo\s+(?:\+\S+\s+)?(?:test|nextest)\b/.test(body)) return "test";
   if (/^dotnet\s+test\b/.test(body) || /manage\.py\s+test\b/.test(s)) return "test";
   if (/^(?:eslint|biome|flake8|golangci-lint|pylint|shellcheck|hadolint|ruff|black)(?:\s|$)/.test(body)) return "lint";
