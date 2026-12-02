@@ -5,7 +5,7 @@
  */
 
 import type { PromptAnalysis, PromptDetail } from "./schema.js";
-import { cutForDisplay, redactKeepBreaks, type RedactOptions } from "./redact.js";
+import { cutForDisplay, redactKeepBreaks, stripDroppedControls, type RedactOptions } from "./redact.js";
 
 /** Bump when the system prompt or the condensed input shape changes. Part of the cache key. */
 export const TITLE_PROMPT_VERSION = "1";
@@ -115,7 +115,7 @@ function repoRelative(path: string, roots: readonly (string | undefined)[]): str
 function pushField(lines: string[], raw: string, opts: RedactOptions): void {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   if (normalized.trim() === "") return;
-  const text = redactKeepBreaks(normalized, opts).text;
+  const text = redactKeepBreaks(stripDroppedControls(normalized), opts).text;
   if (text.trim() === "") return;
   lines.push(text);
 }

@@ -106,6 +106,33 @@ function redactPem(text: string, st: State): string {
   return from === 0 ? text : out + text.slice(from);
 }
 
+// ---------------------------------------------------------------- terminal escapes and control characters
+
+/**
+ * Complete ESC-introduced sequences: CSI (`ESC [ ... final`), OSC ended by BEL or ST, charset designations
+ * (`ESC ( B`, as printed by `tput sgr0`) and ST-terminated DCS/SOS/PM/APC strings. A bare ESC followed by a letter
+ * is not a sequence and stays; the 8-bit C1 CSI (U+009B) is not handled. Unterminated strings are left to the control strip.
+ * Every alternative starts at an ESC and scans to the next ESC at most, so the cost is linear.
+ */
+const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-9A-Za-z]|[PX^_][^\x1b]*\x1b\\)/g;
+
+/** Removes complete terminal escape sequences; the input is returned as is when it holds no ESC. */
+export function stripAnsi(s: string): string {
+  if (!s.includes("\x1b")) return s;
+  return s.replace(ANSI_RE, "");
+}
+
+/**
+ * Control characters dropped by HTML export: other than `\n` and `\t` (including NUL, CR, DEL, C1)
+ * and bidirectional overrides. Must be stripped BEFORE redaction so split tokens cannot bypass redaction.
+ */
+export const DROPPED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+/** Strips terminal escape sequences, then the dropped control characters. */
+export function stripDroppedControls(s: string): string {
+  return stripAnsi(s).replace(DROPPED_CONTROL_CHARS_RE, "");
+}
+
 // ---------------------------------------------------------------- token formats
 
 /** `[prefix pattern, kind, optional guard]`; all anchored by a lookbehind so a run is scanned once. */
@@ -1913,6 +1940,9 @@ function normalizeJsonEscapes(text: string): string {
 }
 
 export function redact(input: string, opts: RedactOptions = {}): RedactResult {
+  // Terminal escape sequences are removed first: their residue (`[31m`, `]8;;url`) would break the word-boundary
+  // lookbehind of the token rules, and a CSI in the middle of a token would split it.
+  input = stripAnsi(input);
   // A later rule can create the context an earlier one needs (e.g. `<user>` becoming a flag value), so the
   // pipeline is repeated until the text is stable; this is what makes the function idempotent. The normal case is
   // one productive round plus one that finds nothing.

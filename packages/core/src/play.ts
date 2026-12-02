@@ -1,4 +1,4 @@
-import { cutForDisplay } from "./redact.js";
+import { cutForDisplay, stripAnsi } from "./redact.js";
 import type {
   FileDiff,
   ImportMapResponse,
@@ -30,12 +30,6 @@ export interface BuildBeatsResult {
 function basename(path: string): string {
   const i = path.lastIndexOf("/");
   return i === -1 ? path : path.slice(i + 1);
-}
-
-const ANSI_RE = /(?:\x1b|\u001b)(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-
-function stripAnsi(s: string): string {
-  return s.replace(ANSI_RE, "");
 }
 
 function oneLine(s: string, max: number): string {

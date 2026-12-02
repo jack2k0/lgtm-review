@@ -323,3 +323,15 @@ describe("condenseForTitle repoDirs (S-47 review round 1)", () => {
     expect(out.split("\n")).toEqual(["x", "src/c.ts"]);
   });
 });
+
+describe("buildLlmInput strips terminal escapes before redaction (S-56)", () => {
+  test("ANSI and control characters around a token do not hide it", () => {
+    const E = String.fromCharCode(27);
+    const tok = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    const text = `use ${E}[31m${tok.slice(0, 10)}${E}[0m${tok.slice(10)}\u0000 and ${E}]8;;http://x\u0007${tok}${E}]8;;\u0007 now`;
+    const out = condenseForTitle(analysis({ text, files: [] }), null, { repoDir: "/work/app" });
+    expect(out).not.toContain(tok.slice(4, 16));
+    expect(out).not.toContain(tok.slice(12, 24));
+    expect(out).not.toContain(E);
+  });
+});

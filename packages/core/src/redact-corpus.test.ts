@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { redact } from "./redact.js";
+import { stripAnsi, stripDroppedControls } from "./redact.js";
 
 // Table of contexts x secret shapes. Every secret is assembled at test time from fragments and a deterministic
 // body, so that no file of the repository contains a complete realistic secret (fixture secret scan).
@@ -306,5 +307,67 @@ describe("redact corpus: S-47 review round 1", () => {
     expect(r.count).toBe(1);
     const t2 = redact(`pass: |-2\n  ${pw}\n`);
     expect(t2.count).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------- ANSI wrappers (S-56, R8)
+
+const E = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const MIN_BODY = 8;
+
+/** True when a run of `MIN_BODY` characters of the secret's body survives in `text`. */
+function leaksBody(text: string, secret: string): boolean {
+  const core = secret.slice(-Math.min(secret.length, 24));
+  for (let i = 0; i + MIN_BODY <= core.length; i++) if (text.includes(core.slice(i, i + MIN_BODY))) return true;
+  return false;
+}
+
+const ANSI_WRAPPERS: Array<[string, (s: string) => string]> = [
+  ["csi colour", (s) => `${E}[31m${s}${E}[0m`],
+  ["nested csi", (s) => `${E}[1m${E}[31m${s}${E}[0m${E}[0m`],
+  ["csi split mid-token", (s) => `${s.slice(0, 10)}${E}[0m${s.slice(10)}`],
+  ["osc 8 link, BEL", (s) => `${E}]8;;http://example.test${BEL}${s}${E}]8;;${BEL}`],
+  ["osc 8 link, ST", (s) => `${E}]8;;http://example.test${E}\\${s}${E}]8;;${E}\\`],
+  ["charset designation", (s) => `${E}(B${s}${E}(B`],
+  ["dcs string", (s) => `${E}Pq1;2${E}\\${s}`],
+];
+
+const ANSI_SHAPES = SHAPES.filter(([n]) => n !== "password with dollar signs");
+
+describe("redact through ANSI wrappers", () => {
+  const rows = ANSI_WRAPPERS.flatMap(([wn, wrap]) => ANSI_SHAPES.map(([sn, secret]) => ({ name: `${wn} / ${sn}`, wrap, secret })));
+  test.each(rows)("$name", ({ wrap, secret }) => {
+    const text = `export API_TOKEN=${wrap(secret)} done`;
+    const r = redact(text);
+    expect(leaksBody(r.text, secret), r.text).toBe(false);
+    expect(redact(r.text).text).toBe(r.text);
+  });
+
+  test.each(ANSI_WRAPPERS)("password value, %s", (_n, wrap) => {
+    const pw = "hunter" + "2xyz9";
+    const r = redact(`password=${wrap(pw)}`);
+    expect(r.text).not.toContain(pw);
+    expect(r.text).toContain("[redacted:");
+  });
+
+  test("a secret inside an OSC 8 URL is not left behind", () => {
+    const tok = "gh" + "p_" + body(36, 21);
+    const r = redact(`${E}]8;;http://x/?t=${tok}${BEL}click${E}]8;;${BEL}`);
+    expect(r.text).not.toContain(tok.slice(4, 16));
+    expect(r.text).toContain("click");
+  });
+
+  test("a bare ESC plus a letter is not a sequence", () => {
+    expect(stripAnsi(`a${E}b${E}[31mc`)).toBe(`a${E}bc`);
+  });
+
+  test("text without ESC is returned as is", () => {
+    const s = "plain text (B [31m";
+    expect(stripAnsi(s)).toBe(s);
+  });
+
+  test("stripDroppedControls strips ANSI, then controls", () => {
+    expect(stripDroppedControls(`a${E}[31mb${E}c\u0000d\te\n`)).toBe("abcd\te\n");
   });
 });

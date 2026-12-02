@@ -331,4 +331,22 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
     expect(trimPartialSecret(text)).toBe("cmd");
   });
+  test.each([
+    ["unterminated CSI", "[" + "1;".repeat(MB / 4)],
+    ["unterminated OSC", "]8;;" + "x".repeat(MB / 2)],
+    ["many ESC openers", "]".repeat(MB / 4)],
+  ])("1 MB of ESC + %s", { timeout: 60_000 }, (_name, tail) => {
+    const text = `${String.fromCharCode(27)}${tail.split("").join(String.fromCharCode(27)).slice(0, MB)}`;
+    const [ms] = bestTimes([() => void redact(text)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(2_000);
+  });
+
+  test("a long unterminated CSI or OSC before a token does not hide it", () => {
+    const tok = "gh" + "p_" + body(36, 31);
+    const E = String.fromCharCode(27);
+    const r = redact(`${E}[${"1;".repeat(5_000)}\n${tok}`);
+    expect(r.text).not.toContain(tok.slice(4, 16));
+    const o = redact(`${E}]8;;${"x".repeat(5_000)};${tok}`);
+    expect(o.text).not.toContain(tok.slice(4, 16));
+  });
 });

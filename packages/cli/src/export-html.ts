@@ -1,9 +1,10 @@
-import { isEnvFilePath, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
+import { isEnvFilePath, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
 import type { FileChange, FileDiff, Hint, PromptAnalysis, PromptDetail, RedactOptions, Recommendation, SessionAnalysis, Severity, Status, Step, TimeSplit } from "@lgtm/core";
 import { inheritedInfo, inheritedOthers } from "./format.js";
 import { EXPORT_CSS } from "./export-css.js";
 
 export { EXPORT_CSS };
+export { DROPPED_CONTROL_CHARS_RE, stripDroppedControls } from "@lgtm/core";
 
 export interface ExportInput {
   analysis: SessionAnalysis;
@@ -38,16 +39,6 @@ export const EXPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-sr
 export const ACTIONS_PER_STEP_MAX = 200;
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" };
-
-/**
- * Control characters dropped by HTML export: other than `\n` and `\t` (including NUL, CR, DEL, C1)
- * and bidirectional overrides. Must be stripped BEFORE redaction so split tokens cannot bypass redaction.
- */
-export const DROPPED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
-
-export function stripDroppedControls(s: string): string {
-  return s.replace(DROPPED_CONTROL_CHARS_RE, "");
-}
 
 /**
  * Escapes text for an HTML text node or a quoted attribute value. Control characters other than `\n` and `\t`
