@@ -1,10 +1,10 @@
 ---
 change_id: redact-cut-3
 title: Display cuts keep long paths and diff markers, drop partial secrets (S-55)
-status: implemented
+status: archived
 created: 2026-12-02
 updated: 2026-12-02
-archived_at: null
+archived_at: 2026-12-02T01:02:50Z
 ---
 
 ## Notes
