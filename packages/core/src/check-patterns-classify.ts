@@ -139,6 +139,8 @@ const PREFIXES: RegExp[] = [
   /^(?:npx|bunx)\s+(?:-{1,2}[\w-]+\s+)*/,
   /^pnpm\s+(?:exec|dlx)\s+/,
   /^yarn\s+dlx\s+/,
+  /^(?:[\w.~-]*\/)*bundle\s+exec\s+(?:--keep-file-descriptors\s+)?/,
+  /^hatch\s+run\s+(?:(?:-e|--env)\s+\S+\s+|\+\S+\s+)*(?:[\w.-]+:(?=\S))?/,
 ];
 
 const WORD_RE = /^(?:"[^"]*"|'[^']*'|\S+)/;
@@ -195,14 +197,126 @@ function stripWrapper(s: string): string | null {
   return null;
 }
 
-function walkPrefixes(seg: string): { stripped: string; negated: boolean } {
+/** Container wrapper facts: the wrapped command runs in a container; `whole` when a workdir/project override makes its scope unknown. */
+export interface ContainerInfo {
+  whole: boolean;
+}
+
+const COMPOSE_GLOBAL_VALUE = new Set(["-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--parallel", "-H", "--host", "--context", "-c", "--progress"]);
+const COMPOSE_GLOBAL_FLAGS = new Set(["--compatibility", "--verbose", "--no-ansi", "--all-resources"]);
+const CONTAINER_VALUE_LONG: Record<"exec" | "run", ReadonlySet<string>> = {
+  exec: new Set(["--env", "--user", "--workdir", "--env-file", "--detach-keys", "--index"]),
+  run: new Set(["--env", "--user", "--workdir", "--env-file", "--volume", "--publish", "--name", "--label", "--cap-add", "--cap-drop", "--pull", "--detach-keys"]),
+};
+const CONTAINER_FLAGS_LONG = new Set(["--detach", "--interactive", "--tty", "--no-TTY", "--privileged", "--rm", "--no-deps", "--build", "--service-ports", "--use-aliases", "--quiet-pull", "--remove-orphans"]);
+const CONTAINER_VALUE_SHORT: Record<"exec" | "run", string> = { exec: "euw", run: "euwvpl" };
+const CONTAINER_FLAGS_SHORT = "itTdP";
+
+/**
+ * Strips `docker compose|docker-compose [opts] exec|run [opts] <svc>` and `docker [container] exec [opts] <ctr>`,
+ * then one level of `sh|bash -c "<cmd>"` when the quoted payload is a single command (no unquoted shell operator).
+ * Word by word; anything it does not know (an unknown option, `--help`, `--entrypoint`, `--dry-run`) gives null.
+ */
+function stripContainerWrapper(s: string): { rest: string; info: ContainerInfo } | null {
+  const head = /^(?:docker-compose|docker\s+compose|docker\s+(?:container\s+)?exec)\s+/.exec(s);
+  if (!head) return null;
+  const compose = /compose/.test(head[0]);
+  let rest = s.slice(head[0].length).trimStart();
+  let whole = false;
+  let mode: "exec" | "run" = "exec";
+  if (compose) {
+    for (let guard = 0; ; guard++) {
+      if (guard > 50) return null;
+      const w = nextWord(rest);
+      if (w === null) return null;
+      if (w.word === "exec" || w.word === "run") {
+        mode = w.word;
+        rest = w.rest;
+        break;
+      }
+      const eq = w.word.indexOf("=");
+      const name = w.word.startsWith("--") && eq > 0 ? w.word.slice(0, eq) : w.word;
+      if (COMPOSE_GLOBAL_VALUE.has(name)) {
+        if (name === "-f" || name === "--file" || name === "--project-directory") whole = true;
+        rest = w.rest;
+        if (name === w.word) {
+          const v = nextWord(rest);
+          if (v === null) return null;
+          rest = v.rest;
+        }
+      } else if (COMPOSE_GLOBAL_FLAGS.has(w.word)) rest = w.rest;
+      else return null;
+    }
+  }
+  let serviceSeen = false;
+  for (let guard = 0; guard < 50 && !serviceSeen; guard++) {
+    const w = nextWord(rest);
+    if (w === null) return null;
+    const word = w.word;
+    rest = w.rest;
+    if (word === "--") continue;
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      const name = eq > 0 ? word.slice(0, eq) : word;
+      if (CONTAINER_VALUE_LONG[mode].has(name)) {
+        if (name === "--workdir") whole = true;
+        if (eq < 0) {
+          const v = nextWord(rest);
+          if (v === null) return null;
+          rest = v.rest;
+        }
+      } else if (!CONTAINER_FLAGS_LONG.has(name) || eq > 0) return null;
+      continue;
+    }
+    if (word.startsWith("-") && word.length > 1) {
+      for (let k = 1; k < word.length; k++) {
+        const c = word[k] as string;
+        if (CONTAINER_VALUE_SHORT[mode].includes(c)) {
+          if (c === "w") whole = true;
+          if (k === word.length - 1) {
+            const v = nextWord(rest);
+            if (v === null) return null;
+            rest = v.rest;
+          }
+          break;
+        }
+        if (!CONTAINER_FLAGS_SHORT.includes(c)) return null;
+      }
+      continue;
+    }
+    serviceSeen = true;
+  }
+  if (!serviceSeen || rest === "") return null;
+  return { rest: unwrapShellC(rest), info: { whole } };
+}
+
+/** `sh|bash [-xc] "<cmd>"` with one quoted payload and no unquoted shell operator gives the payload; anything else stays as written. */
+function unwrapShellC(s: string): string {
+  const sh = /^(?:sh|bash)\s+-[a-zA-Z]*c\s+/.exec(s);
+  if (!sh) return s;
+  const w = nextWord(s.slice(sh[0].length));
+  if (w === null || w.rest !== "" || w.word.length < 2 || !/^["']/.test(w.word) || !w.word.endsWith(w.word[0] as string)) return s;
+  const payload = unquote(w.word).trim();
+  const segs = splitSegments(stripHeredocs(payload));
+  if (payload === "" || segs.length !== 1 || (segs[0] as Segment).op !== "") return s;
+  return payload;
+}
+
+function walkPrefixes(seg: string): { stripped: string; negated: boolean; container: ContainerInfo | null } {
   let s = seg.trim();
   let negated = false;
+  let container = null as ContainerInfo | null;
   for (let guard = 0; guard < 20; guard++) {
     let changed = false;
     const wrapped = stripWrapper(s);
     if (wrapped !== null && wrapped !== s) {
       s = wrapped.trimStart();
+      changed = true;
+    }
+    const boxed = stripContainerWrapper(s);
+    if (boxed !== null) {
+      s = boxed.rest.trimStart();
+      container = { whole: (container?.whole ?? false) || boxed.info.whole };
       changed = true;
     }
     // A closed `((...))` arithmetic command is not a `(` subshell prefix (also after `!` was stripped).
@@ -220,11 +334,22 @@ function walkPrefixes(seg: string): { stripped: string; negated: boolean } {
     }
     if (!changed) break;
   }
-  return { stripped: s, negated };
+  return { stripped: s, negated, container };
 }
 
 export function stripPrefixes(seg: string): string {
   return walkPrefixes(seg).stripped;
+}
+
+/** Like `stripPrefixes`, and tells whether a container wrapper (`docker exec`, `docker compose exec|run`) was stripped. */
+export function prefixInfo(seg: string): { stripped: string; container: ContainerInfo | null } {
+  const { stripped, container } = walkPrefixes(seg);
+  return { stripped, container };
+}
+
+/** `yarn workspace <w> <script>`: index of the script word after the two workspace words, or `i` when `toks[i]` is not that form. */
+export function skipYarnWorkspace(pm: string, toks: readonly string[], i: number): number {
+  return pm === "yarn" && toks[i] === "workspace" && toks[i + 1] !== undefined && toks[i + 2] !== undefined ? i + 2 : i;
 }
 
 /** True when the PREFIXES walk of `stripPrefixes` consumed a `!` (`time ! T`, `! time T`, `! FOO=1 T`). */
@@ -310,6 +435,7 @@ function findPackageManagerScript(pm: string, toks: readonly string[]): { script
     }
   };
   skipOptions();
+  i = skipYarnWorkspace(pm, toks, i);
   const word = toks[i];
   if (word === undefined) return null;
   if (word === "run" || word === "run-script") {
@@ -503,6 +629,7 @@ function matchPackageManager(pm: string, toks: string[], repo: RepoScripts | und
     }
   };
   skipOptions();
+  i = skipYarnWorkspace(pm, toks, i);
   const word = toks[i];
   if (word === undefined) return false;
   if (word === "exec" || word === "dlx") {

@@ -10,6 +10,7 @@ import {
   PM_CHECK_BINS,
   PM_VALUE_OPTS,
   TURBO_VALUE_OPTS,
+  skipYarnWorkspace,
   type RepoScripts,
 } from "./check-patterns-classify.js";
 
@@ -103,6 +104,7 @@ function addPackageManager(acc: Acc, pm: string, toks: string[], repo: RepoScrip
     while (i < toks.length && (toks[i] as string).startsWith("-")) i += valueOpts.has(toks[i] as string) ? 2 : 1;
   };
   skipOptions();
+  i = skipYarnWorkspace(pm, toks, i);
   const word = toks[i];
   if (word === undefined) return;
   if (word === "exec" || word === "dlx") {

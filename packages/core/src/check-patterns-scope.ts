@@ -4,7 +4,7 @@ import {
   parseArgs,
   valsOf,
   normalizeFirstToken,
-  stripPrefixes,
+  prefixInfo,
   unquote,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
@@ -409,7 +409,8 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
     let unplaced = false;
     for (const seg of splitSegments(stripHeredocs(command))) {
       for (let i = 0; i < seg.opens; i++) outerPrefixes.push(prefix);
-      const s = normalizeFirstToken(stripPrefixes(seg.text));
+      const info = prefixInfo(seg.text);
+      const s = normalizeFirstToken(info.stripped);
       const toks = stripRedirects(quotedTokens(s).map(unquote));
       const head = toks[0];
       if (head === "cd" || head === "pushd") {
@@ -417,6 +418,12 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
         if (arg === undefined || arg === "-" || /^[~$]/.test(arg) || arg.includes("`") || arg.includes("$(")) return "whole";
         const next = collapseDots(joinPrefix(prefix, arg));
         prefix = next === "." ? null : next;
+      } else if (matchSegment(seg.text, repo) && info.container !== null) {
+        // The command ran in a container: a host `cd` does not apply, and a workdir or project override (or a root that
+        // cannot be placed) leaves its scope unknown. It does not prove the container saw the edits.
+        const r = info.container.whole ? null : segmentRoots(toks, s);
+        if (r === null) return "whole";
+        for (const x of r) roots.push(joinPrefix(null, x));
       } else if (matchSegment(seg.text, repo)) {
         const r = segmentRoots(toks, s);
         // A named package adds no root: it covers nothing the other segments do not.

@@ -1424,3 +1424,112 @@ describe("S-43 review round 1: scope roots", () => {
     expect(placeCheckScope("cd a/b/../c && pnpm -r test")).toEqual(["a/c"]);
   });
 });
+
+describe("check-runners (S-50) phase 1: wrappers and yarn workspace", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "docker compose exec web pytest",
+    "docker compose exec -T web pytest -x",
+    "docker-compose exec web pytest",
+    "docker compose -f ci.yml exec web pytest",
+    "docker compose --profile dev run --rm web pytest",
+    "docker compose run -e FOO=bar --rm web pytest",
+    "docker compose exec -u root web pytest",
+    "docker compose exec -itu root web pytest",
+    "docker compose exec -eFOO=1 web pytest",
+    "docker compose exec --env=FOO=1 web pytest",
+    "docker exec web pytest",
+    "docker exec -it web pytest",
+    "docker exec -itu root web pytest",
+    "docker exec -e TOKEN=x -w /app web vitest run",
+    "docker exec web bundle exec pytest",
+    'docker exec web sh -c "pytest"',
+    "docker exec web bash -lc 'pytest tests/'",
+    "bundle exec vitest",
+    "bundle exec eslint .",
+    "bin/bundle exec pytest",
+    "hatch run pytest",
+    "hatch run test:pytest",
+    "hatch run -e test pytest",
+    "yarn workspace web test",
+    "yarn workspace web run test",
+    "yarn workspace web vitest run",
+    "yarn workspace web lint",
+  ])("wrapped runner is a check: %s", (c) => {
+    expect(isCheck(c)).toBe(true);
+  });
+
+  test.each([
+    "docker compose up",
+    "docker compose exec db psql -U x",
+    "docker exec web ls",
+    "docker compose exec web sh -c \"pytest || true\"",
+    'docker exec web sh -c "pytest | tail"',
+    'docker exec web sh -c "cd /app && pytest"',
+    'docker exec web sh -c "pytest; echo done"',
+    'docker exec web sh -c "pytest &"',
+    "docker exec web sh -c pytest",
+    "docker exec --help web pytest",
+    "docker compose exec --help web pytest",
+    "docker compose --version",
+    "docker compose run --entrypoint pytest web",
+    "docker compose run --entrypoint=pytest web -x",
+    "docker compose --dry-run exec web pytest",
+    "docker compose exec --nonsense web pytest",
+    "docker run --rm img pytest",
+    "podman exec web pytest",
+    "bundle install",
+    "bundle exec rails server",
+    "hatch run lint:style",
+    "hatch run test",
+    "hatch run --help",
+    "yarn workspace web lint --fix",
+    "yarn workspace web run lint --fix",
+    "yarn workspace web",
+    "yarn workspaces foreach run test",
+    "yarn workspace web vitest -u",
+    "yarn workspace web test -u",
+  ])("not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test("a wrapped check keeps its label and family, without the container option values", () => {
+    expect(classifyCommand("docker exec -e TOKEN=sekret web pytest -x").label).toBe("pytest -x");
+    expect(classifyCommand("bundle exec vitest run").label).toBe("vitest run");
+    expect(checkFamilies("docker compose exec web pytest")).toEqual({ families: ["test"], aggregate: false });
+    expect(checkFamilies("yarn workspace web test")).toEqual({ families: ["test"], aggregate: false });
+    expect(checkFamilies("yarn workspace web lint")).toEqual({ families: ["lint"], aggregate: false });
+    expect(checkFamilies("hatch run pytest")).toEqual({ families: ["test"], aggregate: false });
+  });
+
+  test("a masked exit inside the wrapper command line is still unreliable", () => {
+    expect(classifyCommand("docker exec web pytest | tail").unreliable).toBe(true);
+    expect(classifyCommand('docker exec web sh -c "pytest"').unreliable).toBe(false);
+  });
+
+  test("container scope: inner roots kept, workdir and project overrides make it whole", () => {
+    expect(checkScope("docker exec web pytest tests/api")).toEqual(["tests/api"]);
+    expect(checkScope("docker compose exec web pytest")).toEqual(["."]);
+    expect(checkScope("docker exec -w /app web pytest tests/api")).toBeNull();
+    expect(checkScope("docker exec --workdir=/app web pytest")).toBeNull();
+    expect(checkScope("docker compose exec -w /app web pytest")).toBeNull();
+    expect(checkScope("docker compose --project-directory sub exec web pytest")).toBeNull();
+    expect(checkScope("docker compose -f sub/c.yml exec web pytest")).toBeNull();
+    expect(checkScope("bundle exec vitest run tests/api")).toEqual(["tests/api"]);
+    expect(checkScope("hatch run pytest tests/api")).toEqual(["tests/api"]);
+  });
+
+  test("a host cd before a container run is not applied to the container command", () => {
+    expect(checkScope("cd sub && docker exec web pytest tests/api")).toEqual(["tests/api"]);
+    expect(checkScope("cd sub && docker exec web pytest")).toEqual(["."]);
+    expect(checkScope("cd sub && docker exec -w /app web pytest")).toBeNull();
+    expect(checkScope("cd sub && bundle exec vitest run")).toEqual(["sub"]);
+  });
+
+  test("yarn workspace scope stays unplaced", () => {
+    expect(checkScope("yarn workspace web test")).toBeNull();
+    expect(checkScope("yarn workspace web vitest run")).toBeNull();
+    expect(placeCheckScope("yarn workspace web test")).toEqual({ unplaced: ["web"] });
+  });
+});
