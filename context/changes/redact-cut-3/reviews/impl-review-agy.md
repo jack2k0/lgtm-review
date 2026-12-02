@@ -1,0 +1,17 @@
+1. **Important** | `packages/core/src/check-patterns.ts:138-149` | Mid-token drop runs before `redact(tailLead + first)`. When the 4096-byte cut splits a secret flag or keyword itself (e.g. `tailLead = "cmd --passw"`, `tail = "ord hunter2 2 failed"`, or `Authorization: Bea` + `rer hunter2 2 failed`), stripping `ord`/`rer` first destroys the flag/keyword so `redact` leaves `hunter2` unredacted and returns it. | Split `tailLead` at its last whitespace into `leadPrefix` + `leadTok`; run `redact(tailLead + originalFirst)` first, strip `redact(leadPrefix)` (fail closed to `""` on mismatch), then drop the leading non-whitespace token when `leadTok !== ""`.
+
+2. **Important** | `packages/core/src/redact.ts:521-526` | `lastDelimSegment` scans from `word.length - 1` without stripping trailing delimiters/quotes. Since `: = " ' \`` are in `RUN_DELIMS`, any `prevWord` ending in one (e.g. `x=Bearer: abc`, `x="Bearer" abc`, `"Authorization:Bearer" abc`) returns `""`, bypassing `isPrevSecret` and leaking `abc`. | Strip trailing `[:="'\`}\])]` from `word` before scanning backwards for the last delimiter.
+
+3. **Important** | `packages/core/src/redact.ts:474,511-519` | Escaped quotes in JSON-in-shell commands (`{\"password\":\"hunter` or `{\"password\": \"hunter`) and backtick-quoted keys (`` `password`=hunter ``) bypass `SECRET_ASSIGN_AT` and `wordLooksSecret` because `\"` is not matched before `:`/`=` and trailing `\` remains on the key. | Allow `(?:\\?["'\`])?` before `(?::=|[:=])` in `SECRET_ASSIGN_AT`, and strip trailing `\` alongside quotes in `wordLooksSecret`.
+
+4. **Important** | `packages/core/src/analyze.ts:865` | `findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text), ev.tailLead)` still passes `ev.tailLead` when `withoutExitPrefix` strips a leading `"Exit code N\n"` line, applying line 1's look-behind to line 2 (dropping line 2's first token or whole line). | Compute `const stripped = withoutExitPrefix(raw)` and pass `stripped === raw ? ev.tailLead : undefined`.
+
+5. **Important** | `packages/core/src/analyze.ts:827-828` | Replacing `oneLine(ev.input.filePath, 200)` with `cutPath(ev.input.filePath, 200)` drops newline/whitespace normalization; a `file_path` containing `\n`/`\r` now embeds raw newlines into step targets and `--summary` Markdown. | Normalize whitespace before cutting: `cutPath(ev.input.filePath.replace(/\s+/g, " ").trim(), 200)`.
+
+6. **Nit** | `packages/core/src/parse.test.ts:393-403` | Plan Phase 3 requires testing a secret inside `tailLead` itself (verifying prefix-matching when `redact` changes `lead.length`), but the test only checks `parseLines` storage and never runs `findMaskedFailure` or `createAnalyzer`. | Add a `findMaskedFailure(tail, "cmd --password hunter2xyz ")` test verifying `"2 failed"` is returned without leaking or corrupting the line.
+
+7. **Nit** | `packages/core/src/parse.ts:501-505` | `blocksTail` and `blocksTailLead` both iterate and `join("\n")` the entire `b.content` array on every long tool result, doubling peak allocation on huge outputs. | Return `{ tail, tailLead }` from a single pass over `b.content`.
+
+8. **Nit** | `packages/core/src/parse.test.ts:415` | Vacuous `expect(stored).not.toContain("ghp_")` on a path that never contains `"ghp_"`; also note `cutPath`'s `[long-path]` sentinel collides across distinct slash-free `>PATH_MAX` paths and a literal `[long-path]` file. | Drop the vacuous assertion (`ghp_` is covered in `redact.test.ts:1500`).
+
+**Verdict: FIX FIRST** (findings 1–3 are concrete secret leaks; 4–5 are logic/formatting regressions).

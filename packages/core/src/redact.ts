@@ -469,19 +469,72 @@ function isSecretKey(ident: string): boolean {
 const SPECIAL_PREV_WORDS = new Set(["bearer", "basic", "-p", "-u", "--user"]);
 const SEPARATOR_WORDS = new Set([":", "=", ":="]);
 
-function isSecretAssignRun(r: string): boolean {
-  const m = /^["']?(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})(?::=|[:=])/.exec(r);
-  if (!m) return false;
-  return isSecretKey(m[1]!);
+const RUN_DELIMS = "=:,{[(\"'`;|&?#";
+const URL_CREDS_AT = /["']?[a-z][a-z0-9+.-]{1,20}:\/\/[^\s\/@:]*:/iy;
+const SECRET_ASSIGN_AT = /(?:\\?["'`])?(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})(?:\\?["'`])?(?::=|[:=])./y;
+
+function isRunDelim(c: string): boolean {
+  return RUN_DELIMS.includes(c);
+}
+
+function hasTokenPrefixAt(s: string, pos: number): boolean {
+  const p = s[pos] === '"' || s[pos] === "'" ? pos + 1 : pos;
+  return TOKEN_PREFIXES.some((prefix) => s.startsWith(prefix, p));
+}
+
+function isUrlCredsCutAt(s: string, pos: number): boolean {
+  URL_CREDS_AT.lastIndex = pos;
+  const m = URL_CREDS_AT.exec(s);
+  if (m === null) return false;
+  return !s.includes("/", pos + m[0].length);
+}
+
+function isSecretAssignAt(s: string, pos: number): boolean {
+  SECRET_ASSIGN_AT.lastIndex = pos;
+  const m = SECRET_ASSIGN_AT.exec(s);
+  return m !== null && isSecretKey(m[1]!);
+}
+
+function secretStartsAt(s: string, pos: number): boolean {
+  return hasTokenPrefixAt(s, pos) || isUrlCredsCutAt(s, pos) || isSecretAssignAt(s, pos);
+}
+
+/** True when `run` or a suffix of it starting after a delimiter looks like a partial secret. Linear in `run.length`. */
+function trailingRunLooksSecret(run: string): boolean {
+  if (secretStartsAt(run, 0)) return true;
+  for (let i = 0; i < run.length - 1; i++) {
+    if (isRunDelim(run[i]!) && secretStartsAt(run, i + 1)) return true;
+    if (run[i] === "/" && hasTokenPrefixAt(run, i + 1)) return true;
+  }
+  return false;
+}
+
+function wordLooksSecret(word: string): boolean {
+  if (word === "") return false;
+  const noBracket = word.replace(/^[{\[(]+/, "").replace(/[}\])]+$/, "");
+  const colonStripped = noBracket.replace(/[:=]+$/, "");
+  const quoteStripped = colonStripped.replace(/^["'`\\]+|["'`\\]+$/g, "");
+  const lower = quoteStripped.toLowerCase();
+  if (SPECIAL_PREV_WORDS.has(lower) || SPECIAL_PREV_WORDS.has(quoteStripped)) return true;
+  return isSecretKey(quoteStripped.replace(/^-+/, ""));
+}
+
+function lastDelimSegment(word: string): string {
+  const stripped = word.replace(/[:="'\\`}\])]+$/, "");
+  for (let i = stripped.length - 1; i >= 0; i--) {
+    if (isRunDelim(stripped[i]!)) return stripped.slice(i + 1);
+  }
+  return stripped;
 }
 
 /**
  * Trims a trailing whitespace-delimited run that looks like the start of a secret cut mid-token:
- * - starts with a known token prefix;
- * - is a URL with credentials cut inside the password;
- * - is `key=value` or `key:value` (optionally quoted) where `isSecretKey(key)` is true;
+ * - starts with a known token prefix, or a suffix after `= : , { [ ( " ' \` ; | & ? #` does;
+ * - is a URL with credentials cut inside the password (same suffixes);
+ * - is `key=value` or `key:value` (optionally quoted, closing quote before `:`/`=` allowed) where `isSecretKey(key)` is true;
  * - preceded by a secret flag/key (`isSecretKey` after stripping dashes/colons/equals) or Bearer/Basic/-p/-u/--user,
- *   including when separated by a spaced `:` or `=` or `:=`.
+ *   including when separated by a spaced `:` or `=` or `:=`, and when that word is the last delimiter-separated segment
+ *   (`Authorization:Bearer`, `x=Bearer`).
  * Otherwise returns `cut` unchanged. Linear in the length of `cut`.
  */
 export function trimPartialSecret(cut: string): string {
@@ -498,9 +551,10 @@ export function trimPartialSecret(cut: string): string {
     wsStart--;
   }
 
+  let prevStart = 0;
   let prevWord = "";
   if (wsStart > 0) {
-    let prevStart = wsStart - 1;
+    prevStart = wsStart - 1;
     while (prevStart > 0 && !/\s/.test(cut[prevStart - 1]!)) {
       prevStart--;
     }
@@ -516,31 +570,33 @@ export function trimPartialSecret(cut: string): string {
         sepWordStart--;
       }
       prevWord = cut.slice(sepWordStart, sepWsStart);
+      prevStart = sepWordStart;
     }
   }
 
-  const unquotedRun = run.replace(/^["']/, "");
-  const hasTokenPrefix = TOKEN_PREFIXES.some((prefix) => unquotedRun.startsWith(prefix));
-  const isUrlCreds = /^["']?[a-z][a-z0-9+.-]{1,20}:\/\/[^\s\/@:]*:/i.exec(run);
-  const isUrlCredsCut = isUrlCreds !== null && !run.slice(isUrlCreds[0].length).includes("/");
-  const isAssign = isSecretAssignRun(run);
-
-  let isPrevSecret = false;
-  if (prevWord !== "") {
-    const noBracket = prevWord.replace(/^[{\[(]+/, "").replace(/[}\])]+$/, "");
-    const colonStripped = noBracket.replace(/[:=]+$/, "");
-    const quoteStripped = colonStripped.replace(/^["'`]+|["'`]+$/g, "");
-    const lower = quoteStripped.toLowerCase();
-    if (SPECIAL_PREV_WORDS.has(lower) || SPECIAL_PREV_WORDS.has(quoteStripped)) {
+  let isPrevSecret = wordLooksSecret(prevWord) || wordLooksSecret(lastDelimSegment(prevWord));
+  let dropFrom = wsStart;
+  if (!isPrevSecret && /^["'`]/.test(prevWord) && prevStart > 0) {
+    let beforeWs = prevStart;
+    while (beforeWs > 0 && /\s/.test(cut[beforeWs - 1]!)) beforeWs--;
+    let beforeStart = beforeWs;
+    while (beforeStart > 0 && !/\s/.test(cut[beforeStart - 1]!)) beforeStart--;
+    let beforeWord = cut.slice(beforeStart, beforeWs);
+    if (SEPARATOR_WORDS.has(beforeWord)) {
+      let sepWs = beforeStart;
+      while (sepWs > 0 && /\s/.test(cut[sepWs - 1]!)) sepWs--;
+      let sepStart = sepWs;
+      while (sepStart > 0 && !/\s/.test(cut[sepStart - 1]!)) sepStart--;
+      beforeWord = cut.slice(sepStart, sepWs);
+    }
+    if (wordLooksSecret(beforeWord) || wordLooksSecret(lastDelimSegment(beforeWord))) {
       isPrevSecret = true;
-    } else {
-      const cleaned = quoteStripped.replace(/^-+/, "");
-      isPrevSecret = isSecretKey(cleaned);
+      dropFrom = prevStart;
     }
   }
 
-  if (hasTokenPrefix || isUrlCredsCut || isAssign || isPrevSecret) {
-    return cut.slice(0, wsStart);
+  if (trailingRunLooksSecret(run) || isPrevSecret) {
+    return cut.slice(0, dropFrom);
   }
   return cut;
 }
@@ -578,6 +634,19 @@ export function cutForDisplay(s: string, max: number, ellipsis = "…", wordWind
 }
 
 const TOKEN_BODY = /[A-Za-z0-9_+\-/=.~%]/;
+
+/**
+ * Stored and step-target cut of a file path. A mid-segment cut drops back to the last `/`
+ * with no entropy threshold. A non-empty input over `max` is never `""`; if no `/` survives,
+ * the result is `[long-path]`. Inputs that already fit, and `""`, are unchanged.
+ */
+export function cutPath(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const slash = cut.lastIndexOf("/");
+  if (slash >= 0) return cut.slice(0, slash + 1);
+  return "[long-path]";
+}
 
 /** `s` without a trailing run of 8+ token-body characters, unless the run has fewer than 4 distinct characters. */
 function dropTokenTail(s: string): string {

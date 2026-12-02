@@ -171,6 +171,16 @@ describe("step grouping", () => {
     expect(JSON.stringify(s)).not.toContain("SECRET");
   });
 
+  test("a long path step target is non-empty", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const s = steps([prompt("p"), toolUse("r", "Read", { file_path: path }), toolResult("r", "ok")]);
+    const summary = s[0]!.actions[0]!.summary;
+    expect(summary.length).toBeGreaterThan(0);
+    expect(summary).not.toBe("Read");
+    expect(summary.startsWith("/")).toBe(true);
+    expect(summary.endsWith("/")).toBe(true);
+  });
+
   test("an action without result is not ok; step timing ignores it", () => {
     const s = steps([prompt("p"), toolUse("r", "Read", { file_path: `${P}/a` }, at(1))]);
     expect(s[0]!.actions[0]).toMatchObject({ ok: false });

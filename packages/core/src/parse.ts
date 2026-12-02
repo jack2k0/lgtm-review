@@ -1,6 +1,6 @@
 import { createPatch, extractPatch, type RawPatch } from "./diff.js";
 import { emptyStats, EVIDENCE_LINES_MAX, scanContent, scanDiffLines, type EditStats } from "./hints.js";
-import { cutForDisplay } from "./redact.js";
+import { cutForDisplay, cutPath } from "./redact.js";
 import type { Warning } from "./schema.js";
 
 /**
@@ -13,6 +13,8 @@ export const PROMPT_TEXT_MAX = 200;
 const RESULT_TEXT_MAX = 500;
 /** Tail of a result kept for the masked-exit inspection. */
 export const RESULT_TAIL_MAX = 4096;
+/** Look-behind kept with `tail` so a masked-failure line can be redacted with context before the cut. */
+const TAIL_LEAD_MAX = 512;
 const COMMAND_MAX = 4000;
 const PATH_MAX = 1000;
 const MAX_WARNINGS = 1000;
@@ -89,6 +91,11 @@ export type ToolResultEvent = {
   backgroundTaskId?: string;
   /** Last ~4 KB of the result text; only set when the result is longer than `text` (which keeps the head). */
   tail?: string;
+  /**
+   * Up to 512 characters immediately before `tail`'s cut, limited to the text after the last newline.
+   * Internal look-behind for masked-failure redaction; not part of Story JSON.
+   */
+  tailLead?: string;
   /** Raw record timestamp (ISO string) or null when the record has none. */
   ts: string | null;
   line: number;
@@ -254,14 +261,28 @@ function blocksRaw(content: unknown, max: number, sep: string): string {
   return out;
 }
 
-/** Last `max` characters of a message `content` (string, or list of text blocks). */
-function blocksTail(content: unknown, max: number): string {
-  if (typeof content === "string") return content.length > max ? content.slice(content.length - max) : content;
-  if (!Array.isArray(content)) return "";
+/** Last `tailMax` characters of a message `content`, plus up to `leadMax` look-behind after the last newline. */
+function blocksTailAndLead(content: unknown, tailMax: number, leadMax: number): { tail: string; tailLead: string } {
+  const fromJoined = (all: string): { tail: string; tailLead: string } => {
+    if (all.length <= tailMax) return { tail: all, tailLead: "" };
+    const cut = all.length - tailMax;
+    const raw = all.slice(Math.max(0, cut - leadMax), cut);
+    const nl = raw.lastIndexOf("\n");
+    return { tail: all.slice(cut), tailLead: nl === -1 ? raw : raw.slice(nl + 1) };
+  };
+  if (typeof content === "string") return fromJoined(content);
+  if (!Array.isArray(content)) return { tail: "", tailLead: "" };
   const parts: string[] = [];
   for (const b of content) if (isObj(b) && b.type === "text" && typeof b.text === "string") parts.push(b.text);
-  const all = parts.join("\n");
-  return all.length > max ? all.slice(all.length - max) : all;
+  if (parts.length === 0) return { tail: "", tailLead: "" };
+  let size = 0;
+  let from = parts.length;
+  while (from > 0 && size < tailMax + leadMax) {
+    from--;
+    if (size > 0) size += 1;
+    size += (parts[from] as string).length;
+  }
+  return fromJoined(parts.slice(from).join("\n"));
 }
 
 /**
@@ -306,10 +327,10 @@ function sanitizeInput(name: string, input: unknown, detail: boolean): ToolInput
     if (c !== undefined) out.command = cutCommand(c);
   }
   const p = str(input.file_path) ?? str(input.notebook_path);
-  if (p !== undefined) out.filePath = cutText(p, PATH_MAX);
+  if (p !== undefined) out.filePath = cutPath(p, PATH_MAX);
   if (name === "SendMessage") {
     const to = str(input.to);
-    if (to !== undefined) out.to = cutText(to, PATH_MAX);
+    if (to !== undefined) out.to = cutPath(to, PATH_MAX);
   }
   if (name === "Write" && typeof input.content === "string") {
     out.contentLines = countLines(input.content);
@@ -347,7 +368,7 @@ function parseBashEdits(diff: unknown, detail: boolean): BashEdit[] | undefined 
     const deleted = hunks.length > 0 && hunks.every((h) => h.newStart === 0 && h.newLines === 0);
     const created = hunks.length > 0 && hunks.every((h) => h.oldStart === 0 && h.oldLines === 0);
     const edit: BashEdit = {
-      path: cutText(path, PATH_MAX),
+      path: cutPath(path, PATH_MAX),
       kind: deleted ? "D" : created ? "A" : "M",
       added,
       removed,
@@ -474,8 +495,11 @@ export function createParser(opts: ParserOptions = {}): Parser {
         const ev: ToolResultEvent = { type: "tool_result", toolUseId: id, isError, text, background: false, ts: nonEmptyStr(rec.timestamp) ?? null, line: lineNo };
         if (agentTag !== undefined) ev.agentId = agentTag;
         if (rawText.length >= RESULT_TEXT_MAX) {
-          const tail = blocksTail(b.content, RESULT_TAIL_MAX);
-          if (tail.length > 0) ev.tail = tail;
+          const { tail, tailLead } = blocksTailAndLead(b.content, RESULT_TAIL_MAX, TAIL_LEAD_MAX);
+          if (tail.length > 0) {
+            ev.tail = tail;
+            if (tailLead.length > 0) ev.tailLead = tailLead;
+          }
         }
         if (isError) {
           const code = exitCodeOf(results.length === 1 && typeof rec.toolUseResult === "string" ? rec.toolUseResult : undefined, text);

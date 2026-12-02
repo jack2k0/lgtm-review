@@ -373,6 +373,71 @@ describe("result tail", () => {
     expect(long.text).toHaveLength(500);
     expect(long.tail).toBe(text.slice(-4096));
   });
+
+  test("a 4096-character tail stores look-behind after the last newline, up to 512 characters", () => {
+    const first = " hunter2 2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const lead = "--password ";
+    const text = "head\n" + lead + tail;
+    const long = parseLines([toolResult("t1", [{ type: "text", text }])]).events[0] as {
+      text: string;
+      tail?: string;
+      tailLead?: string;
+    };
+    expect(long.tail).toBe(text.slice(-4096));
+    expect(long.tail).toBe(tail);
+    expect(long.tailLead).toBe(lead);
+  });
+
+  test("a secret that sits only in the look-behind is stored on tailLead, not on tail", () => {
+    const first = "2 failed";
+    const tail = first + "\n" + "o".repeat(4096 - first.length - 1);
+    expect(tail).toHaveLength(4096);
+    const lead = "cmd --password hunter2xyz ";
+    const text = lead + tail;
+    const long = parseLines([toolResult("t1", [{ type: "text", text }])]).events[0] as { tail?: string; tailLead?: string };
+    expect(long.tail).toBe(text.slice(-4096));
+    expect(long.tail).not.toContain("hunter2xyz");
+    expect(long.tailLead).toContain("hunter2xyz");
+  });
+});
+
+describe("path cuts", () => {
+  test("a long file_path is stored non-empty and ends at a slash", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const { events } = parseLines([toolUse("t1", "Read", { file_path: path })]);
+    const stored = events[0]?.type === "tool_use" ? events[0].input.filePath : undefined;
+    expect(stored).toBeDefined();
+    expect(stored!.length).toBeGreaterThan(0);
+    expect(stored!.length).toBeLessThanOrEqual(1000);
+    expect(stored!.endsWith("/")).toBe(true);
+  });
+
+  test("a file_path with no slash over PATH_MAX is [long-path]", () => {
+    const { events } = parseLines([toolUse("t1", "Read", { file_path: "a".repeat(1001) })]);
+    expect(events[0]).toMatchObject({ type: "tool_use", input: { filePath: "[long-path]" } });
+  });
+
+  test("SendMessage to uses the path cut", () => {
+    const { events } = parseLines([toolUse("t1", "SendMessage", { to: "a".repeat(1001) })]);
+    expect(events[0]).toMatchObject({ type: "tool_use", input: { to: "[long-path]" } });
+  });
+
+  test("a long bash-edit path is stored non-empty", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const { events } = parseLines([
+      toolResult("t1", "ok", {
+        toolUseResult: {
+          bashEditDiff: { files: [{ filePath: path, hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }] }] },
+        },
+      }),
+    ]);
+    const stored = events[0]?.type === "tool_result" ? events[0].bashEditDiff?.[0]?.path : undefined;
+    expect(stored).toBeDefined();
+    expect(stored!.length).toBeGreaterThan(0);
+    expect(stored!.endsWith("/")).toBe(true);
+  });
 });
 
 describe("task notifications", () => {

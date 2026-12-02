@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
-import { cutForDisplay, trimPartialSecret } from "./redact.js";
+import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
 import { PROMPT_TEXT_MAX, parseLines } from "./parse.js";
-import { prompt } from "./testing/records.js";
+import { prompt, toolUse } from "./testing/records.js";
 
 // Every secret below is assembled at test time from fragments and a deterministic pseudo-random body, so that no file
 // of the repository contains a complete realistic secret (fixture secret scan, push protection).
@@ -577,6 +577,57 @@ describe("trimPartialSecret", () => {
     expect(trimPartialSecret("api_key = sec")).toBe("api_key =");
     expect(trimPartialSecret("token := secret")).toBe("token :=");
     expect(trimPartialSecret("title : foo")).toBe("title : foo");
+  });
+
+  test("drops a trailing run when a delimiter-prefixed suffix is URL creds, a token prefix, or a secret assignment", () => {
+    const cmd = (x: string) => trimPartialSecret(`cmd ${x}`);
+    expect(cmd("url=postgres://u:Hunter2")).not.toContain("Hunter2");
+    expect(cmd('{"db":"postgres://u:Hunter2')).not.toContain("Hunter2");
+    expect(cmd("[postgres://u:Hunter2")).not.toContain("Hunter2");
+    expect(cmd(",postgres://u:Hunter2")).not.toContain("Hunter2");
+    expect(cmd("x=ghp_abcDEF")).not.toContain("ghp_");
+    expect(cmd('{"k":"ghp_abcDEF')).not.toContain("ghp_");
+    expect(cmd(",AKIAIOSFODNN")).not.toContain("AKIA");
+    expect(cmd("(sk-abc")).not.toContain("sk-");
+    expect(cmd('{"password":"hunter')).not.toContain("hunter");
+    expect(cmd('"token":"abcd')).not.toContain("abcd");
+    expect(cmd("a=1,password=hunt")).not.toContain("hunt");
+    expect(cmd("https://h/p?token=abcd")).not.toContain("abcd");
+    expect(cmd('{"a":1,"password": "hunter')).not.toContain("hunter");
+  });
+
+  test("isPrevSecret uses the previous word's last delimiter-separated segment", () => {
+    expect(trimPartialSecret("cmd Authorization:Bearer abc")).not.toContain("abc");
+    expect(trimPartialSecret("cmd x=Bearer abc")).not.toContain("abc");
+  });
+
+  test("isPrevSecret strips trailing delimiters and quotes before the last segment", () => {
+    expect(trimPartialSecret("cmd x=Bearer: abc")).not.toContain("abc");
+    expect(trimPartialSecret('cmd x="Bearer" abc')).not.toContain("abc");
+    expect(trimPartialSecret('cmd "Authorization:Bearer" abc')).not.toContain("abc");
+  });
+
+  test("a secret assignment with an escaped or backtick quote before : or = is trimmed", () => {
+    expect(trimPartialSecret('cmd {\\"password\\":\\"hunter')).not.toContain("hunter");
+    expect(trimPartialSecret('cmd {\\"password\\": \\"hunter')).not.toContain("hunter");
+    expect(trimPartialSecret("cmd `password`=hunter")).not.toContain("hunter");
+  });
+
+  test("a token prefix after a slash inside the run is trimmed", () => {
+    expect(trimPartialSecret("a/ghp_abc")).toBe("");
+    expect(trimPartialSecret("/usr/bin/ghp_abcdefgh")).toBe("");
+    expect(trimPartialSecret("/usr/local/bin")).toBe("/usr/local/bin");
+    expect(trimPartialSecret("src/sk/app.ts")).toBe("src/sk/app.ts");
+  });
+
+  test("a quoted value split across words after a secret key drops the whole value", () => {
+    expect(trimPartialSecret('password = "hunter two')).not.toContain("hunter");
+    expect(trimPartialSecret('password = "hunter two')).not.toContain("two");
+    expect(trimPartialSecret('echo "hello world')).toBe('echo "hello world');
+  });
+
+  test("a benign comma-separated assignment is unchanged", () => {
+    expect(trimPartialSecret("cmd a=1,b=2")).toBe("cmd a=1,b=2");
   });
 });
 
@@ -1450,6 +1501,61 @@ describe("cutForDisplay", () => {
     expect(cutForDisplay("shortENER", 6)).toBe("short…");
     expect(cutForDisplay("a".repeat(30), 12)).toBe(`${"a".repeat(11)}…`);
     expect(cutForDisplay(`${"a".repeat(8)}b`, 8, "")).toBe("a".repeat(8));
+  });
+
+  test("low-entropy token tails are kept (dropTokenTail exception)", () => {
+    const line = "+" + "x".repeat(2100);
+    expect(cutForDisplay(line, 2001, "")).toBe(line.slice(0, 2001));
+    expect(cutForDisplay(line, 2001, "")).toHaveLength(2001);
+  });
+});
+
+describe("cutPath", () => {
+  test("a long repeating path cut to 1000 is non-empty, ends at a slash, and keeps no prefix of the cut segment", () => {
+    const path = "/" + "src/abcDEF12/".repeat(90);
+    const out = cutPath(path, 1000);
+    expect(out.length).toBeGreaterThan(0);
+    expect(out.endsWith("/")).toBe(true);
+    expect(path.startsWith(out)).toBe(true);
+    const cutSeg = path.slice(out.length).split("/")[0]!;
+    expect(cutSeg.length).toBeGreaterThan(0);
+    expect(out.endsWith(cutSeg.slice(0, Math.min(3, cutSeg.length)))).toBe(false);
+  });
+
+  test("a cut landing at …/dir/ghp_ab keeps no ghp_ prefix", () => {
+    const path = "x/".repeat(495) + "dir/ghp_ab" + "Z9y".repeat(40);
+    const out = cutPath(path, 1000);
+    expect(out).toContain("/dir/");
+    expect(out).not.toContain("ghp_");
+  });
+
+  test("a path with no slash over the limit is [long-path]", () => {
+    expect(cutPath("a".repeat(1001), 1000)).toBe("[long-path]");
+  });
+
+  test("cutPath of an empty string is empty", () => {
+    expect(cutPath("", 10)).toBe("");
+  });
+
+  test("a path under the limit is unchanged", () => {
+    expect(cutPath("/short/path.ts", 1000)).toBe("/short/path.ts");
+  });
+});
+
+describe("cutCommand padding after trimPartialSecret", () => {
+  test("a trimmed command is still length 4000 with only trailing spaces added", () => {
+    const secret = "url=postgres://u:Hunter2extra";
+    const prefix = `echo ${"x".repeat(3970)} `;
+    const cmd = prefix + secret;
+    expect(prefix).toHaveLength(3976);
+    expect(cmd.length).toBeGreaterThan(4000);
+    const { events } = parseLines([toolUse("t1", "Bash", { command: cmd })]);
+    const stored = events[0]?.type === "tool_use" ? events[0].input.command : undefined;
+    expect(stored).toBeDefined();
+    expect(stored).toHaveLength(4000);
+    expect(stored!.trimEnd()).toBe(prefix.trimEnd());
+    expect(stored!.slice(stored!.trimEnd().length)).toMatch(/^ *$/);
+    expect(stored).not.toContain("Hunter");
   });
 });
 

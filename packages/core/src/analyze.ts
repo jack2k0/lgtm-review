@@ -4,6 +4,7 @@ import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type R
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
 import { createParser, type Event, type TaskNotificationEvent, type ToolInput, type ToolResultEvent } from "./parse.js";
 import { agentWorktreeRoot, resolveCheckScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope } from "./scope.js";
+import { cutPath } from "./redact.js";
 import { ACTIONS_MAX, buildSteps, failureExcerpt, kindOf, oneLine, QUOTES_PER_STEP, type ActionRec } from "./steps.js";
 import { actionPhase, createTimingTracker, parseTs, type TimingTracker } from "./timing.js";
 import { createSubagentCollector, emptyFlags, mergeSubagents, planContinuations, textWeight, type MergeContext, type MergeFlags, type SubagentTranscript } from "./subagents.js";
@@ -820,7 +821,12 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             action = {
               tool: ev.name,
               kind,
-              target: oneLine(ev.input.command ?? ev.input.filePath ?? ev.input.hint ?? "", 200),
+              target:
+                ev.input.command !== undefined
+                  ? oneLine(ev.input.command, 200)
+                  : ev.input.filePath !== undefined
+                    ? cutPath(ev.input.filePath.replace(/\s+/g, " ").trim(), 200)
+                    : oneLine(ev.input.hint ?? "", 200),
               done: false,
               ok: false,
               phase: actionPhase(ev.name, { isCheck: check !== null, edited: false }, cur.failing.has(thread)),
@@ -856,7 +862,10 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.neverRan && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
             const ignoreOwnedExit =
               (use.check.filtered || use.check.exitNotOwned) && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
-            const filterLine = neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text)) : null;
+            const rawTail = ev.tail ?? ev.text;
+            const stripped = withoutExitPrefix(rawTail);
+            const filterLine =
+              neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(stripped, stripped === rawTail ? ev.tailLead : undefined) : null;
             if ((neverRanExit || ignoreOwnedExit) && filterLine === null) {
               // The non-zero exit is not the check's (filter no-match, T never ran, or `! T` with no failure line).
               use.check.ignored = true;
@@ -888,7 +897,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.hidden = true;
             } else {
               const line =
-                use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text) : null;
+                use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text, ev.tailLead) : null;
               if (line !== null) {
                 use.check.masked = true;
                 use.check.maskedLine = line;
