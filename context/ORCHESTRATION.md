@@ -2,6 +2,7 @@
 
 ## Kolejka właściciela
 Każda pozycja: akcja → dowód → ile minut.
+- 2026-12-02, Opus odłożył (~1 min): S-48 eksport HTML z uprawnieniami 0600 zamiast 0644 — wymaga zmiany `e2e.test.ts:268` (przypina 0644). Rekomendacja: tak (eksport zawiera treść sesji).
 - 2026-12-02, Opus odłożył (~3 min): (a) S-44 P3: brakujący/niepełny transkrypt subagenta po rozstrzygającym checku → `unchecked`? Wymaga zmiany etykiet `subagent-missing`, `steps-mixed`, ich goldenów i `subagents.test.ts:293-296`. Rekomendacja: tak. (b) S-47 `.envrc` jako plik env: wymaga zmiany `redact.test.ts:215`. Rekomendacja: tak. (c) S-47 neutralizacja `@`/`#` w `--summary`: zmienia golden `scoped-checks.summary.md:40` (`@acme/web`). Rekomendacja: tylko `@` przed nazwą użytkownika poza zakresem pakietu — albo nie ruszać.
 - S-53 (2026-12-02, Opus odłożył, ~2 min): (1) `T && echo ok &` — dziś `checked (exit code not verified)` (`analyze.test.ts:1903`, runda 1 S-42); R4 chce „brak wyniku”. Zgoda na zmianę tego oczekiwania? Rekomendacja: tak (`&` tła całą listę, exit nigdy nie widziany). (2) `T | tail` — dziś `checked` z notką, przypięte przez `masked-exit.labels.json` 3 i 7 i ~12 oczekiwań; R17 chce ukryć. Rekomendacja: zostawić (tail pokazuje podsumowanie runnera).
 - Push lokalnych commitów → bloki bramki w opisach merge od ostatniego pushu (`git log origin/main..main --merges`), High czytać przed pushem → ~5 min na merge High.
