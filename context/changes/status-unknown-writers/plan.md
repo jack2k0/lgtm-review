@@ -93,4 +93,4 @@ labels: new-only
 
 #### Manual
 
-- [ ] 3.2 Orchestrator records the real-log audit
+- [x] 3.2 Orchestrator records the real-log audit

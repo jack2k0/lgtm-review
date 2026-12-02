@@ -1,7 +1,7 @@
 ---
 change_id: status-unknown-writers
 title: MCP edits and unanalysed or truncated subagent work count as unchecked (S-44)
-status: planned
+status: implemented
 created: 2026-12-02
 updated: 2026-12-02
 archived_at: null
