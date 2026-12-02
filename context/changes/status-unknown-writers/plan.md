@@ -75,22 +75,22 @@ labels: new-only
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass — 797c7c6
+- [x] 1.2 pnpm check and gate — 797c7c6
 
 ### Phase 2: judging
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass — 1773c05
+- [x] 2.2 pnpm check and gate — 1773c05
 
 ### Phase 3: README + audit
 
 #### Automated
 
-- [ ] 3.1 pnpm check and gate
+- [x] 3.1 pnpm check and gate
 
 #### Manual
 
-- [ ] 3.2 Orchestrator records the real-log audit
+- [x] 3.2 Orchestrator records the real-log audit

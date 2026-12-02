@@ -2586,3 +2586,127 @@ describe("S-43 review round 1: L13 note", () => {
     expect(p.reason).not.toContain("earlier full run failed");
   });
 });
+
+describe("unknown writers (S-44)", () => {
+  const SUFFIX = "(mcp edits may be incomplete)";
+  const mcp = (id: string, name = "mcp__fs__write_file", input: Record<string, unknown> = { path: "/x/a.txt", content: "hi" }, isError = false): string[] => [
+    toolUse(id, name, input),
+    toolResult(id, isError ? "failed" : "ok", isError ? { isError: true } : {}),
+  ];
+
+  test("check passes, then an MCP write, no later check => unchecked with the suffix", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm test"), ...mcp("m1")]);
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toBe(`1 edit after last check ${SUFFIX}`);
+    expect(p.files.map((f) => f.path)).toEqual([F]);
+  });
+
+  test("an MCP write, then a passing check => checked, no suffix", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...mcp("m1"), ...bash("b1", "pnpm test")]);
+    expect(p).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+  });
+
+  test("an errored MCP write does nothing", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm test"), ...mcp("m1", undefined, undefined, true)]);
+    expect(p).toMatchObject({ status: "checked" });
+  });
+
+  test("read-only and non-file MCP calls do nothing", () => {
+    const p = one([
+      prompt("q"),
+      ...edit("e1"),
+      ...bash("b1", "pnpm test"),
+      ...mcp("m1", "mcp__fs__read_file", { path: "/x/a.txt" }),
+      ...mcp("m2", "mcp__github__create_issue", { title: "t", body: "b" }),
+      ...mcp("m3", "mcp__fs__search", { path: "/x", query: "q" }),
+    ]);
+    expect(p).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+  });
+
+  test("only an MCP write and no check => unchecked, not no-changes", () => {
+    const p = one([prompt("q"), ...mcp("m1")]);
+    expect(p).toMatchObject({ status: "unchecked", reason: `no checks ran ${SUFFIX}` });
+    expect(p.files).toEqual([]);
+  });
+
+  test("a shape-only writer (unknown name, path + content) counts", () => {
+    const p = one([prompt("q"), ...mcp("m1", "mcp__x__frobnicate", { file: "/x/a.txt", content: "hi" })]);
+    expect(p.status).toBe("unchecked");
+  });
+
+  test("a check launched before the MCP write finished does not cover it (S-54)", () => {
+    const p = one([
+      prompt("q"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      toolUse("m1", "mcp__fs__write_file", { path: "/x/a.txt", content: "hi" }),
+      toolResult("m1", "ok"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok", stderr: "", interrupted: false } }),
+    ]);
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toContain(SUFFIX);
+  });
+
+  test("a documentation edit plus an MCP write is not documentation only", () => {
+    const p = one([prompt("q"), ...edit("e1", "/home/user/project/README.md"), ...mcp("m1")]);
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toBe(`no checks ran ${SUFFIX}`);
+  });
+
+  const SHAPE_ONLY = "mcp__x__frobnicate";
+  const shapeInput = { path: "/x/a.txt", content: "hi" };
+
+  // Changed on this branch (S-44 review round 1, A5): shape-only tool so the parser's writeShape is what is tested.
+  test("an MCP write in a subagent before the main-thread check is covered by it", () => {
+    const a = createAnalyzer();
+    for (const l of [prompt("go"), toolUse("ag", "Agent", { description: "d" }), toolResult("ag", "done")]) a.push(l);
+    a.addSubagent("ag", [prompt("task"), ...mcp("sm1", SHAPE_ONLY, shapeInput)], { agentId: "a1", description: "d" });
+    for (const l of bash("b1", "pnpm test")) a.push(l);
+    const p = a.finish().prompts[0]!;
+    expect(p.status).toBe("checked");
+    expect(p.reason).not.toContain(SUFFIX);
+  });
+
+  test("an MCP write in a subagent after the main-thread check is not covered", () => {
+    const a = createAnalyzer();
+    for (const l of [prompt("go"), ...bash("b1", "pnpm test"), toolUse("ag", "Agent", { description: "d" }), toolResult("ag", "done")]) a.push(l);
+    a.addSubagent("ag", [prompt("task"), ...mcp("sm1", SHAPE_ONLY, shapeInput)], { agentId: "a1", description: "d" });
+    const p = a.finish().prompts[0]!;
+    expect(p.status).toBe("unchecked");
+    expect(p.reason).toContain(SUFFIX);
+    expect(p.reason).toContain("by subagent d");
+  });
+
+  test("an Edit without file_path is not an unknown writer", () => {
+    const p = one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm test"), toolUse("e2", "Edit", { old_string: "a", new_string: "b" }), toolResult("e2", "ok")]);
+    expect(p.reason).not.toContain(SUFFIX);
+  });
+
+  describe("trees (S-44 review round 1, O1)", () => {
+    const P = "/home/user/project";
+    const WT = `${P}/.claude/worktrees/wt-9`;
+    const inWt = (lines: string[]): string[] =>
+      lines.map((l) => {
+        const o = JSON.parse(l) as Record<string, unknown>;
+        o.cwd = WT;
+        return JSON.stringify(o);
+      });
+
+    test("a check in an agent worktree does not cover an MCP write of the main tree", () => {
+      const a = createAnalyzer();
+      for (const l of [prompt("go"), ...mcp("m1"), toolUse("ag", "Agent", { description: "d", isolation: "worktree" }), toolResult("ag", "done")]) a.push(l);
+      a.addSubagent("ag", inWt([prompt("task"), ...bash("sb", "pnpm test")]), { agentId: "a1", description: "d" });
+      const p = a.finish().prompts[0]!;
+      expect(p.status).toBe("unchecked");
+      expect(p.reason).not.toContain("worktrees");
+    });
+
+    test("a check run outside the tree gets the same verdict for an MCP write as for a code edit", () => {
+      const cmd = "cd /tmp/other && pnpm test";
+      const code = one([prompt("q"), ...edit("e1", `${P}/src/a.ts`), ...bash("b1", cmd)]);
+      resetIds();
+      const viaMcp = one([prompt("q"), ...mcp("m1"), ...bash("b1", cmd)]);
+      expect(viaMcp.status).toBe(code.status);
+      expect(viaMcp.reason).toBe(code.reason);
+    });
+  });
+});

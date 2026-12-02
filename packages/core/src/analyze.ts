@@ -7,6 +7,7 @@ import { agentWorktreeRoot, inSessionTree, isAbs, OUTSIDE_TREE_NOTE, resolveChec
 import { cutPath } from "./redact.js";
 import { ACTIONS_MAX, buildSteps, failureExcerpt, kindOf, oneLine, QUOTES_PER_STEP, type ActionRec } from "./steps.js";
 import { actionPhase, createTimingTracker, parseTs, type TimingTracker } from "./timing.js";
+import { isUnknownWriter } from "./unknown-writers.js";
 import { createSubagentCollector, emptyFlags, mergeSubagents, planContinuations, textWeight, type MergeContext, type MergeFlags, type SubagentTranscript } from "./subagents.js";
 import type { FileChange, FileDiff, PromptAnalysis, PromptDetail, SessionAnalysis, Status, Warning } from "./schema.js";
 
@@ -107,8 +108,10 @@ interface EditRec {
   scratch: boolean;
   /** Agent id of the subagent that made the edit; `""` for the parent thread. */
   thread: string;
-  /** Working directory of an edit-tool call, which resolves a relative file path; `null` for shell edits. */
+  /** Working directory of an edit-tool call (resolves a relative path) or of an unknown edit (stands for its tree); `null` for shell edits. */
   cwd: string | null;
+  /** An edit through a non-built-in tool (MCP, unknown): no path, always code, never documentation or scratch (S-44). */
+  unknown?: boolean;
 }
 
 interface CheckRec {
@@ -443,14 +446,26 @@ function failureReason(c: CheckRec, via: (thread: string) => string): string {
   return (out === "" ? `${c.label} failed (exit ${c.exit})` : `${c.label} failed: ${out}`) + via(c.thread);
 }
 
+/**
+ * Absolute code paths an edit touched. An unknown edit (MCP) has no path: its call directory stands for it, so a check
+ * of another worktree or tree, or one scoped away from that directory, is judged as it would be for a code edit there.
+ */
+function codePathsOf(e: EditRec): string[] {
+  if (e.unknown === true) return e.cwd !== null && isAbs(e.cwd) ? [normalizePath(e.cwd)] : [];
+  const out: string[] = [];
+  for (const f of e.files) {
+    if (f.cls !== "code") continue;
+    const abs = editedAbs(e, f);
+    if (abs !== null) out.push(abs);
+  }
+  return out;
+}
+
 /** Completed, non-ignored checks that cover at least one edited code file (same filter as `judge`). */
 function coveringCompleted(p: PromptState): CheckRec[] {
   const edits = p.edits.filter((e) => !e.gitOp && !e.doc && !e.scratch);
   const editedPaths = new Set<string>();
-  for (const e of edits) for (const f of e.files) if (f.cls === "code") {
-    const abs = editedAbs(e, f);
-    if (abs !== null) editedPaths.add(abs);
-  }
+  for (const e of edits) for (const abs of codePathsOf(e)) editedPaths.add(abs);
   const coversNone = (c: CheckRec): boolean => {
     if (c.exit !== 0 || c.masked || editedPaths.size === 0) return false;
     const tree = c.scope?.worktree ?? null;
@@ -553,11 +568,11 @@ function judge(
       // Every code file is checked against the passing checks that finished after its last edit and launched after it (D5).
       const files = new Map<string, { lastSeq: number; lastUseSeq: number }>();
       for (const e of edits) {
-        for (const f of e.files) {
-          if (f.cls !== "code") continue;
-          const seen = files.get(f.path);
-          if (seen === undefined) files.set(f.path, { lastSeq: e.seq, lastUseSeq: e.useSeq });
-          else files.set(f.path, { lastSeq: Math.max(seen.lastSeq, e.seq), lastUseSeq: Math.max(seen.lastUseSeq, e.useSeq) });
+        const paths = e.unknown === true ? codePathsOf(e) : e.files.filter((f) => f.cls === "code").map((f) => f.path);
+        for (const path of paths) {
+          const seen = files.get(path);
+          if (seen === undefined) files.set(path, { lastSeq: e.seq, lastUseSeq: e.useSeq });
+          else files.set(path, { lastSeq: Math.max(seen.lastSeq, e.seq), lastUseSeq: Math.max(seen.lastUseSeq, e.useSeq) });
         }
       }
       const gaps: string[] = [];
@@ -634,8 +649,13 @@ function judge(
   return { status: "unchecked", reason: `${plural(afterEdits.length, "edit")} after last check${via(latest.thread)}`, outOfScope: new Map() };
 }
 
-function reasonOf(p: PromptState, reason: string): string {
+function reasonOf(p: PromptState, reason: string, status: Status): string {
   let r = p.shellHeuristic ? `${reason} (shell edits may be incomplete)` : reason;
+  if (status === "unchecked") {
+    // Only an unknown edit no check covers makes the verdict depend on edits the file list cannot show.
+    const last = lastCheckCoverage(p);
+    if (p.edits.some((e) => e.unknown === true && (last === null || e.seq > last.coveredSeq || e.useSeq > last.useSeq))) r += " (mcp edits may be incomplete)";
+  }
   if (p.flags.missing) r += "; subagent activity not analysed";
   if (p.flags.depth) r += "; subagent activity not analysed (depth > 3)";
   if (p.flags.eventCap) r += "; subagent transcript truncated (event cap)";
@@ -1091,6 +1111,12 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
           use.prompt.edits.push(rec);
           noteEdit(use.prompt, rec);
         }
+        if (groups.length === 0 && touches.length === 0 && !EDIT_TOOLS.has(use.name) && use.name !== "Bash" && isUnknownWriter(use.name, use.input)) {
+          // An edit through a tool the analyzer does not know: no path, so never documentation or scratch (S-44).
+          const rec: EditRec = { seq, useSeq: use.useSeq, files: [], gitOp: false, doc: false, scratch: false, thread: use.thread, cwd: use.cwd ?? parser.meta().cwd, unknown: true };
+          use.prompt.edits.push(rec);
+          noteEdit(use.prompt, rec);
+        }
         if (touches.length > 0 && act) act.edits = touches.map((t) => ({ path: t.path, kind: t.kind, added: t.added, removed: t.removed }));
         return;
       }
@@ -1198,7 +1224,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
           uuid: p.uuid,
           text: p.text,
           status: j.status,
-          reason: reasonOf(p, j.reason),
+          reason: reasonOf(p, j.reason, j.status),
           files: aggregateFiles(p.edits),
           partial: p.partial,
           ...p.timing.result(p.checks.filter((c) => !c.ignored).length),
