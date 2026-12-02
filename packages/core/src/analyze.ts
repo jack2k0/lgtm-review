@@ -585,16 +585,26 @@ function judge(
         scopeNote = ` (${[...notes].join("; ")})`;
       }
       // A scoped pass after a failing run of the whole project clears that failure (same family, newest result), but it proves less.
+      // L13: a full-project fail that finished before the last edit stays visible too, unless a later full/aggregate
+      // pass of that family exists. A fail launched before the last edit and finished after it is in-flight overlap, not earlier.
+      const sameFamilyAsLast = (c: CheckRec): boolean =>
+        c.families.some((f) => (lastCompleted.aggregate ? true : lastCompleted.families.includes(f)));
+      const newerPassingFull = (failed: CheckRec): boolean =>
+        completed.some(
+          (p) =>
+            !checkFailed(p) &&
+            p.scope === null &&
+            p.coveredSeq > failed.coveredSeq &&
+            (p.aggregate || p.families.some((f) => failed.families.includes(f))),
+        );
       const supersedes =
         lastCompleted.scope !== null &&
-        completed.some(
-          (c) =>
-            checkFailed(c) &&
-            c.scope === null &&
-            coversEdit(c, lastEdit, lastEditUse) &&
-            c.coveredSeq < lastCompleted.coveredSeq &&
-            c.families.some((f) => (lastCompleted.aggregate ? true : lastCompleted.families.includes(f))),
-        );
+        completed.some((c) => {
+          if (!checkFailed(c) || c.scope !== null || c.coveredSeq >= lastCompleted.coveredSeq || !sameFamilyAsLast(c)) return false;
+          if (c.useSeq <= lastEditUse && c.coveredSeq > lastEdit) return false;
+          if (newerPassingFull(c)) return false;
+          return coversEdit(c, lastEdit, lastEditUse) || c.coveredSeq < lastEdit;
+        });
       if (supersedes) {
         scopeNote = scopeNote === "" ? ` (scoped to ${lastCompleted.scope?.label}; earlier full run failed)` : `${scopeNote} (earlier full run failed)`;
       }

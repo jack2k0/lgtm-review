@@ -1849,6 +1849,33 @@ describe("status-evidence review round 1", () => {
     const same = one([prompt("q"), ...edit("e1", WEB), ...bash("b1", "pnpm test", { exit: 1 }), ...bash("b2", "pnpm test")]);
     expect(same.reason).toBe("pnpm test passed after last edit");
   });
+
+  test("L13: a failing full run then an edit then a passing scoped check keeps the earlier-failure note", () => {
+    const WEB = "/home/user/project/packages/web/src/a.ts";
+    const p = one([
+      prompt("q"),
+      ...edit("e1", WEB),
+      ...bash("b1", "pnpm test", { exit: 1, output: "1 failed" }),
+      ...edit("e2", WEB),
+      ...bash("b2", "cd packages/web && pnpm test"),
+    ]);
+    expect(p.status).toBe("checked");
+    expect(p.reason).toContain("earlier full run failed");
+  });
+
+  test("L13: an intervening passing full run clears the earlier-failure note", () => {
+    const WEB = "/home/user/project/packages/web/src/a.ts";
+    const p = one([
+      prompt("q"),
+      ...edit("e1", WEB),
+      ...bash("b1", "pnpm test", { exit: 1, output: "1 failed" }),
+      ...bash("b2", "pnpm test"),
+      ...edit("e2", WEB),
+      ...bash("b3", "cd packages/web && pnpm test"),
+    ]);
+    expect(p.status).toBe("checked");
+    expect(p.reason).not.toContain("earlier full run failed");
+  });
 });
 
 describe("status-exit-owner (S-42)", () => {
@@ -2452,6 +2479,14 @@ describe("status-tree-2 (H2): a whole-project check covers only the session tree
     expect(p.status).toBe("checked");
     expect(scoped(p).map((h) => h.path)).toEqual([SRC]);
     expect(p.reason).toContain("scoped to");
+  });
+
+  test("a whole command (pnpm -r test) run from a sibling directory covers none of the session's edits", () => {
+    const p = one([prompt("q"), ...edit("e1", SRC), ...bashFrom("b1", "/home/user/other-repo", "pnpm -r test")]);
+    expect(p.status).toBe("checked");
+    expect(scoped(p).map((h) => h.path)).toEqual([SRC]);
+    expect(p.reason).toContain("scoped to");
+    expect(scoped(p)[0]?.reason).toMatch(/outside/);
   });
 
   test("cd ../x && pnpm -r test is rooted at ../x", () => {
