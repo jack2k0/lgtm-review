@@ -1,4 +1,4 @@
-import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, placeCheckScope, resultExitNotOwned, resultNeverRan, resultSkippedOnPass, resultUnobserved, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
+import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, normalizeFirstToken, placeCheckScope, resultExitNotOwned, resultNeverRan, resultSkippedOnPass, resultUnobserved, splitSegments, stripHeredocs, stripPrefixes, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
 import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, type ShellMutation } from "./shell-edits.js";
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
@@ -349,6 +349,13 @@ function failureOutput(output: string): string {
 /** The tool-result wrapper `Exit code N` is the command's status, not a failure signal in its output. */
 function withoutExitPrefix(text: string): string {
   return text.replace(/^\s*(?:Error:\s*)?Exit code \d+\s*\n?/, "");
+}
+
+/** Grep and ripgrep use exit 1 for no matches. Other output filters have their own exit conventions. */
+function hasTerminalGrepFilter(command: string): boolean {
+  const terminal = splitSegments(stripHeredocs(command)).at(-1);
+  if (terminal === undefined) return false;
+  return /^(?:grep|egrep|fgrep|rg)(?:\s|$)/.test(normalizeFirstToken(stripPrefixes(terminal.text)));
 }
 
 function plural(n: number, word: string): string {
@@ -921,6 +928,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         const use = pending.get(key);
         if (!use) return;
         pending.delete(key);
+        let filterNoMatch = false;
         if (use.check) {
           if (ev.isError) {
             const neverRanExit =
@@ -935,6 +943,11 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               // The non-zero exit is not the check's (filter no-match, T never ran, or `! T` with no failure line).
               use.check.ignored = true;
               use.check.hidden = true;
+              // An empty exit-1 filter result has a neutral check and a completed action.
+              filterNoMatch =
+                !neverRanExit && !use.check.exitNotOwned && use.check.filtered &&
+                ev.exitCode === 1 && ev.tail === undefined && stripped.trim() === "" &&
+                hasTerminalGrepFilter(use.input.command ?? "");
             } else if (ev.exitCode === undefined) use.check.ignored = true;
             else if (isSignalExit(ev.exitCode)) {
               // Killed by a signal: not a failure, and it must not open the Fix phase (C3).
@@ -982,7 +995,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         const act = use.action;
         if (act) {
           act.done = true;
-          act.ok = !ev.isError;
+          act.ok = !ev.isError || filterNoMatch;
           act.phase = phase;
           act.resTs = ts;
           if (use.check) {
