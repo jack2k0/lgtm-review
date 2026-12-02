@@ -68,6 +68,7 @@ The launch-coverage implementation (commit 8e60403) moved 2 real-log prompts `un
 - An edit is covered by a check only when BOTH hold: the edit landed before the check's coverage position (`coveredSeq > edit.seq`, as today) AND the edit was launched before the check was launched (`check.useSeq > edit.useSeq`). New field `EditRec.useSeq` = the edit's tool_use seq (edit tools, host and subagent); shell edits from one command get `useSeq` relative to the command's check launch: `before-check` = `useSeq - 0.5`, `unknown` = `useSeq`, `after-check` = `useSeq + 0.5` (so `unknown` keeps the reason "edit in the same command as the last check").
 - Every place that compares an edit (or the max edit position, e.g. `lastEdit`) with a check's `coveredSeq` also applies the launch condition (track the max edit `useSeq` next to the max edit `seq`). Includes `scope.ts` if it compares positions.
 - Expected outcomes: R6 (check launched, then an edit launched and landed, then the check result) → uncovered; parallel edit+check where the edit result comes after the check result → uncovered (as on main); `subagents.test.ts` "finding 1.2" → `checked` unchanged; test `:631` unchanged.
+- Review round 1 (2026-12-02): `after-check` shell edits get `useSeq` = the command's result seq (the edit finished before it, its launch time inside the command is unknown); `EditEvidence` carries `useSeq` and `hints.ts` applies the launch condition itself (no synthetic `seq`).
 - Audit gate: transition pairs must be only `checked → unchecked` / `failing → unchecked`; any `unchecked → checked` or `checked → failing` blocks.
 
 ## References
@@ -76,7 +77,7 @@ The launch-coverage implementation (commit 8e60403) moved 2 real-log prompts `un
 - Prior: `context/archive/2026-12-02-status-chain-2/`
 
 ```gate
-allow: ^packages/core/src/analyze(\.test)?\.ts$
+allow: ^packages/core/src/(analyze|hints)(\.test)?\.ts$
 allow: ^packages/core/fixtures/sessions/fg-check-edit-during\.(jsonl|labels\.json)$
 allow: ^context/(changes|archive)/status-launch-edge/
 deps: no
