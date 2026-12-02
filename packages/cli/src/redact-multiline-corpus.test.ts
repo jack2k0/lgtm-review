@@ -11,7 +11,7 @@ import { formatSummary } from "./summary.js";
 
 /**
  * Multi-line shapes through `--summary`, `--list`, `--json`, HTML export, LLM input and play captions (S-46 / research §5).
- * Secrets are assembled from fragments (fixture secret scan). YAML items after the first are Phase 4.
+ * Secrets are assembled from fragments (fixture secret scan). Every YAML list item is asserted (Phase 4).
  */
 const PROJECT = "/home/user/project";
 const SID = "99999999-9999-4999-8999-999999999999";
@@ -46,9 +46,9 @@ type Shape = {
 const SHAPES: Shape[] = [
   { name: "API_TOKEN next line", text: `API_TOKEN=\n${V}`, secrets: [V], keepBreaks: true },
   { name: "client_secret next line", text: `client_secret:\n${V}`, secrets: [V], keepBreaks: true },
-  { name: "yaml list 2 quoted api_keys", text: `api_keys:\n  - "${V}"\n  - "${V2}"`, secrets: [V], keepBreaks: true },
-  { name: "yaml list 3 bare password", text: `password:\n  - ${V}\n  - ${V2}\n  - ${body(12, 23)}`, secrets: [V], keepBreaks: true },
-  { name: "yaml list 2 quoted password", text: `password:\n  - "${V}"\n  - "${V2}"`, secrets: [V], keepBreaks: true },
+  { name: "yaml list 2 quoted api_keys", text: `api_keys:\n  - "${V}"\n  - "${V2}"`, secrets: [V, V2], keepBreaks: true },
+  { name: "yaml list 3 bare password", text: `password:\n  - ${V}\n  - ${V2}\n  - ${body(12, 23)}`, secrets: [V, V2, body(12, 23)], keepBreaks: true },
+  { name: "yaml list 2 quoted password", text: `password:\n  - "${V}"\n  - "${V2}"`, secrets: [V, V2], keepBreaks: true },
   {
     name: "password table",
     text: `| user | password |\n|---|---|\n| alice | ${V} |\n| bob | ${V2} |`,

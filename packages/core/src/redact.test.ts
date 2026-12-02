@@ -1644,3 +1644,42 @@ describe("redactThenFlat", () => {
     expect(twice.count).toBe(0);
   });
 });
+
+describe("every list item under a secret key (S-46 phase 4)", () => {
+  const A = body(12, 41);
+  const B = body(12, 42);
+  const C = body(12, 43);
+  const H = "[redacted:secret]";
+
+  const rows: [string, string, string][] = [
+    ["two bare items", `api_keys:\n  - ${A}\n  - ${B}`, `api_keys:\n  - ${H}\n  - ${H}`],
+    ["three bare items", `password:\n  - ${A}\n  - ${B}\n  - ${C}`, `password:\n  - ${H}\n  - ${H}\n  - ${H}`],
+    ["quoted items", `api_keys:\n  - "${A}"\n  - '${B}'`, `api_keys:\n  - "${H}"\n  - '${H}'`],
+    ["nested deeper items", `secrets:\n  - ${A}\n    - ${B}\n  - ${C}`, `secrets:\n  - ${H}\n    - ${H}\n  - ${H}`],
+    ["CRLF lines", `password:\r\n- ${A}\r\n- ${B}`, `password:\r\n- ${H}\r\n- ${H}`],
+    ["tokens list of token-like values", `tokens:\n  - ${A}\n  - ${B}`, `tokens:\n  - ${H}\n  - ${H}`],
+    ["tokens list, quoted", `tokens:\n  - "${A}"`, `tokens:\n  - "${H}"`],
+    ["items stop at a blank line", `password:\n- ${A}\n\n- ${B}`, `password:\n- ${H}\n\n- ${B}`],
+    ["items stop at a de-indent", `  password:\n    - ${A}\n  - ${B}`, `  password:\n    - ${H}\n  - ${B}`],
+    ["items stop at a non-list line", `password:\n- ${A}\nnote ${B}\n- ${C}`, `password:\n- ${H}\nnote ${B}\n- ${C}`],
+    ["prose item between secrets", `api_keys:\n- ${A}\n- see the docs\n- ${B}`, `api_keys:\n- ${H}\n- see the docs\n- ${H}`],
+  ];
+  for (const [name, input, want] of rows) {
+    test(name, () => {
+      expect(redact(input).text).toBe(want);
+    });
+  }
+
+  const benign: [string, string][] = [
+    ["prose-preceded bullets", "Reset password:\n- click save\n- open settings"],
+    ["tokens of lexer words", "tokens:\n  - identifier\n  - keyword\n  - Number1"],
+    ["tokens of CSS words", "tokens:\n  - color-primary\n  - spacing-large"],
+    ["prose before tokens key", "The tokens:\n- " + body(12, 44)],
+    ["a blank line before the list", "password:\n\n- " + body(12, 45)],
+  ];
+  for (const [name, input] of benign) {
+    test(`benign: ${name}`, () => {
+      expect(redact(input).text).toBe(input);
+    });
+  }
+});

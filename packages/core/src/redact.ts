@@ -1004,6 +1004,15 @@ function isPasswordValue(v: string): boolean {
   return PASSWORD_PLAIN_VALUE.test(v) && /\d/.test(v) && /[A-Za-z]/.test(v) && !PASSWORD_SQL_TYPE.test(v) && !PASSWORD_HASH_NAME.test(v);
 }
 
+/** A YAML list line: `-` then a space or the end of the line. */
+const LIST_LINE = /^[ \t]*-([ \t]|$)/;
+/** A plural `tokens` key, which is not a secret key by itself: its list counts only when the items look like secrets. */
+const TOKENS_KEY = /(?:^|[_.-])tokens$/i;
+
+function isTokenListValue(v: string): boolean {
+  return isStrictValue(v) || (v.length >= 8 && hasTokenPrefixAt(v, 0));
+}
+
 function redactNextLine(text: string, st: State): string {
   if (!text.includes("\n") || (!text.includes("=") && !text.includes(":"))) return text;
   const re = /(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]*[:=][ \t]*)(?:(""|'')[ \t]*)?(?=\r?\n)/gi;
@@ -1015,7 +1024,9 @@ function redactNextLine(text: string, st: State): string {
     const emptyQuotes = m[4];
     const isAuth = ident.toLowerCase() === "authorization" || ident.toLowerCase().endsWith("authorization");
     const isSec = isSecretKey(ident);
-    if (!isAuth && !isSec) {
+    // `tokens:` only when the key starts its line (a list after prose is not a secret list).
+    const tokensKey = !isSec && !isAuth && TOKENS_KEY.test(ident) && /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, m.index - 80), m.index));
+    if (!isAuth && !isSec && !tokensKey) {
       continue;
     }
     if (emptyQuotes !== undefined && !isSec) {
@@ -1039,29 +1050,50 @@ function redactNextLine(text: string, st: State): string {
       continue;
     }
 
-    // A list item, also under an empty value (`password: ""`, then `- value`): the empty quotes stay.
-    if (isSec) {
-      const listMatch = /^([ \t]*-[ \t]+)(\S+)$/.exec(fullNextLine);
-      if (listMatch !== null) {
-        const listPrefix = listMatch[1]!;
-        const listWord = listMatch[2]!;
-        // A quoted item `- "value"`: the inner value takes the list rule's test and is hidden alone, both quotes stay.
-        const quote =
-          listWord.length >= 2 && (listWord[0] === '"' || listWord[0] === "'") && listWord[listWord.length - 1] === listWord[0]
-            ? listWord[0]!
-            : null;
-        if (quote !== null ? isStrictValue(listWord.slice(1, -1)) : isStrictValue(listWord)) {
-          const replacedLine =
-            quote !== null ? `${listPrefix}${quote}${ph("secret")}${quote}` : `${listPrefix}${ph("secret")}`;
-          out += text.slice(from, nextLineStart) + replacedLine;
-          from = nextLineEnd;
-          st.count++;
-          re.lastIndex = nextLineEnd;
-          continue;
+    // List items, also under an empty value (`password: ""`, then `- value`): the empty quotes stay. Every consecutive
+    // item at the same or a deeper indent is checked; a blank line, a de-indent or a non-list line ends the list.
+    if (isSec || tokensKey) {
+      if (LIST_LINE.test(fullNextLine)) {
+        const baseIndent = fullNextLine.length - fullNextLine.trimStart().length;
+        let pos = nextLineStart;
+        let end = nextLineEnd;
+        let line = fullNextLine;
+        for (;;) {
+          const listMatch = /^([ \t]*-[ \t]+)(\S+)$/.exec(line);
+          if (listMatch !== null) {
+            const listPrefix = listMatch[1]!;
+            const listWord = listMatch[2]!;
+            // A quoted item `- "value"`: the inner value takes the list rule's test and is hidden alone, both quotes stay.
+            const quote =
+              listWord.length >= 2 && (listWord[0] === '"' || listWord[0] === "'") && listWord[listWord.length - 1] === listWord[0]
+                ? listWord[0]!
+                : null;
+            const value = quote !== null ? listWord.slice(1, -1) : listWord;
+            if (tokensKey ? isTokenListValue(value) : isStrictValue(value)) {
+              const replacedLine =
+                quote !== null ? `${listPrefix}${quote}${ph("secret")}${quote}` : `${listPrefix}${ph("secret")}`;
+              out += text.slice(from, pos) + replacedLine;
+              from = end;
+              st.count++;
+            }
+          }
+          let p = end;
+          if (text[p] === "\r") p++;
+          if (text[p] !== "\n") break;
+          p++;
+          if (p >= text.length) break;
+          let e = p;
+          while (e < text.length && text[e] !== "\r" && text[e] !== "\n") e++;
+          const next = text.slice(p, e);
+          if (!LIST_LINE.test(next) || next.length - next.trimStart().length < baseIndent) break;
+          pos = p;
+          end = e;
+          line = next;
         }
-        re.lastIndex = nextLineStart;
+        re.lastIndex = end;
         continue;
-      } else if (/^[ \t]*-([ \t]|$)/.test(fullNextLine)) {
+      }
+      if (tokensKey) {
         re.lastIndex = nextLineStart;
         continue;
       }
