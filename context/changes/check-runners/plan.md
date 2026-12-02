@@ -62,15 +62,15 @@ schema: no
 
 #### Automated
 
-- [x] 1.1 New tests fail on the old code and pass
-- [x] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass — 662b8dd
+- [x] 1.2 pnpm check and gate — 662b8dd
 
 ### Phase 2: tox, nox, mocha, playwright, cypress
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass
+- [x] 2.2 pnpm check and gate
 
 ### Phase 3: rspec, mix, swift, ctest, bazel, phpunit
 

@@ -8,6 +8,7 @@ import {
   unquote,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
+  PM_SUBCOMMAND_BINS,
   PM_VALUE_OPTS,
   SIMPLE_RES,
   TURBO_VALUE_OPTS,
@@ -117,7 +118,7 @@ function pmBinary(head: string, toks: string[]): { toks: string[]; idx: number }
   let i = 1;
   while (i < toks.length && (toks[i] as string).startsWith("-")) i += valueOpts.has(toks[i] as string) ? 2 : 1;
   const word = toks[i];
-  if (word === undefined || !PM_CHECK_BINS.has(word)) return null;
+  if (word === undefined || !(PM_CHECK_BINS.has(word) || PM_SUBCOMMAND_BINS.has(word))) return null;
   return { toks: toks.slice(i), idx: i };
 }
 
@@ -138,6 +139,10 @@ const LINT_OPTS = new Set(
   "-c --config --ext -f --format --max-warnings -o --output-file --rule --parser --ignore-path --cache-location --select --ignore --extend-select --target-version --line-length --output-format --config-file --python-version --cache-dir".split(" "),
 );
 const DOTNET_OPTS = new Set("-c --configuration -f --framework --filter -v --verbosity -r --runtime --logger -o --output -p -a --arch --os".split(" "));
+const MOCHA_OPTS = new Set("--spec --require -r --config --grep -g --reporter -R --timeout -t --ignore --extension --jobs -j --file --node-option --reporter-option -O --slow -s --parallel --retries --fgrep -f --ui -u --sort -S --package --watch-files --watch-ignore --diff".split(" "));
+const PLAYWRIGHT_OPTS = new Set("-c --config -g --grep -j --workers --project --reporter --shard --retries --timeout --max-failures --output --repeat-each --grep-invert --global-timeout --tsconfig --trace --ui-host --ui-port".split(" "));
+const CYPRESS_OPTS = new Set("-b --browser -s --spec -P --project -c --config -C --config-file -e --env -t --tag --group --ci-build-id -k --key --record-key -r --reporter -o --reporter-options --port --testing-type".split(" "));
+const TEST_FILE_EXTS = [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx"];
 const MAKE_OPTS = new Set(["-C", "-f", "-j", "--directory", "--file", "--jobs"]);
 
 function goRoot(arg: string): string | null {
@@ -230,6 +235,26 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       // Like vitest `--root`: a rootDir is the scope itself, or the directory relative paths are joined onto.
       if (base === undefined || cleanPart(base) === ".") return orDot(paths);
       return paths.length > 0 ? paths.map((p) => joinPrefix(base, p)) : [base];
+    }
+    case "mocha": {
+      const o = parseArgs(args, 0, MOCHA_OPTS);
+      return orDot([...o.pos, ...valsOf(o, "--spec")].map(unquote).map(globRoot));
+    }
+    case "playwright": {
+      const o = parseArgs(args.slice(1), 0, PLAYWRIGHT_OPTS); // args[0] is `test`
+      const config = valsOf(o, "--config", "-c")[0];
+      const base = config === undefined ? null : dirOfFileRoot(config, TEST_FILE_EXTS);
+      // A filter is a substring of file paths: only a path-like one can be placed.
+      const paths = o.pos.filter((p) => p.includes("/") || TEST_FILE_EXTS.some((e) => p.endsWith(e)));
+      if (o.pos.length > paths.length || paths.length === 0) return [base === null || base === "." ? "." : base];
+      return paths.map((p) => joinPrefix(base === "." ? null : base, dirOfFileRoot(globRoot(p), TEST_FILE_EXTS)));
+    }
+    case "cypress": {
+      const o = parseArgs(args.slice(1), 0, CYPRESS_OPTS); // args[0] is `run`
+      const project = valsOf(o, "--project", "-P")[0];
+      const specs = valsOf(o, "--spec", "-s").flatMap((v) => unquote(v).split(","));
+      if (specs.length === 0) return [project === undefined ? "." : cleanPart(project)];
+      return specs.map((p) => joinPrefix(project === undefined ? null : project, globRoot(p)));
     }
     case "pytest":
     case "py.test":

@@ -107,6 +107,10 @@ const FAILURE_SIGNALS: RegExp[] = [
   /^make(?:\[\d+\])?: \*\*\*/, // `make: *** [test] Error 1`
   new RegExp(`${LINE_START}(?:[\\w./-]+: )(?:line \\d+: )?(?:[\\w./+-]+: )?command not found\\b`), // `bash: vitest: command not found`, `zsh: command not found: pytest`
   new RegExp(`${LINE_START}ERR_PNPM_\\w+`), // `ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL`
+  new RegExp(`${LINE_START}\\S+: FAIL code [1-9]\\d*\\b`), // tox 4 `  py311: FAIL code 1 (2.3 seconds)`
+  new RegExp(`${LINE_START}evaluation failed(?:\\s*:\\(|\\s*$)`), // tox 4 summary `  evaluation failed :( (2.5 seconds)`
+  new RegExp(`${LINE_START}nox > Session \\S+ failed\\b`), // nox `nox > Session tests-3.11 failed.`
+  new RegExp(`${LINE_START}[1-9]\\d* failing\\b`), // mocha and cypress `  2 failing`
   // pytest's `FAILED tests/x.py::t - ...` summary line is already matched by `\bFAILED\b` above.
 ];
 const TRACEBACK = /Traceback \(most recent call last\)/;

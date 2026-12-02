@@ -8,6 +8,7 @@ import {
   valsOf,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
+  PM_SUBCOMMAND_BINS,
   PM_VALUE_OPTS,
   TURBO_VALUE_OPTS,
   skipYarnWorkspace,
@@ -113,7 +114,7 @@ function addPackageManager(acc: Acc, pm: string, toks: string[], repo: RepoScrip
     addSegment(acc, toks.slice(i).join(" "), repo);
     return;
   }
-  if (pm !== "npm" && PM_CHECK_BINS.has(word) && !repo?.packageScripts.includes(word)) {
+  if (pm !== "npm" && (PM_CHECK_BINS.has(word) || PM_SUBCOMMAND_BINS.has(word)) && !repo?.packageScripts.includes(word)) {
     addSegment(acc, toks.slice(i).join(" "), repo);
     return;
   }
@@ -161,7 +162,7 @@ function directFamily(s: string, toks: readonly string[]): CheckFamily {
   const py = /^python3?(?:\.\d+)?\s+(?:-\S+\s+)*-m\s+/.exec(s);
   const body = py ? s.slice(py[0].length) : s;
   if (/^(?:tsc|mypy|pyright)(?:\s|$)/.test(body) || /^deno\s+check\b/.test(body) || /^cargo\s+(?:\+\S+\s+)?check\b/.test(body)) return "typecheck";
-  if (/^(?:vitest|jest|pytest|py\.test|unittest|bats)(?:\s|$)/.test(body) || /^node\s+(?:\S+\s+)*--test\b/.test(s)) return "test";
+  if (/^(?:vitest|jest|pytest|py\.test|unittest|bats|tox|nox|mocha)(?:\s|$)/.test(body) || /^playwright\s+test\b/.test(body) || /^cypress\s+run\b/.test(body) || /^node\s+(?:\S+\s+)*--test\b/.test(s)) return "test";
   if (/^deno\s+test\b/.test(body) || /^go\s+test\b/.test(body) || /^cargo\s+(?:\+\S+\s+)?(?:test|nextest)\b/.test(body)) return "test";
   if (/^dotnet\s+test\b/.test(body) || /manage\.py\s+test\b/.test(s)) return "test";
   if (/^(?:eslint|biome|flake8|golangci-lint|pylint|shellcheck|hadolint|ruff|black)(?:\s|$)/.test(body)) return "lint";

@@ -35,7 +35,9 @@ const CHECK_SCRIPT_NAMES = new Set(["test", "t", "lint", "typecheck", "check", "
 const MAKE_TARGETS = new Set(["test", "check", "lint", "build"]);
 const JUST_RECIPES = new Set(["test", "check", "lint"]);
 /** Check tools that package managers run directly (`pnpm vitest`, `yarn eslint`, `bun tsc`). */
-export const PM_CHECK_BINS = new Set(["tsc", "vitest", "jest", "eslint", "pytest", "py.test", "mypy", "ruff", "flake8", "golangci-lint", "biome", "bats", "shellcheck", "hadolint"]);
+export const PM_CHECK_BINS = new Set(["tsc", "vitest", "jest", "eslint", "pytest", "py.test", "mypy", "ruff", "flake8", "golangci-lint", "biome", "bats", "shellcheck", "hadolint", "mocha"]);
+/** Tools that package managers run only with a subcommand (`pnpm playwright test`, `yarn cypress run`; not `install` or `open`). */
+export const PM_SUBCOMMAND_BINS = new Set(["playwright", "cypress"]);
 /** Script names that count as checks by name alone (no repo listing needed; sessions often start outside the repo). */
 const SCRIPT_FILE_RE = /(^|\/)(check|test|lint|ci|verify|validate|gate|mutation|smoke)[^/\s]*\.sh$/;
 const LABEL_MAX = 80;
@@ -85,6 +87,7 @@ const SECRET_VALUE_OPTS = new Set([
   "--auth",
   "--credentials",
   "--private-key",
+  "--key", // cypress run --key <record key>
 ]);
 
 export function parseArgs(toks: readonly string[], start: number, valueOpts: ReadonlySet<string>, stopAtPositional = false): ParsedArgs {
@@ -513,7 +516,7 @@ function isUpdateFlag(t: string): boolean {
 function isSnapshotUpdateRun(toks: readonly string[]): boolean {
   if (!toks.some(isUpdateFlag)) return false;
   const head = toks[0] as string;
-  if (head === "vitest" || head === "jest") return true;
+  if (head === "vitest" || head === "jest" || head === "playwright") return true;
   if (!SCRIPT_RUNNERS.has(head)) return false;
   const script = getRunnerScript(toks);
   if (script === null) return false;
@@ -521,11 +524,32 @@ function isSnapshotUpdateRun(toks: readonly string[]): boolean {
   return script === "test" || script.startsWith("test:");
 }
 
+const TOX_VALUE_OPTS = new Set(["-e", "-c", "--conf", "-f", "-x", "--override", "--root", "--workdir", "--work-dir", "--installpkg", "-k", "--skip-env", "--runner", "--discover"]);
+const TOX_NO_RUN_FLAGS = new Set(["-l", "--listenvs", "-a", "--listenvs-all", "--showconfig", "--notest", "--version", "--help"]);
+const TOX_NO_RUN_COMMANDS = new Set(["list", "l", "config", "c", "devenv", "d", "exec", "e", "depends", "de", "quickstart", "q"]);
+const NOX_NO_RUN_FLAGS = new Set(["-l", "--list", "--list-sessions", "--json", "--version", "--help"]);
+const MOCHA_NO_RUN_FLAGS = new Set(["-w", "--watch", "--list-interfaces", "--list-reporters"]);
+
+/** Runners that list, configure or watch instead of running once (`tox -l`, `nox --list`, `mocha -w`, `playwright test --ui`). Arguments after `--` are the tool's own. */
+function isRunnerNoRun(s: string, toks: string[]): boolean {
+  const cut = toks.indexOf("--");
+  const own = cut < 0 ? toks : toks.slice(0, cut);
+  if (/^tox(?:\s|$)/.test(s)) {
+    if (own.slice(1).some((t) => TOX_NO_RUN_FLAGS.has(t))) return true;
+    return TOX_NO_RUN_COMMANDS.has(parseArgs(own, 1, TOX_VALUE_OPTS).pos[0] ?? "");
+  }
+  if (/^nox(?:\s|$)/.test(s)) return own.slice(1).some((t) => NOX_NO_RUN_FLAGS.has(t));
+  if (/^mocha(?:\s|$)/.test(s)) return own.slice(1).some((t) => MOCHA_NO_RUN_FLAGS.has(t) || t.startsWith("--list-"));
+  if (/^playwright\s+test\b/.test(s)) return own.slice(1).some((t) => t === "--ui" || t.startsWith("--ui-"));
+  return false;
+}
+
 /** `gh run watch` only fails the command with `--exit-status`; `ruff check --fix` edits files instead of checking. */
 function isExcludedForm(s: string, toks: string[]): boolean {
   if (isScriptAutofix(toks)) return true;
   if (/^cargo\s+clippy\b/.test(s) && toks.includes("--fix")) return true;
   if (isSnapshotUpdateRun(toks)) return true;
+  if (isRunnerNoRun(s, toks)) return true;
   const eslintIdx = toks.indexOf("eslint");
   if (eslintIdx !== -1 && (eslintIdx === 0 || /^(?:pnpm|npm|yarn|bun|npx|bunx)$/.test(toks[0]!))) {
     if (toks.some((t) => t === "--fix" || t.startsWith("--fix=") || t.startsWith("--fix-type"))) return true;
@@ -637,7 +661,7 @@ function matchPackageManager(pm: string, toks: string[], repo: RepoScripts | und
     if (toks[i] === "--") i++;
     return matchSegment(toks.slice(i).join(" "), repo);
   }
-  if (pm !== "npm" && PM_CHECK_BINS.has(word) && !repo?.packageScripts.includes(word)) return matchSegment(toks.slice(i).join(" "), repo);
+  if (pm !== "npm" && (PM_CHECK_BINS.has(word) || PM_SUBCOMMAND_BINS.has(word)) && !repo?.packageScripts.includes(word)) return matchSegment(toks.slice(i).join(" "), repo);
   if (word === "turbo" || word === "nx") return matchTaskRunner(word, toks.slice(i), repo);
   if (word === "run" || word === "run-script") {
     i++;
@@ -706,6 +730,9 @@ export const SIMPLE_RES: RegExp[] = [
   /^dotnet\s+(?:test|build)\b/,
   /^(?:python3?(?:\.\d+)?\s+(?:-\S+\s+)*)?(?:\S*\/)?manage\.py\s+test\b/,
   /^(?:bats|shellcheck|hadolint)(?:\s|$)/,
+  /^(?:tox|nox|mocha)(?:\s|$)/,
+  /^playwright\s+test\b/,
+  /^cypress\s+run\b/,
   /^gh\s+pr\s+checks\b/,
   /^mvnw?\s+(?:.*\s)?(?:test|verify|package)(?:\s|$)/,
   /^gradlew?\s+(?:.*\s)?(?:test|check|build)(?:\s|$)/,
@@ -731,8 +758,12 @@ export function matchSegment(raw: string, repo: RepoScripts | undefined): boolea
   return matchScriptFile(toks, repo);
 }
 
+/** The cypress record key (`--key`, `-k`, `--record-key`) is a secret: its value never reaches a label. */
+const CYPRESS_KEY_RE = /(\s(?:--key|--record-key|-k))(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g;
+
 function labelOf(raw: string): string {
-  const s = normalizeFirstToken(stripPrefixes(raw)).replace(/\s+/g, " ");
+  let s = normalizeFirstToken(stripPrefixes(raw)).replace(/\s+/g, " ");
+  if (/\bcypress run\b/.test(s)) s = s.replace(CYPRESS_KEY_RE, "$1 [redacted]");
   return cutForDisplay(s, LABEL_MAX);
 }
 

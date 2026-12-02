@@ -1533,3 +1533,171 @@ describe("check-runners (S-50) phase 1: wrappers and yarn workspace", () => {
     expect(placeCheckScope("yarn workspace web test")).toEqual({ unplaced: ["web"] });
   });
 });
+
+describe("check-runners (S-50) phase 2: tox, nox, mocha, playwright, cypress", () => {
+  const isCheck = (c: string): boolean => classifyCommand(c).isCheck;
+
+  test.each([
+    "tox",
+    "tox -e py311",
+    "tox run",
+    "tox r -e py311",
+    "tox run-parallel",
+    "tox p",
+    "tox -p",
+    "tox legacy",
+    "tox -- -k foo",
+    "nox",
+    "nox -s tests",
+    "nox --sessions a b",
+    "nox -e tests-3.11",
+    "mocha",
+    "mocha test/unit",
+    "npx mocha",
+    "pnpm mocha",
+    "yarn mocha test/",
+    "mocha --reporter spec 'test/**/*.js'",
+    "playwright test",
+    "npx playwright test",
+    "pnpm playwright test",
+    "pnpm exec playwright test",
+    "yarn playwright test --project=chromium",
+    "cypress run",
+    "npx cypress run",
+    "pnpm cypress run",
+    "yarn cypress run --headed",
+    "cypress run --browser chrome",
+    "docker compose exec web tox",
+    "bundle exec mocha",
+  ])("runner is a check: %s", (c) => {
+    expect(isCheck(c)).toBe(true);
+  });
+
+  test.each([
+    "echo tox",
+    "tox -l",
+    "tox --listenvs",
+    "tox -a",
+    "tox --listenvs-all",
+    "tox --showconfig",
+    "tox --notest",
+    "tox -e py311 --notest",
+    "tox --version",
+    "tox --help",
+    "tox config",
+    "tox c",
+    "tox list",
+    "tox l",
+    "tox devenv venv",
+    "tox exec -e py311 -- python -V",
+    "tox depends",
+    "tox quickstart",
+    "nox -l",
+    "nox --list",
+    "nox --list-sessions",
+    "nox --json",
+    "nox --version",
+    "mocha --help",
+    "mocha -V",
+    "mocha --version",
+    "mocha -w",
+    "mocha --watch",
+    "mocha --list-interfaces",
+    "mocha --list-reporters",
+    "mocha --dry-run",
+    "pnpm mocha -w",
+    "playwright install",
+    "playwright install-deps",
+    "playwright show-report",
+    "playwright show-trace trace.zip",
+    "playwright codegen",
+    "playwright merge-reports",
+    "playwright --version",
+    "playwright test --list",
+    "playwright test --ui",
+    "playwright test -u",
+    "playwright test --update-snapshots",
+    "pnpm playwright install",
+    "yarn playwright install",
+    "npx playwright install",
+    "pnpm playwright test -u",
+    "cypress open",
+    "cypress verify",
+    "cypress install",
+    "cypress info",
+    "cypress cache list",
+    "cypress version",
+    "cypress run --help",
+    "yarn cypress open",
+    "pnpm cypress open",
+    "npx cypress open",
+  ])("not a check: %s", (c) => {
+    expect(isCheck(c)).toBe(false);
+  });
+
+  test.each([
+    "tox -e py311",
+    "nox -s tests",
+    "mocha test",
+    "pnpm mocha",
+    "playwright test",
+    "pnpm playwright test",
+    "cypress run",
+    "yarn cypress run",
+  ])("family is test: %s", (c) => {
+    expect(checkFamilies(c)).toEqual({ families: ["test"], aggregate: false });
+  });
+
+  test.each([
+    ["tox -e py311", ["."]],
+    ["nox -s tests", ["."]],
+    ["mocha", ["."]],
+    ["mocha test/unit", ["test/unit"]],
+    ['mocha "test/**/*.js"', ["test"]],
+    ["mocha --spec test/a.js", ["test/a.js"]],
+    ["mocha -r ts-node/register test/a.js", ["test/a.js"]],
+    ["pnpm mocha test/unit", ["test/unit"]],
+    ["playwright test", ["."]],
+    ["playwright test e2e/login.spec.ts", ["e2e"]],
+    ["playwright test -c e2e/playwright.config.ts", ["e2e"]],
+    ["playwright test login", ["."]],
+    ["playwright test --project chromium", ["."]],
+    ["pnpm playwright test e2e/a.spec.ts", ["e2e"]],
+    ["cypress run", ["."]],
+    ["cypress run --project web", ["web"]],
+    ['cypress run --spec "cypress/e2e/**/*.cy.ts"', ["cypress/e2e"]],
+    ['cypress run -P web --spec "e2e/**/*.cy.js"', ["web/e2e"]],
+    ["cypress run --key abc123", ["."]],
+    ["cypress run --browser chrome", ["."]],
+  ])("scope %s", (c, roots) => {
+    expect(checkScope(c)).toEqual(roots);
+  });
+
+  test.each([
+    ["  py311: FAIL code 1 (2.34 seconds)\n  evaluation failed :( (2.50 seconds)\n", true],
+    ["  evaluation failed :( (3.1 seconds)\n", true],
+    ["\u001b[31m  py311: FAIL code 2 (1.0 seconds)\u001b[0m\n", true],
+    ["nox > Session tests-3.11 failed.\n", true],
+    ["  2 failing\n", true],
+    ["\u001b[31m  12 failing\u001b[0m\n", true],
+    ["  py311: OK (1.2 seconds)\n  congratulations :) (1.3 seconds)\n", false],
+    ["  py311: FAIL code 0 (1.0 seconds)\n", false],
+    ["note: the evaluation failed earlier in the CI log\n", false],
+    ["  0 failing\n  5 passing\n", false],
+    ["we saw 2 failing tests yesterday\n", false],
+    ["nox > Session tests-3.11 was successful.\n", false],
+    ["log: nox > Session lint failed earlier\n", false],
+  ])("signal %j", (output, failing) => {
+    expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+
+  test("the cypress record key is not shown in the label and is not a path", () => {
+    for (const c of ["cypress run --key abc123secret", "cypress run --key=abc123secret", "npx cypress run -k abc123secret --record", "cypress run --record-key abc123secret"]) {
+      const label = classifyCommand(c).label;
+      expect(label).toContain("cypress run");
+      expect(label).not.toContain("abc123secret");
+    }
+    expect(classifyCommand("pytest -k slow").label).toBe("pytest -k slow");
+    expect(checkScope("cypress run -k abc123secret")).toEqual(["."]);
+  });
+});
