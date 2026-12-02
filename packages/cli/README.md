@@ -250,6 +250,7 @@ Known gaps (these can stay in the file):
 - A secret shorter than 3 characters (4 for a `key: value` with a plain word), and capital-only values (below).
 - A high-entropy string shorter than 40 characters with neither a context word nor a known prefix.
 - Passwords made only of capital letters and `_`.
+- A `.pgpass` line whose password has spaces, only lower-case letters and no digit (it cannot be told apart from an ordinary `host:port:db:user:message` log line), and a `.pgpass` line that does not start the line.
 - Other URL query parameters that carry secrets (`sig`, `signature`, `code`, `auth`); only `key` is redacted.
 - A pretty-printed JSON value on the line after its key (`"password":` then `"value"`) is hidden in the listing, JSON, summary and export, but not by the bare `redact()` function of `@lgtm/core`.
 - User names shorter than 3 characters, and the generic names `root`, `user`, `admin`, are never replaced.
