@@ -1,3 +1,8 @@
+import type { SessionAnalysis } from "@lgtm/core";
+import { formatText, redactAnalysis } from "./format.js";
+import { formatSummary } from "./summary.js";
+import { renderExport } from "./export-html.js";
+
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { readFileSync, symlinkSync } from "node:fs";
@@ -153,5 +158,63 @@ describe("ANSI-wrapped secrets in CLI outputs (S-56)", () => {
     const r = run(["--json", "--raw", "--projects-dir", proj, "--dir", PROJECT]);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("\\u001b[31m");
+  });
+});
+
+const E = String.fromCharCode(27);
+const AWS = "AKIA" + "IOSFODNN7EXAMPLE";
+const GH = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+const CASES: Array<[string, string, string]> = [
+  ["CSI + AWS key", `${E}[${AWS}`, AWS],
+  ["charset + AWS key", `${E}(${AWS}`, AWS],
+  ["unfinished CSI + GitHub token", `${E}[1;1; ${GH}`, GH],
+];
+
+function run8(out: string, secret: string): boolean {
+  for (let i = 0; i + 8 <= secret.length; i++) if (out.includes(secret.slice(i, i + 8))) return true;
+  return false;
+}
+
+function session(text: string): SessionAnalysis {
+  return {
+    sessionId: "abcdef123456",
+    title: text,
+    branch: "main",
+    startedAt: "2026-01-01T00:00:00Z",
+    prompts: [
+      {
+        index: 0,
+        uuid: "u",
+        text,
+        status: "failing",
+        reason: text,
+        files: [],
+        partial: false,
+        timeSplit: { readMs: 0, writeMs: 0, checkMs: 0, fixMs: 0 },
+        activeMs: 0,
+        headline: "No timing data",
+        hints: [],
+        recommendation: "read-flagged",
+      },
+    ],
+    warnings: [],
+  };
+}
+
+describe("CLI outputs redact the raw text before stripping controls (S-56 round 2)", () => {
+  describe.each(CASES)("%s", (_n, text, secret) => {
+    test("formatText (--list)", () => {
+      expect(run8(formatText([session(text)], { color: false, dir: "/x" }), secret)).toBe(false);
+    });
+    test("redactAnalysis (--json)", () => {
+      expect(run8(JSON.stringify(redactAnalysis({ dir: "/x", sessions: [session(text)] })), secret)).toBe(false);
+    });
+    test("formatSummary", () => {
+      expect(run8(formatSummary(session(text), { titles: true, root: "/x", usernames: [] }), secret)).toBe(false);
+    });
+    test("renderExport", () => {
+      const r = renderExport({ analysis: session(text), details: [], diffs: new Map() }, { titles: true, diffs: false, exportedAt: "2026-10-23", redact: { usernames: [], repoDir: "/x" } });
+      expect(run8(r.html, secret)).toBe(false);
+    });
   });
 });

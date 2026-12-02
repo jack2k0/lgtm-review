@@ -1,4 +1,4 @@
-import { isEnvFilePath, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
+import { dropControlsKeepEscapes, isEnvFilePath, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
 import type { FileChange, FileDiff, Hint, PromptAnalysis, PromptDetail, RedactOptions, Recommendation, SessionAnalysis, Severity, Status, Step, TimeSplit } from "@lgtm/core";
 import { inheritedInfo, inheritedOthers } from "./format.js";
 import { EXPORT_CSS } from "./export-css.js";
@@ -102,8 +102,9 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
 
   /** Redacted (not yet escaped) text; the count is added by the caller that actually uses the result. */
   const red = (s: string, extra: RedactOptions = {}): { text: string; count: number } => {
-    const stripped = stripDroppedControls(s);
-    return stripped === "" ? { text: "", count: 0 } : redactKeepBreaks(stripped, { ...opts.redact, ...extra });
+    if (s === "") return { text: "", count: 0 };
+    const r = redactKeepBreaks(dropControlsKeepEscapes(s), { ...opts.redact, ...extra });
+    return { text: stripDroppedControls(r.text), count: r.count };
   };
   /** Redacted and escaped text for a text node. */
   const t = (s: string): string => {
@@ -120,8 +121,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
   const titles = opts.titles;
   const promptTitle = (p: { index: number; text: string }): string => {
     if (!titles || p.text.trim() === "") return "";
-    const stripped = stripDroppedControls(p.text);
-    const r = stripped === "" ? { text: "", count: 0 } : redactThenFlat(stripped, { ...opts.redact });
+    const r = p.text === "" ? { text: "", count: 0 } : redactThenFlat(dropControlsKeepEscapes(p.text), { ...opts.redact });
     redactions += r.count;
     return escapeHtml(r.text);
   };

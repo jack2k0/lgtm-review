@@ -1,5 +1,5 @@
 import { inheritedInfo, inheritedOthers } from "./format.js";
-import { cutForDisplay, needsAttention, redact as coreRedact, redactThenFlat } from "@lgtm/core";
+import { cutForDisplay, dropControlsKeepEscapes, needsAttention, redact as coreRedact, redactThenFlat } from "@lgtm/core";
 import type { Hint, PromptAnalysis, RedactOptions, Recommendation, SessionAnalysis, Status } from "@lgtm/core";
 import { stripDroppedControls } from "./export-html.js";
 import { osUsernames } from "./export.js";
@@ -29,14 +29,12 @@ function redactOptions(opts: RedactOptions = {}): RedactOptions {
 
 /** Replaces secrets, user names, and repo paths using the core redactor. */
 export function redact(s: string, opts: RedactOptions = {}): string {
-  const stripped = stripDroppedControls(s);
-  return stripped === "" ? "" : coreRedact(stripped, redactOptions(opts)).text;
+  return s === "" ? "" : stripDroppedControls(coreRedact(dropControlsKeepEscapes(s), redactOptions(opts)).text);
 }
 
 /** Two-pass flatten: redact, collapse whitespace, redact again. Cuts happen after this. */
 function redFlat(s: string, opts: RedactOptions = {}): string {
-  const stripped = stripDroppedControls(s);
-  return stripped === "" ? "" : redactThenFlat(stripped, redactOptions(opts)).text;
+  return s === "" ? "" : stripDroppedControls(redactThenFlat(dropControlsKeepEscapes(s), redactOptions(opts)).text);
 }
 
 function flat(s: string): string {

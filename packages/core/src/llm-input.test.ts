@@ -335,3 +335,22 @@ describe("buildLlmInput strips terminal escapes before redaction (S-56)", () => 
     expect(out).not.toContain(E);
   });
 });
+
+describe("buildLlmInput redacts the raw text before stripping controls (S-56 round 2)", () => {
+  const E = String.fromCharCode(27);
+  const AWS = "AKIA" + "IOSFODNN7EXAMPLE";
+  const GH = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+  const run8 = (out: string, secret: string): boolean => {
+    for (let i = 0; i + 8 <= secret.length; i++) if (out.includes(secret.slice(i, i + 8))) return true;
+    return false;
+  };
+  test.each([
+    [`${E}[${AWS}`, AWS],
+    [`${E}(${AWS}`, AWS],
+    [`${E}[1;1; ${GH}`, GH],
+  ])("truncated escape before a secret: %#", (text, secret) => {
+    const out = condenseForTitle(analysis({ text, files: [] }), null, { repoDir: "/work/app" });
+    expect(run8(out, secret)).toBe(false);
+    expect(out).not.toContain(E);
+  });
+});

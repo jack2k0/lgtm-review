@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { redact } from "./redact.js";
-import { stripAnsi, stripDroppedControls } from "./redact.js";
+import { dropControlsKeepEscapes, stripAnsi, stripDroppedControls } from "./redact.js";
 
 // Table of contexts x secret shapes. Every secret is assembled at test time from fragments and a deterministic
 // body, so that no file of the repository contains a complete realistic secret (fixture secret scan).
@@ -386,6 +386,27 @@ describe("redact through ANSI wrappers", () => {
   });
   test("stripAnsi removes nested sequences", () => {
     expect(stripAnsi(`${E}[${E}[0m31mx`)).toBe("x");
+  });
+
+  test("deeply nested formatting is removed in one normalization", () => {
+    const nested = "left" + (E + "[").repeat(256) + "0m".repeat(256) + "right";
+    expect(stripAnsi(nested)).toBe("leftright");
+    const result = redact(nested).text;
+    expect(result).toBe("leftright");
+    expect(redact(result).text).toBe(result);
+  });
+
+  test.each([
+    ["cursor style with a space intermediate", E + "[2 q"],
+    ["CSI with several intermediate bytes", E + "[1 !$p"],
+    ["CSI with a long parameter list", E + "[" + "1;".repeat(40) + "0m"],
+    ["ST-terminated OSC", E + "]8;;https://example.test" + E + "\\"],
+    ["ST-terminated DCS", E + "Pdisplay metadata" + E + "\\"],
+    ["OSC with nested formatting", E + "]8;;link" + E + "[0m" + BEL],
+  ])("removes %s on display paths", (_name, sequence) => {
+    const input = sequence + "hello";
+    expect(stripAnsi(input)).toBe("hello");
+    expect(redact(dropControlsKeepEscapes(input)).text).toBe("hello");
   });
 
   test("a bare ESC plus a letter is not a sequence", () => {

@@ -109,28 +109,52 @@ function redactPem(text: string, st: State): string {
 // ---------------------------------------------------------------- terminal escapes and control characters
 
 /**
- * Complete ESC-introduced sequences: CSI (`ESC [ params [intermediate] final`), OSC ended by BEL or ST, charset
- * designations (`ESC ( B`, as printed by `tput sgr0`) and ST-terminated DCS/SOS/PM/APC strings. A bare ESC followed by
- * a letter is not a sequence and stays; the 8-bit C1 CSI (U+009B) is not handled. Unterminated strings are left to the
- * control strip. CSI parameters are bounded and the intermediate byte excludes space, quotes, `-`, `.` and `/`, so a
- * truncated CSI cannot swallow the first characters of the token behind it. Every alternative starts at an ESC and
- * scans to the next ESC at most, so one pass costs linear time.
+ * The suffix following an ESC is already normalized and stored in reverse. Return the number of characters
+ * to retain after removing a complete sequence, or the original length when it is incomplete.
  */
-const ANSI_RE = /\x1b(?:\[[0-?]{0,64}[!#%&]?[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-9A-Za-z]|[PX^_][^\x1b]*\x1b\\)/g;
-const ANSI_MAX_PASSES = 8;
+function afterAnsi(suffix: string[]): number {
+  let i = suffix.length - 1;
+  const opener = suffix[i--];
+  if (opener === "[") {
+    let code = suffix[i]?.charCodeAt(0) ?? -1;
+    while (code >= 0x30 && code <= 0x3f) code = suffix[--i]?.charCodeAt(0) ?? -1;
+    while (code >= 0x20 && code <= 0x2f) code = suffix[--i]?.charCodeAt(0) ?? -1;
+    return code >= 0x40 && code <= 0x7e ? i : suffix.length;
+  }
+  if (opener === "]" || opener === "P" || opener === "X" || opener === "^" || opener === "_") {
+    for (; i >= 0; i--) {
+      if (suffix[i] === "\x07" && opener === "]") return i;
+      if (suffix[i] === "\x1b") return suffix[i - 1] === "\\" ? i - 1 : suffix.length;
+    }
+  } else if (opener && "()*+".includes(opener) && /^[0-9A-Za-z]$/.test(suffix[i] ?? "")) {
+    return i;
+  }
+  return suffix.length;
+}
 
 /**
- * Removes complete terminal escape sequences; the input is returned as is when it holds no ESC. Removal repeats
- * (bounded) because a sequence nested in another one (`ESC [ ESC [ 0 m 31 m`) only becomes complete once the inner one is gone.
+ * Remove complete terminal sequences, including nested formatting. Reading right to left resolves the inner
+ * sequence before parsing the outer one. A successful scan consumes the bytes it inspected. A failed scan
+ * leaves its ESC in place, which bounds the next scan. Total time and auxiliary space are linear.
  */
 export function stripAnsi(s: string): string {
-  let cur = s;
-  for (let i = 0; i < ANSI_MAX_PASSES && cur.includes("\x1b"); i++) {
-    const next = cur.replace(ANSI_RE, "");
-    if (next === cur) break;
-    cur = next;
+  const first = s.indexOf("\x1b");
+  if (first === -1) return s;
+  const suffix: string[] = [];
+  let changed = false;
+  for (let i = s.length - 1; i >= first; i--) {
+    const ch = s.charAt(i);
+    if (ch === "\x1b") {
+      const remaining = afterAnsi(suffix);
+      if (remaining < suffix.length) {
+        suffix.length = remaining;
+        changed = true;
+        continue;
+      }
+    }
+    suffix.push(ch);
   }
-  return cur;
+  return changed ? s.slice(0, first) + suffix.reverse().join("") : s;
 }
 
 /**
@@ -138,6 +162,27 @@ export function stripAnsi(s: string): string {
  * and bidirectional overrides. Must be stripped BEFORE redaction so split tokens cannot bypass redaction.
  */
 export const DROPPED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Rejoin text split by display controls while preserving escape delimiters for the two redaction passes.
+ * An OSC may contain nested formatting, so remember its BEL or ST terminator across intervening escapes.
+ */
+export function dropControlsKeepEscapes(s: string): string {
+  if (!s.includes("\x1b")) return s.replace(DROPPED_CONTROL_CHARS_RE, "");
+  let inOsc = false;
+  return s.replace(DROPPED_CONTROL_CHARS_RE, (control, at: number) => {
+    if (control === "\x07") {
+      const terminator = inOsc;
+      inOsc = false;
+      return terminator ? control : "";
+    }
+    if (control !== "\x1b") return "";
+    const next = s.charAt(at + 1);
+    if (next === "]") inOsc = true;
+    if (next === "\\") inOsc = false;
+    return next && "[]()*+PX^_\\".includes(next) ? control : "";
+  });
+}
 
 /** Strips terminal escape sequences, then the dropped control characters. */
 export function stripDroppedControls(s: string): string {
