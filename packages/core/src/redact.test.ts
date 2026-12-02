@@ -1709,3 +1709,29 @@ describe("vertical tab, form feed and NEL count as line breaks (S-46 review)", (
     });
   }
 });
+
+describe("S-47 phase 1: dckr_pat tokens, SSHPASS, .env-* / .env_* paths", () => {
+  const pat = "dckr" + "_pat_" + body(27, 71, B64URL);
+  test("docker personal access token is redacted in free text and env", () => {
+    for (const t of [`export X=${pat}`, `use ${pat} for login`, `{"a": "${pat}"}`]) {
+      const r = redact(t);
+      expect(r.text, t).not.toContain(pat);
+      expect(r.count, t).toBeGreaterThan(0);
+    }
+    expect(redact(`X=${pat}`).text).toContain("[redacted:docker-token]");
+    expect(redact("dckr_pat_short").text).toBe("dckr_pat_short");
+  });
+
+  test("SSHPASS is a secret word", () => {
+    const v = body(12, 72);
+    for (const t of [`SSHPASS=${v} sshpass -e ssh host`, `export SSHPASS=${v}`, `SSHPASS: ${v}`]) {
+      expect(redact(t).text, t).not.toContain(v);
+    }
+    expect(redact("sshpass=1").text).toBe("sshpass=1");
+  });
+
+  test("isEnvFilePath: .env-* and .env_*", () => {
+    for (const p of [".env-local", "a/.env_prod", "x\\.ENV-staging"]) expect(isEnvFilePath(p), p).toBe(true);
+    for (const p of ["a/.envrc", "a/.envelope", "a/.environment"]) expect(isEnvFilePath(p), p).toBe(false);
+  });
+});

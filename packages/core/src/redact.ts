@@ -31,7 +31,7 @@ export interface RedactResult {
 /** True for `.env`, `.env.local`, `production.env`-style paths (any directory). */
 export function isEnvFilePath(path: string): boolean {
   const base = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1).toLowerCase();
-  return base === ".env" || base.startsWith(".env.") || base.endsWith(".env");
+  return base === ".env" || base.startsWith(".env.") || base.startsWith(".env-") || base.startsWith(".env_") || base.endsWith(".env");
 }
 
 interface State {
@@ -126,6 +126,7 @@ const TOKEN_PATTERNS: { re: RegExp; gate: string[]; kind: string; guard?: (m: st
   { re: new RegExp(`${NB}xai-[A-Za-z0-9_-]{20,}`, "g"), gate: ["xai-"], kind: "xai-key" },
   { re: new RegExp(`${NB}gsk_[A-Za-z0-9_-]{20,}`, "g"), gate: ["gsk_"], kind: "groq-key" },
   { re: new RegExp(`${NB}dop_v1_[A-Za-z0-9_-]{20,}`, "g"), gate: ["dop_v1_"], kind: "digitalocean-token" },
+  { re: new RegExp(`${NB}dckr_pat_[A-Za-z0-9_-]{20,}`, "g"), gate: ["dckr_pat_"], kind: "docker-token" },
   { re: /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/g, gate: ["hooks.slack.com/services/"], kind: "slack-webhook" },
 ];
 
@@ -453,7 +454,7 @@ const QUOTED_CAP = 4096;
 const ASSIGN_HEAD_SRC = String.raw`(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]{0,3}(?::=|[:=])[ \t]{0,8})`;
 const UNQUOTED_VALUE = /^(?:[^\s"',;)}\]]|;(?=\S)){3,300}/;
 const SECRET_WORD =
-  /token(?!s|iz)|secret|passw(?:or)?d|pass[_-]?phrase|access[_-]?key|auth[_-]?key|api[_-]?key|credential|private[_-]?key|(?:stripe|webhook|signing)[_-]?(?:key|secret|token|signature)|(?:^|[_.-])(?:pass|pwd|passwd)(?=$|[_.-])/;
+  /token(?!s|iz)|secret|passw(?:or)?d|pass[_-]?phrase|access[_-]?key|auth[_-]?key|api[_-]?key|credential|private[_-]?key|sshpass|(?:stripe|webhook|signing)[_-]?(?:key|secret|token|signature)|(?:^|[_.-])(?:pass|pwd|passwd)(?=$|[_.-])/;
 const NOT_SECRET_SUFFIX = /[_.-](?:file|path|dir|name|url|uri|type|count|limit|length|len|id|ttl|usage|budget|expires?|expiry)$/;
 const UUID_VALUE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALUE_STOPLIST = new Set([

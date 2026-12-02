@@ -195,3 +195,16 @@ describe("review round 1", () => {
     expect(r.text.split("\n").length).toBe(3);
   });
 });
+
+describe("redact corpus: S-47 phase 1 shapes", () => {
+  const pat = "dckr" + "_pat_" + body(27, 81, B64URL);
+  test.each([
+    ["docker pat in env", `export REGISTRY_X=${pat}`, pat],
+    ["docker pat in prose", `login with ${pat} now`, pat],
+    ["SSHPASS env", "export SSHPASS=" + body(12, 82), body(12, 82)],
+  ])("%s", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text).not.toContain(secret);
+    expect(redact(r.text).text).toBe(r.text);
+  });
+});
