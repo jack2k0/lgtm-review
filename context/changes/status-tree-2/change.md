@@ -1,7 +1,7 @@
 ---
 change_id: status-tree-2
 title: A check covers only its own tree (S-43)
-status: planned
+status: implementing
 created: 2026-12-02
 updated: 2026-12-02
 archived_at: null

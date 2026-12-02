@@ -2,7 +2,7 @@ import { constants, realpathSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import { analyzeFile, analyzeFileDetail, discoverRootSessions, gitCrosscheck, loadRepoScripts, projectDirFor, subagentStamp, type SessionFile, type SessionRoot } from "@lgtm/core/node";
+import { analyzeFile, analyzeFileDetail, discoverRootSessions, gitCrosscheck, loadRepoScripts, projectDirFor, sessionRepoRoot, subagentStamp, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { buildBeats, condenseForTitle, inheritedSource, markInherited, needsAttention, ownershipRanks } from "@lgtm/core";
 import type { Analyzer, GitCrosscheckResponse, ImportMapResponse, PlayResponse, PromptDetail, SessionAnalysis, SessionSummary, Status } from "@lgtm/core";
 import { planImportMap, toRepoRelative } from "./map.js";
@@ -82,6 +82,12 @@ export function createApi(opts: ServerOptions): ApiHandler {
   const roots: SessionRoot[] = opts.roots ?? [{ dir: opts.dir, worktree: ".", projectDir: projectDirFor(opts.dir, opts.projectsDir), archiveDir: opts.archiveDir ?? null }];
   const cache = new Map<string, { key: string; analysis: Promise<SessionAnalysis> }>();
   const loggedWarnings = new Set<string>();
+  const repoRoots = new Map<string, Promise<string | null>>();
+  const repoRootFor = (d: string): Promise<string | null> => {
+    let p = repoRoots.get(d);
+    if (!p) repoRoots.set(d, (p = sessionRepoRoot(d)));
+    return p;
+  };
 
   async function discover(): Promise<SessionFile[]> {
     const warnings: string[] = [];
@@ -149,7 +155,8 @@ export function createApi(opts: ServerOptions): ApiHandler {
       detailCache.set(f.path, hit);
     } else {
       const entry = loadRepoScripts(f.root ?? opts.dir).then(async (repo): Promise<DetailEntry> => {
-        const { analysis, analyzer } = await analyzeFileDetail(f.path, { repo, sessionId: f.id, file: `${f.id}.jsonl` });
+        const repoRoot = (await repoRootFor(f.root ?? opts.dir)) ?? undefined;
+        const { analysis, analyzer } = await analyzeFileDetail(f.path, { repo, repoRoot, sessionId: f.id, file: `${f.id}.jsonl` });
         if (f.archived) analysis.archived = true;
         if (f.worktree !== undefined) analysis.worktree = f.worktree;
         const details = analyzer.details();
@@ -187,7 +194,8 @@ export function createApi(opts: ServerOptions): ApiHandler {
     let entry = cache.get(f.path);
     if (!entry || entry.key !== key) {
       const analysis = loadRepoScripts(f.root ?? opts.dir).then(async (repo) => {
-        const a = await analyzeFile(f.path, { repo, sessionId: f.id, file: `${f.id}.jsonl` });
+        const repoRoot = (await repoRootFor(f.root ?? opts.dir)) ?? undefined;
+        const a = await analyzeFile(f.path, { repo, repoRoot, sessionId: f.id, file: `${f.id}.jsonl` });
         if (f.archived) a.archived = true;
         if (f.worktree !== undefined) a.worktree = f.worktree;
         return a;

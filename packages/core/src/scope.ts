@@ -17,6 +17,9 @@ export interface ResolvedScope {
 /** Label of the scope of a check that could not be placed. */
 export const UNPLACED_LABEL = "unplaced scope";
 
+/** Reason / out-of-scope label for an edit the whole-project check did not cover because it is outside the session tree. */
+export const OUTSIDE_TREE_NOTE = "outside the session tree";
+
 /** Folder names that hold tests; a root made only of these is the whole test suite. */
 const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec", "specs", "e2e"]);
 /** Folder names whose child is a workspace package or app (`packages/web`). */
@@ -200,6 +203,26 @@ export function scopeCoversPath(scope: ResolvedScope, file: string): boolean {
   return scope.roots.some((r) => scopeCovers(r, file));
 }
 
+/**
+ * Is `path` inside the session tree? `tree` is the git toplevel when known, otherwise the session root.
+ * `sessionRoot` is kept as an extra prefix so a symlinked session dir still matches after `tree` is realpath'd.
+ * An unknown tree (`null` / relative) does not create gaps. A `~…` path is outside once a tree is known.
+ */
+export function inSessionTree(path: string, tree: string | null | undefined, sessionRoot?: string | null): boolean {
+  const prefixes: string[] = [];
+  for (const x of [tree, sessionRoot]) {
+    if (x !== null && x !== undefined && isAbs(x)) {
+      const n = normalizePath(x);
+      if (!prefixes.includes(n)) prefixes.push(n);
+    }
+  }
+  if (path.startsWith("~")) return prefixes.length === 0;
+  if (prefixes.length === 0) return true;
+  if (!isAbs(path)) return true;
+  const p = normalizePath(path);
+  return prefixes.some((t) => p === t || p.startsWith(childPrefix(t)));
+}
+
 export interface ScopeCheck {
   /** Sequence number at which the check finished. */
   coveredSeq: number;
@@ -220,16 +243,23 @@ export interface EditedFile {
  * Paths of edited files that no passing check finishing after their last edit covers, in input order.
  * Relative paths (for example the shell-edit placeholder) are never gaps.
  */
-export function scopeGaps(files: readonly EditedFile[], checks: readonly ScopeCheck[]): string[] {
+export function scopeGaps(
+  files: readonly EditedFile[],
+  checks: readonly ScopeCheck[],
+  tree?: string | null,
+  sessionRoot?: string | null,
+): string[] {
   const gaps: string[] = [];
   for (const f of files) {
-    if (!isAbs(f.path)) continue;
+    if (!isAbs(f.path) && !f.path.startsWith("~")) continue;
     const covered = checks.some(
       (c) =>
         c.passed &&
         c.coveredSeq > f.lastSeq &&
         c.reverted?.has(f.path) !== true &&
-        (c.scope === null ? agentWorktreeRoot(f.path) === null : scopeCoversPath(c.scope, f.path)),
+        (c.scope === null
+          ? agentWorktreeRoot(f.path) === null && inSessionTree(f.path, tree, sessionRoot)
+          : scopeCoversPath(c.scope, f.path)),
     );
     if (!covered) gaps.push(f.path);
   }

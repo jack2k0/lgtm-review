@@ -2388,3 +2388,102 @@ describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
     });
   });
 });
+
+describe("status-tree-2 (H2): a whole-project check covers only the session tree", () => {
+  const P = "/home/user/project";
+  const SRC = `${P}/src/a.ts`;
+  const SIBLING = "/home/user/other-repo/src/a.ts";
+  const OUTSIDE = "/Users/u/other/f.ts";
+  const CORE = `${P}/packages/core/src/b.ts`;
+  const WEB_DIR = `${P}/packages/web`;
+
+  const withCwd = (lines: string[], cwd: string): string[] =>
+    lines.map((l) => {
+      const o = JSON.parse(l) as Record<string, unknown>;
+      o.cwd = cwd;
+      return JSON.stringify(o);
+    });
+  const dropCwd = (lines: string[]): string[] =>
+    lines.map((l) => {
+      const o = JSON.parse(l) as Record<string, unknown>;
+      delete o.cwd;
+      return JSON.stringify(o);
+    });
+  const bashFrom = (id: string, cwd: string, command: string): string[] => withCwd(bash(id, command), cwd);
+  const scoped = (p: ReturnType<typeof one>) => p.hints.filter((h) => h.rule === "check-scope");
+
+  test("a sibling-worktree edit plus a whole check stays checked with an outside-tree hint", () => {
+    const p = one([prompt("q"), ...edit("e1", SIBLING), ...bash("b1", "pnpm test")]);
+    expect(p.status).toBe("checked");
+    expect(p.reason.endsWith("(outside the session tree)")).toBe(true);
+    expect(p.reason).not.toContain("scoped to");
+    expect(scoped(p)).toEqual([
+      expect.objectContaining({
+        path: SIBLING,
+        severity: "warn",
+        reason: "outside the session tree of the passing check",
+      }),
+    ]);
+  });
+
+  test("an outside absolute path is a tree gap", () => {
+    const p = one([prompt("q"), ...edit("e1", OUTSIDE), ...bash("b1", "pnpm test")]);
+    expect(p.status).toBe("checked");
+    expect(p.reason.endsWith("(outside the session tree)")).toBe(true);
+    expect(scoped(p).map((h) => h.path)).toEqual([OUTSIDE]);
+  });
+
+  test("a ~-style path is a tree gap", () => {
+    const p = one([prompt("q"), ...edit("e1", "~/src/a.ts"), ...bash("b1", "pnpm test")]);
+    expect(p.status).toBe("checked");
+    expect(p.reason.endsWith("(outside the session tree)")).toBe(true);
+    expect(scoped(p).map((h) => h.path)).toEqual(["~/src/a.ts"]);
+  });
+
+  test("mixed in-tree and outside edits: only the outside file is hinted", () => {
+    const p = one([prompt("q"), ...edit("e1", SRC), ...edit("e2", SIBLING), ...bash("b1", "pnpm test")]);
+    expect(p.status).toBe("checked");
+    expect(p.reason.endsWith("(outside the session tree)")).toBe(true);
+    expect(scoped(p).map((h) => h.path)).toEqual([SIBLING]);
+  });
+
+  test("a whole check run from a sibling dir covers none of the session files", () => {
+    const p = one([prompt("q"), ...edit("e1", SRC), ...bashFrom("b1", "/home/user/other-repo", "pnpm test")]);
+    expect(p.status).toBe("checked");
+    expect(scoped(p).map((h) => h.path)).toEqual([SRC]);
+    expect(p.reason).toContain("scoped to");
+  });
+
+  test("cd ../x && pnpm -r test is rooted at ../x", () => {
+    const p = one([prompt("q"), ...edit("e1", SRC), ...bash("b1", "cd ../x && pnpm -r test")]);
+    expect(p.status).toBe("checked");
+    expect(scoped(p).map((h) => h.path)).toEqual([SRC]);
+  });
+
+  test("session started in packages/web: a core edit is covered when repoRoot is the git toplevel", () => {
+    const p = one(withCwd([prompt("q"), ...edit("e1", CORE), ...bash("b1", "pnpm -r test")], WEB_DIR), { repoRoot: P });
+    expect(p.status).toBe("checked");
+    expect(scoped(p)).toEqual([]);
+    expect(p.reason).toBe("pnpm -r test passed after last edit");
+  });
+
+  test("session started in packages/web: a core edit is a tree gap without repoRoot", () => {
+    const p = one(withCwd([prompt("q"), ...edit("e1", CORE), ...bash("b1", "pnpm -r test")], WEB_DIR));
+    expect(p.status).toBe("checked");
+    expect(p.reason.endsWith("(outside the session tree)")).toBe(true);
+    expect(scoped(p).map((h) => h.path)).toEqual([CORE]);
+  });
+
+  test("sessionRoot === null is unchanged: an outside edit stays covered", () => {
+    const p = one(dropCwd([prompt("q"), ...edit("e1", SIBLING), ...bash("b1", "pnpm -r test")]));
+    expect(p.status).toBe("checked");
+    expect(scoped(p)).toEqual([]);
+    expect(p.reason).toBe("pnpm -r test passed after last edit");
+  });
+
+  test("in-tree edits are unchanged", () => {
+    const p = one([prompt("q"), ...edit("e1", SRC), ...bash("b1", "pnpm test")]);
+    expect(p).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+    expect(scoped(p)).toEqual([]);
+  });
+});

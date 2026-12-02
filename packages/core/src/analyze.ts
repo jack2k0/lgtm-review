@@ -3,7 +3,7 @@ import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, t
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
 import { createParser, type Event, type TaskNotificationEvent, type ToolInput, type ToolResultEvent } from "./parse.js";
-import { agentWorktreeRoot, resolveCheckScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope } from "./scope.js";
+import { agentWorktreeRoot, inSessionTree, OUTSIDE_TREE_NOTE, resolveCheckScope, resolveScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope } from "./scope.js";
 import { cutPath } from "./redact.js";
 import { ACTIONS_MAX, buildSteps, failureExcerpt, kindOf, oneLine, QUOTES_PER_STEP, type ActionRec } from "./steps.js";
 import { actionPhase, createTimingTracker, parseTs, type TimingTracker } from "./timing.js";
@@ -28,6 +28,11 @@ export interface AnalyzeOptions {
    * A transcript whose id matches no `Agent` call is reported as a warning and attributed to no prompt.
    */
   subagents?: ReadonlyMap<string, SubagentTranscript> | Iterable<readonly [string, SubagentTranscript]>;
+  /**
+   * Git toplevel of the session directory, realpath'd. When omitted (not a repo, git missing, pure-core
+   * callers) the session tree is the session root.
+   */
+  repoRoot?: string | null;
 }
 
 export interface Analyzer {
@@ -343,9 +348,23 @@ function plural(n: number, word: string): string {
 }
 
 /** Scope of a check run from `cwd`; inside an agent worktree it is always the worktree (or a directory in it). */
-function checkScopeOf(placed: PlacedScope, cwd: string | null, sessionRoot: string | null): ResolvedScope | null {
+function checkScopeOf(
+  placed: PlacedScope,
+  cwd: string | null,
+  sessionRoot: string | null,
+  repoRoot?: string | null,
+): ResolvedScope | null {
   const wt = agentWorktreeRoot(cwd);
-  if (wt === null) return resolveCheckScope(placed, cwd, sessionRoot);
+  if (wt === null) {
+    if (placed === "whole") {
+      // A whole check whose cwd sits outside the session tree is rooted there; it covers none of the tree.
+      if (cwd !== null && cwd.startsWith("/") && !inSessionTree(cwd, repoRoot ?? sessionRoot, sessionRoot)) {
+        return resolveScope([cwd], cwd, sessionRoot);
+      }
+      return null;
+    }
+    return resolveCheckScope(placed, cwd, sessionRoot);
+  }
   // An unplaced filter inside a worktree covers no more of it than it does of the main checkout.
   if (typeof placed === "object" && !Array.isArray(placed)) return unplacedScope(placed.unplaced, wt);
   return resolveWorktreeScope(Array.isArray(placed) ? placed : null, cwd as string, wt, sessionRoot);
@@ -471,7 +490,12 @@ function hiddenFailure(completed: readonly CheckRec[], lastEdit: number, lastEdi
   return found;
 }
 
-function judge(p: PromptState, by: (thread: string) => string): { status: Status; reason: string; outOfScope: Map<string, string> } {
+function judge(
+  p: PromptState,
+  by: (thread: string) => string,
+  tree: string | null,
+  sessionRoot: string | null,
+): { status: Status; reason: string; outOfScope: Map<string, string> } {
   const via = (thread: string): string => (thread === "" ? "" : ` (by subagent ${by(thread)})`);
   if (p.edits.length === 0) return { status: "no-changes", reason: "no edits", outOfScope: new Map() };
   // Git operations, documentation and scratch files need no check (FR-015, S-20): none of them moves the status.
@@ -539,6 +563,8 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
             completed
               .filter((c) => c.useSeq > rec.lastUseSeq)
               .map((c) => ({ coveredSeq: c.coveredSeq, passed: c.exit === 0 && !c.masked, scope: c.scope, reverted: c.reverted })),
+            tree,
+            sessionRoot,
           ),
         );
       }
@@ -551,8 +577,10 @@ function judge(p: PromptState, by: (thread: string) => string): { status: Status
         const notes = new Set<string>();
         for (const gap of gaps) {
           const reverted = lastCompleted.reverted.has(gap);
-          outOfScope.set(gap, reverted ? REVERT_NOTE : scopeLabel);
-          notes.add(reverted ? REVERT_NOTE : `scoped to ${scopeLabel}`);
+          const outsideTree = !reverted && lastCompleted.scope === null && !inSessionTree(gap, tree, sessionRoot);
+          const label = reverted ? REVERT_NOTE : outsideTree ? OUTSIDE_TREE_NOTE : scopeLabel;
+          outOfScope.set(gap, label);
+          notes.add(reverted ? REVERT_NOTE : outsideTree ? OUTSIDE_TREE_NOTE : `scoped to ${scopeLabel}`);
         }
         scopeNote = ` (${[...notes].join("; ")})`;
       }
@@ -804,7 +832,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               maskedLine: "",
               output: "",
               thread,
-              scope: checkScopeOf(placeCheckScope(ev.input.command, opts.repo), ev.cwd ?? parser.meta().cwd, parser.meta().cwd),
+              scope: checkScopeOf(placeCheckScope(ev.input.command, opts.repo), ev.cwd ?? parser.meta().cwd, parser.meta().cwd, opts.repoRoot),
               reverted: new Set(),
             };
             cur.checks.push(check);
@@ -1139,7 +1167,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
       }
       const meta = parser.meta();
       const out: PromptAnalysis[] = prompts.map((p) => {
-        const j = judge(p, byLabel);
+        const j = judge(p, byLabel, opts.repoRoot ?? meta.cwd, meta.cwd);
         const last = lastCheckCoverage(p);
         const hints = computeHints({
           edits: evidenceOf(p),

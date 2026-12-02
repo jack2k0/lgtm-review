@@ -144,6 +144,25 @@ describe("scopeGaps", () => {
     ];
     expect(scopeGaps(files, [])).toEqual(["/r/z.ts", "/r/a.ts"]);
   });
+
+  test("a null-scope check covers only paths under the session tree", () => {
+    expect(scopeGaps([{ path: "/r/src/a.ts", lastSeq: 1 }], [pass(2)], "/r")).toEqual([]);
+    expect(scopeGaps([{ path: "/other/src/a.ts", lastSeq: 1 }], [pass(2)], "/r")).toEqual(["/other/src/a.ts"]);
+  });
+
+  test("a ~-style path is outside the session tree", () => {
+    expect(scopeGaps([{ path: "~/src/a.ts", lastSeq: 1 }], [pass(2)], "/r")).toEqual(["~/src/a.ts"]);
+  });
+
+  test("sessionRoot === null leaves a null-scope check covering an outside path", () => {
+    expect(scopeGaps([{ path: "/other/a.ts", lastSeq: 1 }], [pass(2)], null)).toEqual([]);
+  });
+
+  test("a null-scope check with repoRoot covers a sibling package under the git toplevel", () => {
+    const files = [{ path: "/repo/packages/core/a.ts", lastSeq: 1 }];
+    expect(scopeGaps(files, [pass(2)], "/repo", "/repo/packages/web")).toEqual([]);
+    expect(scopeGaps(files, [pass(2)], "/repo/packages/web")).toEqual(["/repo/packages/core/a.ts"]);
+  });
 });
 
 test("a dotted directory root is treated like a file root (fails towards a gap, never towards covered)", () => {

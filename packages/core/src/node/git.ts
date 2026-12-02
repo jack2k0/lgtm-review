@@ -38,6 +38,22 @@ export const runGit: RunGit = (dir, args) =>
     }
   });
 
+/**
+ * Git toplevel of `dir` (`rev-parse --show-toplevel` via `runGit`), realpath'd.
+ * Null when `dir` is not a repo or git is missing.
+ */
+export async function sessionRepoRoot(dir: string, run: RunGit = runGit): Promise<string | null> {
+  const out = await run(dir, ["rev-parse", "--show-toplevel"]);
+  if (out === null) return null;
+  const top = out.trim();
+  if (!top) return null;
+  try {
+    return realpathSync(top);
+  } catch {
+    return top;
+  }
+}
+
 /** `git status --porcelain=v1 -z`: entries `XY path`; for renames and copies (`R`/`C` in X or Y) the next NUL field is the source path and is skipped. Status = XY with spaces removed (`M`, `MM`, `A`, `D`, `R`, `??`). */
 export function parseStatusZ(out: string): { path: string; status: string }[] {
   if (out === "") return [];
