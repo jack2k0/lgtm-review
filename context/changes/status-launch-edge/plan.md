@@ -18,7 +18,7 @@ Coverage is `CheckRec.coveredSeq` compared with `EditRec.seq` (edit result posit
 ## What We're NOT Doing (orchestrator decisions, 2026-12-02; owner may override)
 
 - Q-A: ordering between checks (`lastCompleted`, `hiddenFailure`, `supersedes`) follows `coveredSeq`, so it becomes launch order for all checks, as for background checks today (test `:631`). Risk: an earlier-launched, late-finishing failing check behind a later-launched pass. Accepted only if the audit shows zero `failing → checked`; otherwise stop and replan (prefer unresolved concurrent failures in `hiddenFailure`).
-- Q-B: parallel tool_use blocks (edit and check in one message): the edit counts at its result position, so an edit whose result arrives after the check's launch is not covered (conservative).
+- Q-B (revised during implementation, 2026-12-02): an edit made with an edit tool (Edit, Write, MultiEdit, NotebookEdit, and the same in subagents) counts at its `tool_use` position (launch), not its result. Reason: the existing expectation `packages/core/src/subagents.test.ts` "finding 1.2" (parallel subagents, edit called before the check, same timestamps) pins `checked`, and AGENTS.md forbids editing it. R6's case (edit launched after the check launched) stays uncovered. Cost: in parallel blocks an edit launched before the check but finishing after it counts as covered. Shell edits keep `orderedSeq` (result-based, re-based as above).
 - Q-C: a failing check overtaken by an edit becomes `unchecked: edits after last check`, not `failing` (same as background).
 - Q-D: no rename of `coveredSeq`; fix its doc comment (`analyze.ts:103-106`).
 - No schema change, no new dependency, no change to hints, scope or subagent merging.
@@ -59,13 +59,25 @@ Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 5 findings folde
 
 - Orchestrator runs the real-log PRE/POST audit back to back and records aggregates and transition pairs in `reviews/audit.md`; zero `failing → checked`.
 
+
+## Replan after the first real-log audit (2026-12-02, orchestrator)
+
+The launch-coverage implementation (commit 8e60403) moved 2 real-log prompts `unchecked → checked` (truth: unchecked) and 1 `checked → failing` (truth: checked). Causes: (1) revised Q-B counted an edit at its launch, so parallel blocks where the edit result came after the check result became covered (false `checked`); (2) Q-A launch ordering let an earlier-finishing failing check decide. Both decisions are withdrawn. New rule (supersedes Desired End State bullets 1-2, Q-A and Q-B above):
+
+- `CheckRec.coveredSeq` keeps today's meaning (result position for foreground checks, launch for background). Ordering between checks is unchanged from `main`.
+- An edit is covered by a check only when BOTH hold: the edit landed before the check's coverage position (`coveredSeq > edit.seq`, as today) AND the edit was launched before the check was launched (`check.useSeq > edit.useSeq`). New field `EditRec.useSeq` = the edit's tool_use seq (edit tools, host and subagent); shell edits from one command get `useSeq` relative to the command's check launch: `before-check` = `useSeq - 0.5`, `unknown` = `useSeq`, `after-check` = `useSeq + 0.5` (so `unknown` keeps the reason "edit in the same command as the last check").
+- Every place that compares an edit (or the max edit position, e.g. `lastEdit`) with a check's `coveredSeq` also applies the launch condition (track the max edit `useSeq` next to the max edit `seq`). Includes `scope.ts` if it compares positions.
+- Expected outcomes: R6 (check launched, then an edit launched and landed, then the check result) → uncovered; parallel edit+check where the edit result comes after the check result → uncovered (as on main); `subagents.test.ts` "finding 1.2" → `checked` unchanged; test `:631` unchanged.
+- Review round 1 (2026-12-02): `after-check` shell edits get `useSeq` = the command's result seq (the edit finished before it, its launch time inside the command is unknown); `EditEvidence` carries `useSeq` and `hints.ts` applies the launch condition itself (no synthetic `seq`).
+- Audit gate: transition pairs must be only `checked → unchecked` / `failing → unchecked`; any `unchecked → checked` or `checked → failing` blocks.
+
 ## References
 
 - Research: `context/changes/status-launch-edge/research.md`
 - Prior: `context/archive/2026-12-02-status-chain-2/`
 
 ```gate
-allow: ^packages/core/src/analyze(\.test)?\.ts$
+allow: ^packages/core/src/(analyze|hints)(\.test)?\.ts$
 allow: ^packages/core/fixtures/sessions/fg-check-edit-during\.(jsonl|labels\.json)$
 allow: ^context/(changes|archive)/status-launch-edge/
 deps: no
@@ -81,9 +93,9 @@ labels: new-only
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate
 
 #### Manual
 
-- [ ] 1.3 Orchestrator records the real-log audit
+- [x] 1.3 Orchestrator records the real-log audit
