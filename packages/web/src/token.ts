@@ -47,3 +47,11 @@ export function sessionStore(): KeyValueStore | null {
     return null;
   }
 }
+
+/** Resolve the browser token and remove a valid credential from the current history entry. */
+export function tokenAtLocation(): TokenState {
+  const { pathname, search, hash } = window.location;
+  const state = resolveToken(hash, sessionStore());
+  if (state.stripHash) window.history.replaceState(null, "", pathname + search);
+  return state;
+}

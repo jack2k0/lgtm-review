@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from "react";
 import { describe, expect, test, vi } from "vitest";
 import type { GitCrosscheckResponse } from "@lgtm/core";
 import { App } from "./App";
@@ -7,6 +8,7 @@ import { PromptTable } from "./PromptTable";
 import { SessionList } from "./SessionList";
 import { click, mount, press } from "./testing/dom";
 import { makePrompt, makeSession, makeSummary } from "./testing/fixtures";
+import { resolveToken, sessionStore } from "./token";
 
 const TOKEN = "t".repeat(32);
 
@@ -15,6 +17,143 @@ async function mountAt(hash: string): Promise<HTMLElement> {
   window.location.hash = hash;
   return mount(<App token={TOKEN} />);
 }
+
+describe("token refresh while App is running", () => {
+  const refreshedToken = "r".repeat(32);
+
+  async function changeHash(hash: string): Promise<void> {
+    await act(async () => {
+      const changed = new Promise<void>((resolve) => window.addEventListener("hashchange", () => resolve(), { once: true }));
+      window.location.hash = hash;
+      await changed;
+    });
+  }
+
+  function listResponse(title: string, etag = '"list"'): Response {
+    return Response.json({ dir: "/repo", sessions: [makeSummary({ title })] }, { headers: { ETag: etag } });
+  }
+
+  test("reconciles a token fragment already present when App subscribes", async () => {
+    // Simulate a fragment that changed after bootstrap, with its event already dispatched.
+    window.history.replaceState(null, "", "/#k=" + refreshedToken);
+    const hashesAtRequest: string[] = [];
+    const fetcher = vi.fn(async (_path: string, init?: RequestInit) => {
+      hashesAtRequest.push(window.location.hash);
+      return new Headers(init?.headers).get("X-Lgtm-Token") === refreshedToken
+        ? listResponse("Ready on subscribe")
+        : new Response(null, { status: 403 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const app = await mount(<App token={TOKEN} />);
+      expect(window.location.hash).toBe("");
+      expect(app.textContent).toContain("Ready on subscribe");
+      expect(hashesAtRequest).toEqual([""]);
+    } finally {
+      window.history.replaceState(null, "", "/");
+      window.sessionStorage.removeItem("lgtm-token");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("a new fragment retries a rejected list without reload or adding another history entry", async () => {
+    window.history.replaceState(null, "", "/review/?local=1#/");
+    resolveToken(`#k=${TOKEN}`, sessionStore());
+    const fetcher = vi.fn(async (_path: string, init?: RequestInit) =>
+      new Headers(init?.headers).get("X-Lgtm-Token") === refreshedToken
+        ? listResponse("Authorized session")
+        : new Response(null, { status: 403 }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const app = await mount(<App token={TOKEN} />);
+      const header = app.querySelector("header");
+      const historyLength = window.history.length;
+      expect(app.querySelector('[role="alert"]')?.textContent).toBe("Open the URL printed by lgtm-review");
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      await changeHash(`#k=${refreshedToken}`);
+
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(fetcher.mock.calls[1]?.[0]).toBe("api/sessions");
+      expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("X-Lgtm-Token")).toBe(refreshedToken);
+      expect(app.querySelector('[role="alert"]')).toBeNull();
+      expect(app.textContent).toContain("Authorized session");
+      expect(app.querySelector("header")).toBe(header);
+      expect(window.location.pathname + window.location.search).toBe("/review/?local=1");
+      expect(window.location.hash).toBe("");
+      expect(window.history.length).toBe(historyLength + 1);
+      expect(resolveToken("", sessionStore()).token).toBe(refreshedToken);
+      for (const link of app.querySelectorAll("a[href]")) expect(link.getAttribute("href")).not.toContain(refreshedToken);
+    } finally {
+      window.history.replaceState(null, "", "/");
+      window.sessionStorage.removeItem("lgtm-token");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("a refreshed in-memory token survives navigation and malformed fragments with blocked storage", async () => {
+    window.history.replaceState(null, "", "/#/session/s1");
+    const blockedStore = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+    const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+      if (new Headers(init?.headers).get("X-Lgtm-Token") !== refreshedToken) return new Response(null, { status: 403 });
+      if (path === "api/sessions") return listResponse("In-memory list");
+      if (path === "api/sessions/s1") return Response.json(makeSession([makePrompt(0)], { title: "In-memory session" }));
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const app = await mount(<App token={TOKEN} />);
+      await changeHash(`#k=${refreshedToken}`);
+      expect(window.location.hash).toBe("");
+      expect(app.textContent).toContain("In-memory list");
+
+      await changeHash("#/session/s1");
+      expect(app.textContent).toContain("In-memory session");
+      await changeHash("#k=short");
+      expect(app.textContent).toContain("In-memory list");
+      await changeHash("#/session/s1");
+      expect(app.textContent).toContain("In-memory session");
+      for (const [, init] of fetcher.mock.calls.slice(1)) {
+        expect(new Headers(init?.headers).get("X-Lgtm-Token")).toBe(refreshedToken);
+      }
+    } finally {
+      blockedStore.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("token rotation resets the previous list data and validator", async () => {
+    window.history.replaceState(null, "", "/#/");
+    let resolveList!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resolveList = resolve; });
+    const fetcher = vi.fn(async (_path: string, init?: RequestInit) =>
+      new Headers(init?.headers).get("X-Lgtm-Token") === refreshedToken ? pending : listResponse("Previous list"),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const app = await mount(<App token={TOKEN} />);
+      expect(app.textContent).toContain("Previous list");
+
+      await changeHash(`#k=${refreshedToken}`);
+      expect(app.textContent).not.toContain("Previous list");
+      expect(app.querySelector("main")?.textContent).toBe("Loading…");
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(new Headers(fetcher.mock.calls[1]?.[1]?.headers).get("If-None-Match")).toBeNull();
+
+      await act(async () => resolveList(listResponse("Refreshed list", '"updated"')));
+      expect(app.textContent).toContain("Refreshed list");
+
+      await changeHash("#k=" + refreshedToken);
+      expect(window.location.hash).toBe("");
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(app.textContent).toContain("Refreshed list");
+    } finally {
+      window.sessionStorage.removeItem("lgtm-token");
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("escape one level up", () => {
   test("Escape on Steps goes to the session page; an input and Ctrl do not", async () => {

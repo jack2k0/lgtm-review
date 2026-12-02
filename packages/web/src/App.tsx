@@ -10,7 +10,7 @@ import { PlayView } from "./PlayView";
 import { PromptTable } from "./PromptTable";
 import { SessionList } from "./SessionList";
 import { StepsView } from "./StepsView";
-import { sessionStore } from "./token";
+import { sessionStore, tokenAtLocation, tokenFromHash } from "./token";
 import { escapeToList, type Show } from "./triage";
 import { lastListHref, parseRoute, routeHref, setLastListRoute, type Route } from "./viewmodel";
 
@@ -131,20 +131,35 @@ function Routed({ token, route }: { token: string | null; route: Route }) {
   }
 }
 
-export function App({ token }: { token: string | null }) {
-  const [route, setRoute] = useState<Route>(() => {
-    const r = parseRoute(window.location.hash);
-    if (r.kind === "list") setLastListRoute(r);
-    return r;
-  });
+function routeAtLocation(): Route {
+  const route = parseRoute(window.location.hash);
+  if (route.kind === "list") setLastListRoute(route);
+  return route;
+}
+
+export function App({ token: initialToken }: { token: string | null }) {
+  const [{ route, token, tokenVersion, ready }, setLocation] = useState(() => ({
+    route: routeAtLocation(),
+    token: initialToken,
+    tokenVersion: 0,
+    ready: tokenFromHash(window.location.hash) === null,
+  }));
   useEffect(() => {
-    const on = () => {
-      const r = parseRoute(window.location.hash);
-      if (r.kind === "list") setLastListRoute(r);
-      setRoute(r);
+    const onHashChange = () => {
+      const resolved = tokenAtLocation();
+      const route = routeAtLocation();
+      setLocation((current) => {
+        const token = resolved.stripHash ? resolved.token : current.token;
+        const tokenChanged = token !== current.token;
+        if (current.ready && !tokenChanged && routeHref(route) === routeHref(current.route)) return current;
+        const tokenVersion = current.tokenVersion + (tokenChanged ? 1 : 0);
+        return { route, token, tokenVersion, ready: true };
+      });
     };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
+    window.addEventListener("hashchange", onHashChange);
+    // Catch a change between the bootstrap token read and this subscription.
+    onHashChange();
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
   const [paused, setPaused] = useState<boolean>(() => readPaused(sessionStore()));
   const [status, report] = useLiveStatus();
@@ -159,7 +174,7 @@ export function App({ token }: { token: string | null }) {
         <h1><a href={routeHref({ kind: "list" })}>lgtm-review</a></h1>
         <LiveIndicator paused={paused} status={status} onToggle={toggle} />
       </header>
-      <main><Routed token={token} route={route} /></main>
+      <main>{ready && <Routed key={tokenVersion} token={token} route={route} />}</main>
     </LiveContext.Provider>
   );
 }
