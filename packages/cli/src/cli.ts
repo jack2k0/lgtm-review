@@ -15,7 +15,7 @@ import type { Analysis } from "@lgtm/core";
 import { osUsernames, runExport } from "./export.js";
 import { formatText, redactAnalysis, sortSessions } from "./format.js";
 import { formatSummary } from "./summary.js";
-import { createTitler, defaultTitleCacheDir, parseLlmUrl, resolveTitleCacheDir } from "./llm.js";
+import { createTitler, defaultTitleCacheDir, parseLlmUrl, resolveTitleCacheDir, type TitlerOptions } from "./llm.js";
 import { createLauncher, openBrowser, type Launcher } from "./open.js";
 import { isInside, realResolve, repoDirOpts } from "./paths.js";
 import { startServer } from "./server.js";
@@ -87,10 +87,10 @@ async function serve(
   roots: SessionRoot[],
   port: number,
   noOpen: boolean,
-  llm?: { endpoint: URL; model: string; cacheDir: string; forbiddenDirs: readonly string[] },
+  llm?: TitlerOptions,
 ): Promise<number> {
   const webRoot = join(dirname(fileURLToPath(import.meta.url)), "web");
-  const titler = llm === undefined ? undefined : createTitler({ endpoint: llm.endpoint, model: llm.model, cacheDir: llm.cacheDir, forbiddenDirs: llm.forbiddenDirs });
+  const titler = llm === undefined ? undefined : createTitler(llm);
   let running;
   try {
     running = await startServer({
@@ -111,7 +111,7 @@ async function serve(
   process.stdout.write(`${running.url}\n`);
   console.error("lgtm-review: serving on 127.0.0.1 only; press Ctrl+C to stop");
   if (llm !== undefined) {
-    console.error(`LLM titles: condensed, redacted prompt actions go to ${llm.endpoint.href} (model ${llm.model}); cache ${llm.cacheDir}`);
+    console.error(`LLM titles: condensed, redacted prompt actions go to ${llm.endpoint.href} (model ${llm.model}); cache ${llm.cacheDir ?? "disabled"}`);
   }
   let launcher: Launcher | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -421,14 +421,19 @@ async function main(): Promise<number> {
   const projectDir = roots[0]!.projectDir;
   const archiveDir = roots[0]!.archiveDir!;
 
-  let llm: { endpoint: URL; model: string; cacheDir: string; forbiddenDirs: readonly string[] } | undefined;
+  let llm: TitlerOptions | undefined;
   if (llmEndpoint !== undefined) {
-    const resolved = resolveTitleCacheDir(values["llm-cache-dir"] ?? defaultTitleCacheDir(), projectsDir, archiveRoot, roots.map((r) => r.dir));
+    const repoDirs = roots.map((r) => r.dir);
+    const resolved = resolveTitleCacheDir(values["llm-cache-dir"] ?? defaultTitleCacheDir(), projectsDir, archiveRoot, repoDirs);
     if ("error" in resolved) {
-      console.error(`lgtm-review: ${resolved.error}; choose another --llm-cache-dir`);
-      return 1;
+      console.error(`warning: ${resolved.error}; title cache disabled`);
     }
-    llm = { endpoint: llmEndpoint, model: values["llm-model"]!, cacheDir: resolved.dir, forbiddenDirs: [...roots.map((r) => r.dir), projectsDir, archiveRoot] };
+    llm = {
+      endpoint: llmEndpoint,
+      model: values["llm-model"]!,
+      cacheDir: "dir" in resolved ? resolved.dir : null,
+      forbiddenDirs: [...repoDirs, projectsDir, archiveRoot],
+    };
   }
 
   if (values.archive) return runArchive(roots, projectsDir);

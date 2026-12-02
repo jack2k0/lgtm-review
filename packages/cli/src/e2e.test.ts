@@ -265,7 +265,7 @@ describe("built CLI, --export", () => {
     expect(html).not.toMatch(/<script/i);
     for (const w of ["Checked", "Read flagged", "assertions-removed", "class=\"diff\"", "&lt;repo&gt;/"]) expect(html).toContain(w);
     expect(html).not.toContain("/home/user/project");
-    expect(statSync(out).mode & 0o777).toBe(0o644);
+    expect(statSync(out).mode & 0o777).toBe(0o600);
     expect(readdirSync(work).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 

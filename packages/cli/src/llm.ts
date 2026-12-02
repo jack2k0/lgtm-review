@@ -158,7 +158,8 @@ export interface TitlerOptions {
   /** Chat-completions URL from `parseLlmUrl` (http, canonical loopback host). */
   endpoint: URL;
   model: string;
-  cacheDir: string;
+  /** Null keeps generated titles in memory for the run and disables disk caching. */
+  cacheDir: string | null;
   /** Directories the cache must never sit in (repositories, projects dir, archive root); checked on the real path before every use. */
   forbiddenDirs?: readonly string[];
   /** Defaults to 60s. */
@@ -304,7 +305,7 @@ function fileInRoot(root: string, key: string): string | null {
 export function createTitler(opts: TitlerOptions): Titler {
   const endpoint = opts.endpoint;
   const model = opts.model;
-  const cacheDir = resolve(opts.cacheDir);
+  const cacheDir = opts.cacheDir === null ? null : resolve(opts.cacheDir);
   const forbiddenDirs = opts.forbiddenDirs ?? [];
   const timeoutMs = opts.timeoutMs ?? TITLE_TIMEOUT_MS;
   const maxRequests = opts.maxRequests ?? TITLE_REQUEST_CAP;
@@ -373,7 +374,7 @@ export function createTitler(opts: TitlerOptions): Titler {
   }
 
   async function cacheRoot(create: boolean): Promise<string | null> {
-    if (forbidden(cacheDir)) return null;
+    if (cacheDir === null || forbidden(cacheDir)) return null;
     try {
       const st = await lstat(cacheDir);
       if (st.isSymbolicLink() || !st.isDirectory()) return null;

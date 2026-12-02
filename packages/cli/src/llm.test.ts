@@ -35,6 +35,42 @@ function run(args: string[], env: Record<string, string> = {}) {
   });
 }
 
+async function runTitleServer(args: string[], home: string) {
+  const child = spawn("node", [cli, "--no-open", "--port", "0", ...args], { env: { ...process.env, CI: "1", HOME: home } });
+  let stdout = "";
+  let stderr = "";
+  const exited = new Promise<number | null>((resolve) => child.once("close", resolve));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`no startup line\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 8000);
+      const ready = () => {
+        if (!/LLM titles:.*\n/.test(stderr) || !/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/m.test(stdout)) return;
+        clearTimeout(timer);
+        resolve();
+      };
+      child.stdout.on("data", (d) => {
+        stdout += d;
+        ready();
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d;
+        ready();
+      });
+      void exited.then((code) => {
+        clearTimeout(timer);
+        reject(new Error(`exited ${code}\nstdout=${stdout}\nstderr=${stderr}`));
+      });
+    });
+  } finally {
+    child.kill("SIGINT");
+    await exited;
+  }
+  return { stdout, stderr, status: await exited };
+}
+
 describe("parseLlmUrl", () => {
   test("builds the canonical loopback endpoint", () => {
     const cases: [string, string][] = [
@@ -264,49 +300,42 @@ describe("CLI llm flags", () => {
     expect(r.stdout).toBe("");
   });
 
-  test("cache dir inside the repo, projects dir, archive dir, or a symlink exits 1 and is not created", () => {
+  test("cache dir inside the repo, projects dir, archive dir, or a symlink is refused with a warning and server startup continues", async () => {
     const { repo, projects, archive, home } = layout();
-    const base = ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-open", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive];
+    const base = ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive];
 
     const insideRepo = join(repo, "nested", "titles");
-    let r = run([...base, "--llm-cache-dir", insideRepo], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("inside the repository");
-    expect(existsSync(join(repo, "nested"))).toBe(false);
-
-    r = run([...base, "--llm-cache-dir", join(projects, "titles")], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("projects dir");
-
-    r = run([...base, "--llm-cache-dir", join(archive, "titles")], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("archive dir");
-
+    const insideProjects = join(projects, "titles");
+    const insideArchive = join(archive, "titles");
     const outside = join(home, "outside");
     mkdirSync(outside);
     const link = join(home, "link");
     symlinkSync(outside, link);
-    r = run([...base, "--llm-cache-dir", link], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("symlink");
+
+    for (const [cache, reason] of [[insideRepo, "inside the repository"], [insideProjects, "projects dir"], [insideArchive, "archive dir"], [link, "symlink"]] as const) {
+      const r = await runTitleServer([...base, "--llm-cache-dir", cache], home);
+      expect(r.status).toBe(0);
+      expect(r.stderr).toMatch(/^warning: .*title cache disabled$/m);
+      expect(r.stderr).toContain(reason);
+      expect(r.stderr).toMatch(/^LLM titles: .*; cache disabled$/m);
+    }
+    expect(existsSync(join(repo, "nested"))).toBe(false);
+    expect(existsSync(insideProjects)).toBe(false);
+    expect(existsSync(insideArchive)).toBe(false);
+    expect(readdirSync(outside)).toEqual([]);
     expect(existsSync(join(home, ".lgtm-review", "cache", "titles"))).toBe(false);
   });
 
   test("server mode prints one startup line with the canonical endpoint and does not create the cache", async () => {
     const { repo, projects, archive, cache, home } = layout();
-    const child = spawn(
-      "node",
+    const { stdout, stderr } = await runTitleServer(
       [
-        cli,
         "--llm-url",
         "http://localhost:11434/v1",
         "--llm-model",
         "qwen3:4b",
         "--llm-cache-dir",
         cache,
-        "--no-open",
-        "--port",
-        "0",
         "--no-worktrees",
         "--dir",
         repo,
@@ -315,54 +344,15 @@ describe("CLI llm flags", () => {
         "--archive-dir",
         archive,
       ],
-      { env: { ...process.env, CI: "1", HOME: home } },
+      home,
     );
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const exited = new Promise<number | null>((r) => child.on("exit", (c) => r(c)));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          child.kill("SIGKILL");
-          reject(new Error(`no startup line\nstdout=${stdout}\nstderr=${stderr}`));
-        }, 8000);
-        const ready = () => {
-          if (settled) return;
-          if (!/LLM titles:/.test(stderr)) return;
-          if (!/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/m.test(stdout)) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve();
-        };
-        child.stdout.on("data", (d) => {
-          stdout += d;
-          ready();
-        });
-        child.stderr.on("data", (d) => {
-          stderr += d;
-          ready();
-        });
-        child.on("exit", (code) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`exited ${code}\nstdout=${stdout}\nstderr=${stderr}`));
-        });
-      });
-      const line = stderr.split("\n").find((l) => l.startsWith("LLM titles:"));
-      expect(line).toBe(
-        `LLM titles: condensed, redacted prompt actions go to http://127.0.0.1:11434/v1/chat/completions (model qwen3:4b); cache ${join(realpathSync(dirname(cache)), "titles")}`,
-      );
-      expect(stdout.trim().split("\n")).toHaveLength(1);
-      expect(existsSync(cache)).toBe(false);
-      expect(existsSync(join(home, ".lgtm-review", "cache", "titles"))).toBe(false);
-    } finally {
-      child.kill("SIGINT");
-      await exited;
-    }
+    const line = stderr.split("\n").find((l) => l.startsWith("LLM titles:"));
+    expect(line).toBe(
+      `LLM titles: condensed, redacted prompt actions go to http://127.0.0.1:11434/v1/chat/completions (model qwen3:4b); cache ${join(realpathSync(dirname(cache)), "titles")}`,
+    );
+    expect(stdout.trim().split("\n")).toHaveLength(1);
+    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(join(home, ".lgtm-review", "cache", "titles"))).toBe(false);
   });
 
   test("without the flags, list mode does not create the cache dir or print the startup line", () => {
@@ -496,6 +486,20 @@ describe("createTitler", () => {
     expect(TITLE_TIMEOUT_MS).toBe(60_000);
     expect(TITLE_BODY_CAP).toBe(64 * 1024);
     expect(TITLE_FAILURE_LIMIT).toBe(3);
+  });
+
+  test("disabled disk caching still generates and reuses a title in memory", async () => {
+    const model = await fake();
+    const t = createTitler({ endpoint: mustUrl(`http://127.0.0.1:${model.port}/v1`), model: "qwen3:4b", cacheDir: null, timeoutMs: 2000 });
+    const source = load("Fix the add function");
+    t.enqueue("first", "1", [0], source);
+    await t.settled();
+    t.enqueue("second", "1", [0], source);
+    await t.settled();
+
+    expect(t.view("first").titles["0"]).toBe("Shipped the parser");
+    expect(t.view("second").titles["0"]).toBe("Shipped the parser");
+    expect(model.hits).toHaveLength(1);
   });
 
   test("posts titleRequestBody, sanitises the title, and reuses a 0600 cache file", async () => {
@@ -1131,18 +1135,19 @@ describe("title cache dir inside forbidden roots", () => {
     expect("error" in got).toBe(true);
   });
 
-  test("CLI: --llm-cache-dir <repo>/..cache exits 1 and is not created", () => {
+  test("CLI: --llm-cache-dir <repo>/..cache warns and starts without creating the cache", async () => {
     const tmp = scratch();
     const repo = join(tmp, "repo");
     const projects = join(tmp, "projects");
     const archive = join(tmp, "archive");
     const home = join(tmp, "home");
     for (const d of [repo, projects, archive, home]) mkdirSync(d);
-    const r = run(
-      ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-open", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", join(repo, "..cache")],
-      { HOME: home },
+    const r = await runTitleServer(
+      ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", join(repo, "..cache")],
+      home,
     );
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toMatch(/^warning: .*title cache disabled$/m);
     expect(r.stderr).toContain("inside the repository");
     expect(existsSync(join(repo, "..cache"))).toBe(false);
   });

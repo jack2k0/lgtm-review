@@ -128,8 +128,8 @@ async function resolveTarget(path: string): Promise<string> {
 async function writeAtomic(target: string, data: string, force: boolean): Promise<void> {
   const tmp = join(dirname(target), `.${basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
   try {
-    await writeFile(tmp, data, { encoding: "utf8", mode: 0o644, flag: "wx" });
-    await chmod(tmp, 0o644);
+    await writeFile(tmp, data, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await chmod(tmp, 0o600);
     if (force) await rename(tmp, target);
     else await link(tmp, target);
   } finally {
