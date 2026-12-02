@@ -1735,3 +1735,126 @@ describe("S-47 phase 1: dckr_pat tokens, SSHPASS, .env-* / .env_* paths", () => 
     for (const p of ["a/.envrc", "a/.envelope", "a/.environment"]) expect(isEnvFilePath(p), p).toBe(false);
   });
 });
+
+describe("S-47 phase 2: ldap, htpasswd, .pgpass, docker auth, ?key=", () => {
+  const pw = body(14, 91);
+  const hit = (t: string, secret = pw): void => {
+    const r = redact(t);
+    expect(r.text, t).not.toContain(secret);
+    expect(r.count, t).toBeGreaterThan(0);
+    expect(redact(r.text).text, `idempotent: ${t}`).toBe(r.text);
+  };
+
+  test("ldap tools: -w", () => {
+    hit(`ldapsearch -x -H ldap://h -D cn=admin,dc=x -w ${pw} -b dc=x`);
+    hit(`ldapsearch -x -w${pw} -b dc=x`);
+    hit(`ldapmodify -D cn=a -w "${pw}" -f x.ldif`);
+    hit(`ldapwhoami -w '${pw}'`);
+    hit(`ldappasswd -D cn=a -w ${pw}x -s ${pw} uid=b`);
+    hit(`ldappasswd -a ${pw} -s Other1Pass9 uid=b`);
+    hit(`ldappasswd -a Other1Pass9 -s ${pw} uid=b`);
+    expect(redact(`ldappasswd -a ${pw} -s ${pw}`).count).toBe(2);
+  });
+
+  test("ldap negatives", () => {
+    for (const t of [
+      "ldapsearch -x -W -D cn=admin -b dc=x",
+      "ldapsearch -x -w $LDAP_PASSWORD -b dc=x",
+      "ldapsearch -x -s sub -b dc=x",
+      "grep -w needle file.txt",
+      "ldapsearch -x -b dc=x; grep -w needle file.txt",
+      "rg -w something src",
+    ]) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test("htpasswd -b", () => {
+    hit(`htpasswd -b .htpasswd alice ${pw}`);
+    hit(`htpasswd -bc .htpasswd alice ${pw}`);
+    hit(`htpasswd -nb alice ${pw}`);
+    hit(`htpasswd -bn alice ${pw}`);
+    hit(`htpasswd -B -C 12 -b .htpasswd alice ${pw}`);
+    hit(`htpasswd -b .htpasswd alice "${pw}"`);
+    hit(`htpasswd -b .htpasswd alice '${pw}' && echo done`);
+    expect(redact(`htpasswd -b .htpasswd alice ${pw}`).text).toBe("htpasswd -b .htpasswd alice [redacted:secret]");
+  });
+
+  test("htpasswd negatives", () => {
+    for (const t of [
+      "htpasswd -c .htpasswd alice",
+      "htpasswd -i .htpasswd alice",
+      "htpasswd -v .htpasswd alice",
+      "htpasswd -b .htpasswd alice $PASSWORD",
+      "htpasswd -D .htpasswd alice",
+    ]) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test(".pgpass lines", () => {
+    hit(`db.internal:5432:appdb:appuser:${pw}`);
+    hit(`*:*:*:appuser:${pw}`);
+    hit(`10.0.0.5:5432:*:postgres:${pw}`);
+    hit(`localhost:5432:app:user:${pw}\nother.host:5432:app:user:Zq8Lm2Nx7Rt4Wv`, "Zq8Lm2Nx7Rt4Wv");
+    hit(`cat ~/.pgpass\ndb.internal:5432:appdb:appuser:pass word ${pw}`, pw);
+    hit(`db\\:x.internal:5432:appdb:app\\:user:${pw}`);
+    hit(`db.internal:5432:appdb:appuser:ab:${pw}`);
+    hit(`# commented: db.internal:5432:appdb:appuser:${pw}`);
+    hit(`note 7: db.internal:5432:appdb:appuser:${pw}`);
+    expect(redact(`db.internal:5432:appdb:appuser:${pw}`).text).toBe("db.internal:5432:appdb:appuser:[redacted:secret]");
+    expect(redact(`a.b:5432:d:u:${pw}\r\nnext`).text).toBe("a.b:5432:d:u:[redacted:secret]\r\nnext");
+  });
+
+  test(".pgpass negatives", () => {
+    for (const t of [
+      "host.internal:5432:db:user:*",
+      "index.ts:42:5:err:msg",
+      "src/a.ts:42:5:error:Something broke here",
+      "aa:12:bb:cc:dd:ee",
+      "fe80:0:0:0:1",
+      "2026-12-02T09:04:42:a:b",
+      "host:05432:db:user:secret1",
+      "host:70000:db:user:secret1",
+      "host:port:db:user:secret1",
+      "host:5432:db:user:[redacted:secret]",
+    ]) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test("docker config auth", () => {
+    const auth = btoa("deploy:" + pw);
+    hit(`{"auths": {"registry.example.test": {"auth": "${auth}"}}}`, auth);
+    hit(`"auth":"${auth}"`, auth);
+    hit(`{\\"auth\\":\\"${auth}\\"}`, auth);
+    hit(`"auth": "${btoa("admin:pass")}"`, btoa("admin:pass"));
+    expect(redact(`"auth": "${auth}"`).text).toBe('"auth": "[redacted:docker-auth]"');
+  });
+
+  test("docker auth negatives", () => {
+    for (const t of ['"auth": "basicAuthentication"', '"auth": "true"', '"authors": ["Zq8Lm2Nx7Rt4Wv"]', '"auth": "' + btoa("nocolonhere1") + '"', '"auth": ""']) {
+      expect(redact(t).text, t).toBe(t);
+    }
+  });
+
+  test("URL ?key= and &key=", () => {
+    hit(`https://maps.example.test/api?key=${pw}`);
+    hit(`https://x.test/a?z=1&key=${pw}&q=2`);
+    hit(`https://x.test/a?KEY=${pw}`);
+    hit(`https://x.test/a?key=${pw}=`);
+    hit(`https://x.test/a?z=1&amp;key=${pw}`);
+    hit(`https://x.test/a?z=1\\u0026key=${pw}`);
+    expect(redact(`https://x.test/a?z=1&key=${pw}&q=2`).text).toBe("https://x.test/a?z=1&key=[redacted:secret]&q=2");
+    // the google key token rule still wins
+    const g = "AI" + "za" + body(35, 92, B64URL);
+    expect(redact(`https://x.test/a?key=${g}`).text).toBe("https://x.test/a?key=[redacted:google-key]");
+  });
+
+  test("URL key negatives", () => {
+    for (const t of ["https://x.test/a?keyword=abcdefghij1", "https://x.test/a?apikeyx=1", "https://x.test/?key=short", "https://x.test/?key=${KEY_VALUE_X}", "https://x.test/?key=$API_KEY_VALUE", "https://x.test/?key=[redacted:secret]"]) {
+      const out = redact(t).text;
+      expect(out, t).toBe(t);
+    }
+  });
+});

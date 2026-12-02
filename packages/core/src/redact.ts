@@ -1380,6 +1380,106 @@ function redactNetrc(text: string, st: State): string {
   });
 }
 
+// ---------------------------------------------------------------- ldap, htpasswd, .pgpass, docker config auth, URL `key=`
+
+/** A command's own text: up to 500 pieces, a quoted piece may hold `;`, `|`, `&`; a lone quote ends the segment. */
+const CMD_BODY = String.raw`(?:[^\r\n;|&"']|"[^"\r\n]*"|'[^'\r\n]*'){0,500}`;
+const LDAP_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])ldap(?:search|modify|add|delete|whoami|compare|passwd|modrdn)(?:\.exe)?\b${CMD_BODY}`, "g");
+const LDAP_FLAG = /(?<=[ \t])-([wsa])([ \t]*)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'\-][^\s"';&|]{0,300}))/g;
+
+/** `ldapsearch -w pw` (all ldap tools), `ldappasswd -s new -a old`; `-W` (prompt) and `-y file` stay, `grep -w` is not touched. */
+function redactLdap(text: string, st: State): string {
+  if (!text.toLowerCase().includes("ldap")) return text;
+  return text.replace(LDAP_CMD, (seg: string) => {
+    const passwd = seg.startsWith("ldappasswd");
+    return seg.replace(LDAP_FLAG, (m: string, flag: string, sp: string, dq?: string, sq?: string, bare?: string) => {
+      if (flag !== "w" && !passwd) return m;
+      const v = (dq ?? sq ?? bare) as string;
+      if (isPlaceholder(v) || isNonLiteral(v, bare === undefined, true)) return m;
+      const q = dq !== undefined ? '"' : sq !== undefined ? "'" : "";
+      st.count++;
+      return `-${flag}${sp}${q}${ph("secret")}${q}`;
+    });
+  });
+}
+
+const HTPASSWD_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])htpasswd(?:\.exe)?\b${CMD_BODY}`, "g");
+const SHELL_WORD = /(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'])+/g;
+
+/** `htpasswd -b [file] user pw`: the password is the last operand of `-b`; `-n` has no file; `-i` reads stdin; `-C <cost>` takes an argument. */
+function redactHtpasswd(text: string, st: State): string {
+  if (!text.includes("htpasswd")) return text;
+  return text.replace(HTPASSWD_CMD, (seg: string) => {
+    const words = [...seg.slice(seg.indexOf("htpasswd") + 8).matchAll(SHELL_WORD)].map((w) => ({ s: w[0], at: seg.indexOf("htpasswd") + 8 + (w.index as number) }));
+    let letters = "";
+    const operands: typeof words = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i]!;
+      if (/^-[A-Za-z]+$/.test(w.s)) {
+        letters += w.s.slice(1);
+        if (w.s.includes("C")) i++;
+      } else if (!w.s.startsWith("-")) operands.push(w);
+    }
+    if (!letters.includes("b") || letters.includes("i")) return seg;
+    const target = operands[letters.includes("n") ? 1 : 2];
+    if (target === undefined) return seg;
+    const quote = target.s.length >= 2 && (target.s[0] === '"' || target.s[0] === "'") && target.s.endsWith(target.s[0]!) ? target.s[0]! : "";
+    const v = quote ? target.s.slice(1, -1) : target.s;
+    if (v === "" || isPlaceholder(v) || isNonLiteral(v, quote !== "", true)) return seg;
+    st.count++;
+    return seg.slice(0, target.at) + quote + ph("secret") + quote + seg.slice(target.at + target.s.length);
+  });
+}
+
+/**
+ * `.pgpass` line `host:port:database:user:password` (to the end of a line, after any prefix such as `note 1: `). Host is a name, address or `*`; port is `*` or
+ * 1..65535 without leading zeros; fields 1-4 may hold `\:`; the password is the rest of the line. Source locations
+ * (`file.ts:42:5:err:msg`), MAC and IPv6 addresses and timestamps are not pgpass lines.
+ */
+const PGPASS = /(?<![A-Za-z0-9_.*:\/\\-])((?:[A-Za-z0-9_.*-]|\\.)+:(?:\*|[1-9][0-9]{0,4}):(?:[^:\\\s]|\\.)+:(?:[^:\\\s]|\\.)+:)([^\r\n]{3,})$/gm;
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|php|cs|cpp|hpp|cc|h|c|md|json|ya?ml|toml|txt|log|sh|css|s?html?|vue|svelte|swift|lua|sql)$/i;
+
+function redactPgpass(text: string, st: State): string {
+  if (!text.includes(":")) return text;
+  return text.replace(PGPASS, (m: string, head: string, pw: string) => {
+    const fields = head.trim().split(":");
+    const host = fields[0]!.replace(/\\./g, "x");
+    if (CODE_EXT.test(host)) return m;
+    if (fields[1] !== "*" && Number(fields[1]) > 65535) return m;
+    if ((head + pw).trim().split(":").every((f) => /^[0-9a-f]{1,4}$/i.test(f))) return m;
+    if (isPlaceholder(pw.trim()) || /^[*x\u2022.]+$/i.test(pw.trim()) || isReference(pw.trim())) return m;
+    st.count++;
+    return head + ph("secret");
+  });
+}
+
+/** Docker `config.json`: `"auth": "<base64 of user:password>"`, also inside an escaped JSON string. */
+const DOCKER_AUTH = /(\\?"auth\\?"[ \t]*:[ \t]*\\?")([A-Za-z0-9+/]{8,}={0,2})(?=\\?")/g;
+
+function redactDockerAuth(text: string, st: State): string {
+  return pass(text, st, DOCKER_AUTH, ["auth"], true, (g) => {
+    const v = g[2] as string;
+    if (v.length < 12 || v.length % 4 !== 0) return null;
+    let decoded: string;
+    try {
+      decoded = atob(v);
+    } catch {
+      return null;
+    }
+    return decoded.includes(":") ? `${g[1]}${ph("docker-auth")}` : null;
+  });
+}
+
+/** URL query `?key=V` / `&key=V` (also `&amp;key=`, `\u0026key=`); other names (`sig`, `code`) are a documented gap. Runs after the token rules. */
+const URL_KEY = /((?:[?&]|&amp;|\\u0026)key=)([^\s"'&#<>\\\[\](){},;|]{8,})/gi;
+
+function redactUrlKey(text: string, st: State): string {
+  return pass(text, st, URL_KEY, ["key="], true, (g) => {
+    const v = g[2] as string;
+    return isPlaceholder(v) || isReference(v) ? null : `${g[1]}${ph("secret")}`;
+  });
+}
+
 /** Text that documents a value instead of holding one: `your-api-key`, `CHANGE_ME`, `YOUR_PASSWORD`, `changeme`. */
 const DOC_PLACEHOLDER = /^(?:(?:your|my|insert|enter|put|replace|change|example|dummy|sample)(?:[-_ .][a-z]+)+|changeme|[A-Z]+(?:[ _-][A-Z]+)+)$/;
 
@@ -1886,6 +1986,8 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
     t = pass(t, st, p.re, p.gate, false, (g) => (p.guard && !p.guard(g[0] as string) ? null : ph(p.kind)));
   }
 
+  t = redactUrlKey(t, st);
+
   t = pass(t, st, AUTH_HEADER, ["authorization"], true, redactAuthHeader);
   t = pass(t, st, BEARER, ["bearer"], true, (g) => (/\d/.test(g[2] as string) ? `${g[1]}${ph("bearer")}` : null));
   t = pass(t, st, AZURE_KEY, ["accountkey", "sharedaccesskey"], true, (g) => `${g[1]}${ph("azure-key")}`);
@@ -1906,6 +2008,10 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
   t = redactToolFlag(t, st, DOCKER_LOGIN_P, "login");
   t = redactToolFlag(t, st, REDIS_A, "-cli");
   t = redactNetrc(t, st);
+  t = redactLdap(t, st);
+  t = redactHtpasswd(t, st);
+  t = redactPgpass(t, st);
+  t = redactDockerAuth(t, st);
   t = redactXml(t, st);
   t = redactFatArrow(t, st);
   t = redactEnvDefaults(t, st);

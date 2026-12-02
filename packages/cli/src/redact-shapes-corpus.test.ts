@@ -57,6 +57,10 @@ const CONTEXTS: Array<(s: string) => string> = [
   (s) => `docker login -u deploy -p ${s} registry.example.test`,
   (s) => `redis-cli -h cache.internal -a ${s} ping`,
   (s) => `sshpass -p ${s} ssh host.internal`,
+  (s) => `ldapsearch -x -D cn=admin -w ${s} -b dc=x`,
+  (s) => `htpasswd -b .htpasswd alice ${s}`,
+  (s) => `db.internal:5432:app:appuser:${s}`,
+  (s) => `curl https://api.example.test/v1?z=1&key=${s}`,
 ];
 
 const LINES: Array<{ text: string; secret: string }> = CONTEXTS.flatMap((wrap) => SHAPES.map((secret) => ({ text: wrap(secret), secret })));

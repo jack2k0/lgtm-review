@@ -208,3 +208,18 @@ describe("redact corpus: S-47 phase 1 shapes", () => {
     expect(redact(r.text).text).toBe(r.text);
   });
 });
+
+describe("redact corpus: S-47 phase 2 shapes", () => {
+  test.each(
+    SHAPES.flatMap(([sn, s]) => [
+      [`ldapsearch / ${sn}`, `ldapsearch -x -D cn=admin -w ${s} -b dc=x`, s],
+      [`htpasswd / ${sn}`, `htpasswd -b .htpasswd alice ${s}`, s],
+      [`pgpass / ${sn}`, `db.internal:5432:app:appuser:${s}`, s],
+      [`url key / ${sn}`, `https://api.example.test/v1?z=1&key=${s}`, s],
+    ]),
+  )("%s", (_n, text, secret) => {
+    const r = redact(text as string);
+    expect(r.text).not.toContain(secret as string);
+    expect(redact(r.text).text).toBe(r.text);
+  });
+});

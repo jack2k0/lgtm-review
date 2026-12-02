@@ -95,6 +95,17 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
       ["many newlines", "\n".repeat(size)],
       ["many spaces", " ".repeat(size)],
       ["unicode", rep("日本語 ")],
+      ["ldapsearch repeated", rep("ldapsearch -x ")],
+      ["ldapsearch long flag scan", rep("ldapsearch " + "-x ".repeat(200))],
+      ["htpasswd repeated", rep("htpasswd -b ")],
+      ["htpasswd long operands", rep("htpasswd -b " + "a ".repeat(300))],
+      ["pgpass colons", rep("a:1:b:c:")],
+      ["pgpass escaped colons", rep("a\\:\\:\\:b:1:c:d:" + "e".repeat(50) + "\n")],
+      ["pgpass many lines", rep("host.example.test:5432:db:user:pw1\n")],
+      ["auth repeated", rep('"auth": "')],
+      ["auth long base64", rep('"auth": "' + "A".repeat(400) + '"')],
+      ["key= repeated", rep("?key=")],
+      ["key= long value", rep("&key=" + "a".repeat(500))],
     ];
   }
 
