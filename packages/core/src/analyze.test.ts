@@ -2099,3 +2099,273 @@ describe("status-chain-2 (S-53) review round 1", () => {
     expect(run("! false && pnpm test", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
   });
 });
+
+describe("status-launch-edge (S-54) phase 1: coverage at launch", () => {
+  const emptyDiff = { bashEditDiff: { files: [] } };
+  const parallelUse = (
+    ...blocks: Array<{ id: string; name: string; input: Record<string, unknown> }>
+  ): string =>
+    JSON.stringify({
+      type: "assistant",
+      uuid: `parallel-${blocks.map((b) => b.id).join("-")}`,
+      sessionId: "00000000-0000-4000-8000-000000000001",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      cwd: "/home/user/project",
+      gitBranch: "main",
+      message: {
+        role: "assistant",
+        content: blocks.map((b) => ({ type: "tool_use", id: b.id, name: b.name, input: b.input })),
+      },
+    });
+  const editBlock = (id: string) => ({ id, name: "Edit", input: { file_path: F, old_string: "a", new_string: "b" } });
+  const checkBlock = (id: string, command = "pnpm test") => ({ id, name: "Bash", input: { command } });
+
+  test("foreground: edit while a passing check runs is unchecked", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      ...edit("e1"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
+  });
+
+  test("foreground: edit while a failing check runs is unchecked (Q-C)", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      ...edit("e1"),
+      toolResult("b1", "Exit code 1\nfail", { isError: true }),
+    ];
+    expect(one(lines)).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
+  });
+
+  test("parallel blocks: edit result before check result with edit launched first is checked", () => {
+    const lines = [
+      prompt("q"),
+      parallelUse(editBlock("e1"), checkBlock("b1")),
+      toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]) }),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
+  });
+
+  test("parallel blocks: edit result after check result is unchecked", () => {
+    const lines = [
+      prompt("q"),
+      parallelUse(editBlock("e1"), checkBlock("b1")),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+      toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]) }),
+    ];
+    expect(one(lines)).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
+  });
+
+  test("parallel blocks: check launched before edit launch is unchecked", () => {
+    const lines = [
+      prompt("q"),
+      parallelUse(checkBlock("b1"), editBlock("e1")),
+      toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]) }),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
+  });
+
+  test("same-command: sed then check stays checked", () => {
+    expect(one([prompt("q"), ...bash("b1", "sed -i s/a/b/ x.js && pnpm test")])).toMatchObject({ status: "checked" });
+  });
+
+  test("same-command: check then sed stays unchecked", () => {
+    expect(one([prompt("q"), ...bash("b1", "pnpm test && sed -i s/a/b/ x.js")])).toMatchObject({
+      status: "unchecked",
+      reason: "1 edit after last check (shell edits may be incomplete)",
+    });
+  });
+
+  test("same-command: unordered edit stays same-command reason", () => {
+    const p = one([
+      prompt("q"),
+      ...edit("e1"),
+      toolUse("b1", "Bash", { command: "make fmt && pnpm test" }),
+      toolResult("b1", "", {
+        toolUseResult: {
+          bashEditDiff: {
+            files: [{ filePath: "/home/user/project/src/merged.js", hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: ["-a", "+b", "+c"] }] }],
+          },
+        },
+      }),
+    ]);
+    expect(p.reason).toBe("edit in the same command as the last check");
+    expect(p.status).toBe("unchecked");
+  });
+
+  test("subagent check straddling a parent edit is unchecked", () => {
+    const lines = [
+      prompt("q", { timestamp: at(0) }),
+      toolUse("ag", "Agent", { description: "Run the test suite", prompt: "p" }, at(3)),
+      toolUse("e1", "Edit", { file_path: F, old_string: "a", new_string: "b" }, at(15)),
+      toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]), ts: at(16) }),
+      toolResult("ag", "done", { ts: at(50) }),
+    ];
+    let n = 0;
+    const side = (type: string, ts: string, message: unknown, extra: Record<string, unknown> = {}): string => {
+      n++;
+      return JSON.stringify({ type, uuid: `A-${n}`, isSidechain: true, agentId: "A", sessionId: "s", cwd: "/home/user/project", timestamp: ts, message, ...extra });
+    };
+    const tr = parseSubagent(
+      [
+        side("user", at(3.5), { role: "user", content: "the delegated task" }),
+        side("assistant", at(10), { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Bash", input: { command: "pnpm test" } }] }),
+        side("user", at(20), { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "ok" }] }, { toolUseResult: { stdout: "ok" } }),
+      ],
+      { agentId: "A", description: "Run the test suite" },
+    );
+    const p = analyzeSession(lines, { subagents: new Map([["ag", tr]]) }).prompts[0]!;
+    expect(p).toMatchObject({ status: "unchecked", reason: "1 edit after last check" });
+  });
+
+  test("concurrent: after-check sed is not covered by a check launched while it ran", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("a1", "Bash", { command: "pnpm test && sed -i 's/a/b/' a.ts" }),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+      toolResult("a1", "", { toolUseResult: emptyDiff }),
+    ];
+    expect(one(lines)).toMatchObject({
+      status: "unchecked",
+      reason: "1 edit after last check (shell edits may be incomplete)",
+    });
+  });
+
+  test("Q-A: later-finishing fail of the same family decides (ordering as on main)", () => {
+    const lines = [
+      prompt("q"),
+      ...edit("e1"),
+      toolUse("a1", "Bash", { command: "pnpm test" }),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+      toolResult("a1", "Exit code 1\nfail", { isError: true }),
+    ];
+    expect(one(lines)).toMatchObject({ status: "failing", reason: "pnpm test failed: fail" });
+  });
+
+  test("subagent edit during a parent check is unchecked", () => {
+    const lines = [
+      prompt("q", { timestamp: at(0) }),
+      toolUse("e0", "Edit", { file_path: F, old_string: "a", new_string: "b" }, at(1)),
+      toolResult("e0", "File updated.", { toolUseResult: patchResult(["b"], ["a"]), ts: at(2) }),
+      toolUse("ag", "Agent", { description: "Write b", prompt: "p" }, at(3)),
+      toolUse("b1", "Bash", { command: "pnpm test" }, at(10)),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" }, ts: at(20) }),
+      toolResult("ag", "done", { ts: at(50) }),
+    ];
+    let n = 0;
+    const side = (type: string, ts: string, message: unknown, extra: Record<string, unknown> = {}): string => {
+      n++;
+      return JSON.stringify({ type, uuid: `A-${n}`, isSidechain: true, agentId: "A", sessionId: "s", cwd: "/home/user/project", timestamp: ts, message, ...extra });
+    };
+    const tr = parseSubagent(
+      [
+        side("user", at(3.5), { role: "user", content: "the delegated task" }),
+        side("assistant", at(15), {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "s1", name: "Edit", input: { file_path: "/home/user/project/src/b.js", old_string: "a", new_string: "b" } }],
+        }),
+        side(
+          "user",
+          at(16),
+          { role: "user", content: [{ type: "tool_result", tool_use_id: "s1", content: "File updated." }] },
+          { toolUseResult: { type: "update", structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }] } },
+        ),
+      ],
+      { agentId: "A", description: "Write b" },
+    );
+    const p = analyzeSession(lines, { subagents: new Map([["ag", tr]]) }).prompts[0]!;
+    expect(p).toMatchObject({ status: "unchecked", reason: "1 edit after last check (by subagent Write b)" });
+  });
+
+  test("same file: later-launched earlier-finishing edit is not covered by a scoped check launched between them", () => {
+    const CORE = "/home/user/project/packages/core/src/b.ts";
+    const lines = [
+      prompt("q"),
+      toolUse("e1", "Edit", { file_path: CORE, old_string: "a", new_string: "b" }),
+      toolUse("c1", "Bash", { command: "cd packages/core && pnpm test" }),
+      toolUse("e2", "Edit", { file_path: CORE, old_string: "b", new_string: "c" }),
+      toolResult("e2", "File updated.", { toolUseResult: patchResult(["c"], ["b"]) }),
+      toolResult("e1", "File updated.", { toolUseResult: patchResult(["b"], ["a"]) }),
+      toolResult("c1", "ok", { toolUseResult: { stdout: "ok" } }),
+      ...bash("c2", "cd packages/web && pnpm test"),
+    ];
+    const p = one(lines);
+    expect(p.status).toBe("checked");
+    expect(p.reason).toContain("scoped to packages/web");
+    expect(p.hints.some((h) => h.rule === "check-scope" && h.path === CORE)).toBe(true);
+  });
+
+  test("unchecked-edit hint for check launch then edit launch then edit result then check result", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      ...edit("e1"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    const p = one(lines);
+    expect(p.status).toBe("unchecked");
+    expect(p.hints.map((h) => h.rule)).toContain("unchecked-edit");
+  });
+
+  test("concurrent: after-check sed finishing before a later check is not covered", () => {
+    const lines = [
+      prompt("q"),
+      toolUse("a1", "Bash", { command: "pnpm test && sed -i 's/a/b/' a.ts" }),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      toolResult("a1", "", { toolUseResult: emptyDiff }),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({
+      status: "unchecked",
+      reason: "1 edit after last check (shell edits may be incomplete)",
+    });
+  });
+
+  test("hiddenFailure: a failing check launched before the last edit does not stay failing", () => {
+    const lines = [
+      prompt("q"),
+      ...edit("e1"),
+      toolUse("t1", "Bash", { command: "pnpm test" }),
+      ...edit("e2"),
+      toolResult("t1", "Exit code 1\n1 failed", { isError: true }),
+      ...bash("l1", "pnpm lint"),
+    ];
+    expect(one(lines)).toMatchObject({ status: "checked", reason: "pnpm lint passed after last edit" });
+  });
+
+  test("supersedes: a full-project fail launched before the last edit is not an earlier full run", () => {
+    const WEB = "/home/user/project/packages/web/src/a.ts";
+    const lines = [
+      prompt("q"),
+      ...edit("e1", WEB),
+      toolUse("t1", "Bash", { command: "pnpm test" }),
+      ...edit("e2", WEB),
+      toolResult("t1", "Exit code 1\n1 failed", { isError: true }),
+      ...bash("t2", "cd packages/web && pnpm test"),
+    ];
+    const p = one(lines);
+    expect(p.status).toBe("checked");
+    expect(p.reason).not.toContain("earlier full run failed");
+  });
+
+  test("docsAfter: a documentation edit launched while a check ran is after it", () => {
+    const lines = [
+      prompt("q"),
+      ...edit("e1"),
+      toolUse("b1", "Bash", { command: "pnpm test" }),
+      ...edit("e2", "/home/user/project/README.md"),
+      toolResult("b1", "ok", { toolUseResult: { stdout: "ok" } }),
+    ];
+    expect(one(lines)).toMatchObject({
+      status: "checked",
+      reason: "pnpm test passed after last code edit; 1 documentation edit after it",
+    });
+  });
+});
