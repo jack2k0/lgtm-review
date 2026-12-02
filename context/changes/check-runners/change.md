@@ -1,7 +1,7 @@
 ---
 change_id: check-runners
 title: More test runners count as checks (S-50)
-status: new
+status: planned
 created: 2026-12-02
 updated: 2026-12-02
 archived_at: null
