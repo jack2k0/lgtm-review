@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
 import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
+import { redactThenFlat } from "./redact.js";
 import { PROMPT_TEXT_MAX, parseLines } from "./parse.js";
 import { prompt, toolUse } from "./testing/records.js";
 
@@ -1603,5 +1604,43 @@ describe("redact-shapes-2 phase 1: URL credentials and reference exemptions", ()
     "password: <PASSWORD_1>",
   ])("unchanged: %s", (text) => {
     expect(redact(text)).toEqual({ text, count: 0 });
+  });
+});
+
+describe("redactThenFlat", () => {
+  const v = "Hunter2" + "Xyz9Qk";
+  const pemLine = "7" + "Q".repeat(62);
+  const pem = ["-----BEGIN " + "RSA PRIVATE KEY-----", pemLine, pemLine, "-----END " + "RSA PRIVATE KEY-----"].join("\n");
+
+  const rows: [string, string, string][] = [
+    ["password next line (flat-first)", "password:\nhunter2", "hunter2"],
+    ["pretty JSON (flat-first)", `"password":\n"${v}"`, v],
+    ["flag on next line (flat-first)", `--password\n${v}`, v],
+    ["secret table (redact-first)", "| user | password |\n|---|---|\n| alice | hunter2secret |", "hunter2secret"],
+    ["YAML list (redact-first)", `password:\n- "${v}"`, v],
+    ["PEM (redact-first)", pem, pemLine],
+  ];
+
+  test.each(rows)("%s hides the secret", (_name, input, secret) => {
+    const r = redactThenFlat(input);
+    expect(r.text).not.toContain(secret);
+    expect(r.text).toContain("[redacted");
+    expect(r.text).not.toMatch(/[\r\n\u2028\u2029]/);
+    expect(r.count).toBeGreaterThan(0);
+  });
+
+  test("pass 2 count is 0 on an already-redacted placeholder", () => {
+    const hidden = redactThenFlat("a [redacted:secret] b");
+    expect(hidden.text).toBe("a [redacted:secret] b");
+    expect(hidden.count).toBe(0);
+  });
+
+  test("a second pass over a two-pass result adds count 0", () => {
+    const once = redactThenFlat("password:\nhunter2");
+    expect(once.text).toBe("password: [redacted:secret]");
+    expect(once.count).toBeGreaterThan(0);
+    const twice = redactThenFlat(once.text);
+    expect(twice.text).toBe(once.text);
+    expect(twice.count).toBe(0);
   });
 });

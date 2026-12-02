@@ -1164,7 +1164,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
       const first = prompts[0];
       result = {
         sessionId: opts.sessionId ?? meta.sessionId ?? "unknown",
-        title: opts.title ?? meta.title ?? (first ? oneLine(first.text, TITLE_MAX) : ""),
+        title: oneLine(opts.title ?? meta.title ?? (first ? first.text : ""), TITLE_MAX),
         branch: meta.branch ?? "unknown",
         startedAt: meta.startedAt,
         prompts: out,

@@ -1,6 +1,6 @@
 import { createPatch, extractPatch, type RawPatch } from "./diff.js";
 import { emptyStats, EVIDENCE_LINES_MAX, scanContent, scanDiffLines, type EditStats } from "./hints.js";
-import { cutForDisplay, cutPath } from "./redact.js";
+import { cutForDisplay, cutPath, flatRedacted } from "./redact.js";
 import type { Warning } from "./schema.js";
 
 /**
@@ -307,14 +307,14 @@ function slashPromptText(raw: string): string | null {
   const key = name.toLowerCase();
   if (SKIPPED_COMMANDS.has(key)) return null;
   if (key === "goal" && args.toLowerCase() === "clear") return null;
-  const flat = args.replace(/\s+/g, " ");
+  const flat = flatRedacted(args);
   return cutText(flat === "" ? `/${name}` : `/${name} ${flat}`, PROMPT_TEXT_MAX);
 }
 
 function hintOf(input: Record<string, unknown>): string | undefined {
   for (const k of ["pattern", "url", "query", "description", "path"]) {
     const v = input[k];
-    if (typeof v === "string" && v !== "") return cutText(v.replace(/\s+/g, " ").trim(), HINT_MAX);
+    if (typeof v === "string" && v !== "") return cutText(flatRedacted(v), HINT_MAX);
   }
   return undefined;
 }

@@ -1702,6 +1702,35 @@ export function redact(input: string, opts: RedactOptions = {}): RedactResult {
   return scoped;
 }
 
+const HAS_BREAK = /[\r\n\u2028\u2029]/;
+
+function collapseWs(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Flatten after redaction. Pass 1 (`redact` on the raw string) runs only when the input has a line break;
+ * pass 2 is always `redact(collapseWs(...))`. Counts of both passes are summed. Pass 2 is idempotent on
+ * placeholders (`count: 0`).
+ */
+export function redactThenFlat(input: string, opts: RedactOptions = {}): RedactResult {
+  let count = 0;
+  let text = input;
+  if (HAS_BREAK.test(input)) {
+    const first = redact(input, opts);
+    count += first.count;
+    text = first.text;
+  }
+  const second = redact(collapseWs(text), opts);
+  return { text: second.text, count: count + second.count };
+}
+
+/** Flattened text for a later cut. Both passes when the input has a line break; otherwise collapse only. */
+export function flatRedacted(input: string, opts: RedactOptions = {}): string {
+  if (HAS_BREAK.test(input)) return redactThenFlat(input, opts).text;
+  return collapseWs(input);
+}
+
 /** Escaping is removed one level at a time; a level whose redaction finds nothing still drives the next level. */
 function decodeLoop(plain: RedactResult, opts: RedactOptions): RedactResult {
   let best = plain;
