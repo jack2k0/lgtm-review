@@ -44,6 +44,8 @@ allow: ^packages/cli/src/(cli|export|summary|format|paths)(\.test)?\.ts$
 allow: ^packages/cli/src/redact-(shapes-corpus|multiline-corpus|outputs)\.test\.ts$
 allow: ^packages/core/src/redact-corpus\.test\.ts$
 allow: ^packages/cli/src/api(\.test)?\.ts$
+allow: ^packages/core/src/llm-input(\.test)?\.ts$
+allow: ^packages/cli/src/llm(\.test)?\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/(changes|archive)/redact-shapes-3/
 deps: no
