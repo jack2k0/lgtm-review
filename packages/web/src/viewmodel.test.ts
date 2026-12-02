@@ -372,3 +372,10 @@ describe("git crosscheck routing", () => {
   });
 });
 
+
+describe("incompleteMarkers: mcp edits (S-44)", () => {
+  test("the reason suffix surfaces a marker", () => {
+    expect(incompleteMarkers({ files: [], partial: false, reason: "no checks ran (mcp edits may be incomplete)" })).toEqual(["mcp edits may be incomplete"]);
+    expect(incompleteMarkers({ files: [], partial: false, reason: "no checks ran" })).toEqual([]);
+  });
+});
