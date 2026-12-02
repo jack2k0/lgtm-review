@@ -747,6 +747,48 @@ describe("quoted option values are not scope roots (S-43)", () => {
   });
 });
 
+describe("outside path arguments are scope roots (S-43)", () => {
+  test("vitest --root is a scope", () => {
+    expect(checkScope("vitest --root packages/core")).toEqual(["packages/core"]);
+    expect(checkScope("vitest --root=packages/core")).toEqual(["packages/core"]);
+  });
+
+  test("vitest --root joins onto relative positionals only", () => {
+    expect(checkScope("vitest --root a b/c.test.ts")).toEqual(["a/b/c.test.ts"]);
+    expect(checkScope("vitest --root=a b/c.test.ts")).toEqual(["a/b/c.test.ts"]);
+    expect(checkScope("vitest --root a /abs/x.test.ts")).toEqual(["/abs/x.test.ts"]);
+  });
+
+  test("jest --rootDir is a scope", () => {
+    expect(checkScope("jest --rootDir ../x")).toEqual(["../x"]);
+    expect(checkScope("jest --rootDir=../x")).toEqual(["../x"]);
+  });
+
+  test("cargo --manifest-path is the manifest directory", () => {
+    expect(checkScope("cargo test --manifest-path ../x/Cargo.toml")).toEqual(["../x"]);
+    expect(checkScope("cargo test --manifest-path=../x/Cargo.toml")).toEqual(["../x"]);
+  });
+
+  test("mvn -f is a file or directory root", () => {
+    expect(checkScope("mvn -f ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn -f=../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn --file ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn --file=../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn -f ../x test")).toEqual(["../x"]);
+    expect(checkScope("mvn -f pom.xml test")).toEqual(["."]);
+  });
+
+  test("pytest --rootdir is not a scope", () => {
+    expect(checkScope("pytest --rootdir ../x")).toEqual(["."]);
+    expect(checkScope("pytest --rootdir=../x")).toEqual(["."]);
+    expect(checkScope("pytest --rootdir ../x tests/unit")).toEqual(["tests/unit"]);
+  });
+
+  test("placeCheckScope keeps a cd prefix when the command is whole", () => {
+    expect(placeCheckScope("cd ../x && pnpm -r test")).toEqual(["../x"]);
+  });
+});
+
 describe("status-accuracy-7 stripHeredocs forms", () => {
   test("backslash delimiter is recognised", () => {
     expect(stripHeredocs("cat <<\\EOF\nbody\nEOF\npnpm check")).toBe("cat <<\\EOF\npnpm check");

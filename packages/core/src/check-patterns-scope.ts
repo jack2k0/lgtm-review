@@ -205,11 +205,13 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       if (args[0] === "related") return null;
       const o = parseArgs(args, 0, VITEST_OPTS);
       const pos = o.pos[0] === "run" || o.pos[0] === "watch" ? o.pos.slice(1) : o.pos;
-      return pos.length > 0 ? pos : orDot(valsOf(o, "--dir", "--root"));
+      const base = valsOf(o, "--root", "--dir")[0];
+      if (pos.length > 0) return base === undefined ? pos : pos.map((p) => joinPrefix(base, p));
+      return orDot(valsOf(o, "--dir", "--root"));
     }
     case "jest": {
       const o = parseArgs(args, 0, JEST_OPTS);
-      return orDot([...o.pos, ...valsOf(o, "--testPathPattern", "--testPathPatterns")]);
+      return orDot([...o.pos, ...valsOf(o, "--testPathPattern", "--testPathPatterns"), ...valsOf(o, "--rootDir")]);
     }
     case "pytest":
     case "py.test":
@@ -238,10 +240,20 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       const p = parseArgs(args, 1, DOTNET_OPTS).pos[0];
       return p === undefined ? ["."] : [dirOfFileRoot(p, [".sln", ".csproj", ".fsproj"])];
     }
-    case "cargo":
-      return args.some((t) => /^(?:-p|--package|--manifest-path|--workspace)(?:=|$)/.test(t)) ? null : ["."];
+    case "cargo": {
+      if (args.some((t) => /^(?:-p|--package|--workspace)(?:=|$)/.test(t))) return null;
+      const o = parseArgs(args, 1, new Set(["--manifest-path"]));
+      const manifests = valsOf(o, "--manifest-path");
+      return manifests.length > 0 ? manifests.map((p) => dirOfFileRoot(p, [".toml"])) : ["."];
+    }
     case "mvn":
-    case "mvnw":
+    case "mvnw": {
+      if (args.some((t) => /^(?:-pl|-p)(?:=|$)/.test(t))) return null;
+      const o = parseArgs(args, 0, new Set(["-f", "--file"]));
+      const files = [...valsOf(o, "-f", "--file")];
+      for (const t of args) if (t.startsWith("-f=") && t.length > 3) files.push(t.slice(3));
+      return files.length > 0 ? files.map((p) => dirOfFileRoot(p, [".xml"])) : ["."];
+    }
     case "gradle":
     case "gradlew":
       return args.some((t) => /^(?:-pl|-f|-p)(?:=|$)/.test(t)) ? null : ["."];
@@ -389,8 +401,11 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
         const r = segmentRoots(toks, s);
         // A named package adds no root: it covers nothing the other segments do not.
         const names = r === null && !legacy ? namedPackages(toks) : null;
-        if (r === null && names === null) return "whole";
-        if (names !== null) {
+        if (r === null && names === null) {
+          // A whole command after `cd <dir>` ran in that dir; keep the prefix as the root.
+          if (prefix === null) return "whole";
+          roots.push(prefix);
+        } else if (names !== null) {
           unplaced = true;
           unplacedNames.push(...names);
         } else if (r !== null) for (const x of r) roots.push(joinPrefix(prefix, x));
