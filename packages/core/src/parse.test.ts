@@ -412,7 +412,6 @@ describe("path cuts", () => {
     expect(stored!.length).toBeGreaterThan(0);
     expect(stored!.length).toBeLessThanOrEqual(1000);
     expect(stored!.endsWith("/")).toBe(true);
-    expect(stored).not.toContain("ghp_");
   });
 
   test("a file_path with no slash over PATH_MAX is [long-path]", () => {

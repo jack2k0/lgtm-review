@@ -471,7 +471,7 @@ const SEPARATOR_WORDS = new Set([":", "=", ":="]);
 
 const RUN_DELIMS = "=:,{[(\"'`;|&?#";
 const URL_CREDS_AT = /["']?[a-z][a-z0-9+.-]{1,20}:\/\/[^\s\/@:]*:/iy;
-const SECRET_ASSIGN_AT = /["']?(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})["']?(?::=|[:=])./y;
+const SECRET_ASSIGN_AT = /(?:\\?["'`])?(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})(?:\\?["'`])?(?::=|[:=])./y;
 
 function isRunDelim(c: string): boolean {
   return RUN_DELIMS.includes(c);
@@ -504,6 +504,7 @@ function trailingRunLooksSecret(run: string): boolean {
   if (secretStartsAt(run, 0)) return true;
   for (let i = 0; i < run.length - 1; i++) {
     if (isRunDelim(run[i]!) && secretStartsAt(run, i + 1)) return true;
+    if (run[i] === "/" && hasTokenPrefixAt(run, i + 1)) return true;
   }
   return false;
 }
@@ -512,17 +513,18 @@ function wordLooksSecret(word: string): boolean {
   if (word === "") return false;
   const noBracket = word.replace(/^[{\[(]+/, "").replace(/[}\])]+$/, "");
   const colonStripped = noBracket.replace(/[:=]+$/, "");
-  const quoteStripped = colonStripped.replace(/^["'`]+|["'`]+$/g, "");
+  const quoteStripped = colonStripped.replace(/^["'`\\]+|["'`\\]+$/g, "");
   const lower = quoteStripped.toLowerCase();
   if (SPECIAL_PREV_WORDS.has(lower) || SPECIAL_PREV_WORDS.has(quoteStripped)) return true;
   return isSecretKey(quoteStripped.replace(/^-+/, ""));
 }
 
 function lastDelimSegment(word: string): string {
-  for (let i = word.length - 1; i >= 0; i--) {
-    if (isRunDelim(word[i]!)) return word.slice(i + 1);
+  const stripped = word.replace(/[:="'\\`}\])]+$/, "");
+  for (let i = stripped.length - 1; i >= 0; i--) {
+    if (isRunDelim(stripped[i]!)) return stripped.slice(i + 1);
   }
-  return word;
+  return stripped;
 }
 
 /**
@@ -549,9 +551,10 @@ export function trimPartialSecret(cut: string): string {
     wsStart--;
   }
 
+  let prevStart = 0;
   let prevWord = "";
   if (wsStart > 0) {
-    let prevStart = wsStart - 1;
+    prevStart = wsStart - 1;
     while (prevStart > 0 && !/\s/.test(cut[prevStart - 1]!)) {
       prevStart--;
     }
@@ -567,13 +570,33 @@ export function trimPartialSecret(cut: string): string {
         sepWordStart--;
       }
       prevWord = cut.slice(sepWordStart, sepWsStart);
+      prevStart = sepWordStart;
     }
   }
 
-  const isPrevSecret = wordLooksSecret(prevWord) || wordLooksSecret(lastDelimSegment(prevWord));
+  let isPrevSecret = wordLooksSecret(prevWord) || wordLooksSecret(lastDelimSegment(prevWord));
+  let dropFrom = wsStart;
+  if (!isPrevSecret && /^["'`]/.test(prevWord) && prevStart > 0) {
+    let beforeWs = prevStart;
+    while (beforeWs > 0 && /\s/.test(cut[beforeWs - 1]!)) beforeWs--;
+    let beforeStart = beforeWs;
+    while (beforeStart > 0 && !/\s/.test(cut[beforeStart - 1]!)) beforeStart--;
+    let beforeWord = cut.slice(beforeStart, beforeWs);
+    if (SEPARATOR_WORDS.has(beforeWord)) {
+      let sepWs = beforeStart;
+      while (sepWs > 0 && /\s/.test(cut[sepWs - 1]!)) sepWs--;
+      let sepStart = sepWs;
+      while (sepStart > 0 && !/\s/.test(cut[sepStart - 1]!)) sepStart--;
+      beforeWord = cut.slice(sepStart, sepWs);
+    }
+    if (wordLooksSecret(beforeWord) || wordLooksSecret(lastDelimSegment(beforeWord))) {
+      isPrevSecret = true;
+      dropFrom = prevStart;
+    }
+  }
 
   if (trailingRunLooksSecret(run) || isPrevSecret) {
-    return cut.slice(0, wsStart);
+    return cut.slice(0, dropFrom);
   }
   return cut;
 }

@@ -261,31 +261,28 @@ function blocksRaw(content: unknown, max: number, sep: string): string {
   return out;
 }
 
-/** Last `max` characters of a message `content` (string, or list of text blocks). */
-function blocksTail(content: unknown, max: number): string {
-  if (typeof content === "string") return content.length > max ? content.slice(content.length - max) : content;
-  if (!Array.isArray(content)) return "";
+/** Last `tailMax` characters of a message `content`, plus up to `leadMax` look-behind after the last newline. */
+function blocksTailAndLead(content: unknown, tailMax: number, leadMax: number): { tail: string; tailLead: string } {
+  const fromJoined = (all: string): { tail: string; tailLead: string } => {
+    if (all.length <= tailMax) return { tail: all, tailLead: "" };
+    const cut = all.length - tailMax;
+    const raw = all.slice(Math.max(0, cut - leadMax), cut);
+    const nl = raw.lastIndexOf("\n");
+    return { tail: all.slice(cut), tailLead: nl === -1 ? raw : raw.slice(nl + 1) };
+  };
+  if (typeof content === "string") return fromJoined(content);
+  if (!Array.isArray(content)) return { tail: "", tailLead: "" };
   const parts: string[] = [];
   for (const b of content) if (isObj(b) && b.type === "text" && typeof b.text === "string") parts.push(b.text);
-  const all = parts.join("\n");
-  return all.length > max ? all.slice(all.length - max) : all;
-}
-
-/** Up to `leadMax` characters before a tail cut of `tailMax`, limited to the text after the last newline. */
-function blocksTailLead(content: unknown, tailMax: number, leadMax: number): string {
-  let all: string;
-  if (typeof content === "string") all = content;
-  else if (!Array.isArray(content)) return "";
-  else {
-    const parts: string[] = [];
-    for (const b of content) if (isObj(b) && b.type === "text" && typeof b.text === "string") parts.push(b.text);
-    all = parts.join("\n");
+  if (parts.length === 0) return { tail: "", tailLead: "" };
+  let size = 0;
+  let from = parts.length;
+  while (from > 0 && size < tailMax + leadMax) {
+    from--;
+    if (size > 0) size += 1;
+    size += (parts[from] as string).length;
   }
-  if (all.length <= tailMax) return "";
-  const cut = all.length - tailMax;
-  const raw = all.slice(Math.max(0, cut - leadMax), cut);
-  const nl = raw.lastIndexOf("\n");
-  return nl === -1 ? raw : raw.slice(nl + 1);
+  return fromJoined(parts.slice(from).join("\n"));
 }
 
 /**
@@ -498,10 +495,9 @@ export function createParser(opts: ParserOptions = {}): Parser {
         const ev: ToolResultEvent = { type: "tool_result", toolUseId: id, isError, text, background: false, ts: nonEmptyStr(rec.timestamp) ?? null, line: lineNo };
         if (agentTag !== undefined) ev.agentId = agentTag;
         if (rawText.length >= RESULT_TEXT_MAX) {
-          const tail = blocksTail(b.content, RESULT_TAIL_MAX);
+          const { tail, tailLead } = blocksTailAndLead(b.content, RESULT_TAIL_MAX, TAIL_LEAD_MAX);
           if (tail.length > 0) {
             ev.tail = tail;
-            const tailLead = blocksTailLead(b.content, RESULT_TAIL_MAX, TAIL_LEAD_MAX);
             if (tailLead.length > 0) ev.tailLead = tailLead;
           }
         }

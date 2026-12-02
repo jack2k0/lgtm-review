@@ -825,7 +825,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
                 ev.input.command !== undefined
                   ? oneLine(ev.input.command, 200)
                   : ev.input.filePath !== undefined
-                    ? cutPath(ev.input.filePath, 200)
+                    ? cutPath(ev.input.filePath.replace(/\s+/g, " ").trim(), 200)
                     : oneLine(ev.input.hint ?? "", 200),
               done: false,
               ok: false,
@@ -862,7 +862,10 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               use.check.neverRan && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
             const ignoreOwnedExit =
               (use.check.filtered || use.check.exitNotOwned) && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
-            const filterLine = neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text), ev.tailLead) : null;
+            const rawTail = ev.tail ?? ev.text;
+            const stripped = withoutExitPrefix(rawTail);
+            const filterLine =
+              neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(stripped, stripped === rawTail ? ev.tailLead : undefined) : null;
             if ((neverRanExit || ignoreOwnedExit) && filterLine === null) {
               // The non-zero exit is not the check's (filter no-match, T never ran, or `! T` with no failure line).
               use.check.ignored = true;

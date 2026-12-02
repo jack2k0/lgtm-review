@@ -601,6 +601,31 @@ describe("trimPartialSecret", () => {
     expect(trimPartialSecret("cmd x=Bearer abc")).not.toContain("abc");
   });
 
+  test("isPrevSecret strips trailing delimiters and quotes before the last segment", () => {
+    expect(trimPartialSecret("cmd x=Bearer: abc")).not.toContain("abc");
+    expect(trimPartialSecret('cmd x="Bearer" abc')).not.toContain("abc");
+    expect(trimPartialSecret('cmd "Authorization:Bearer" abc')).not.toContain("abc");
+  });
+
+  test("a secret assignment with an escaped or backtick quote before : or = is trimmed", () => {
+    expect(trimPartialSecret('cmd {\\"password\\":\\"hunter')).not.toContain("hunter");
+    expect(trimPartialSecret('cmd {\\"password\\": \\"hunter')).not.toContain("hunter");
+    expect(trimPartialSecret("cmd `password`=hunter")).not.toContain("hunter");
+  });
+
+  test("a token prefix after a slash inside the run is trimmed", () => {
+    expect(trimPartialSecret("a/ghp_abc")).toBe("");
+    expect(trimPartialSecret("/usr/bin/ghp_abcdefgh")).toBe("");
+    expect(trimPartialSecret("/usr/local/bin")).toBe("/usr/local/bin");
+    expect(trimPartialSecret("src/sk/app.ts")).toBe("src/sk/app.ts");
+  });
+
+  test("a quoted value split across words after a secret key drops the whole value", () => {
+    expect(trimPartialSecret('password = "hunter two')).not.toContain("hunter");
+    expect(trimPartialSecret('password = "hunter two')).not.toContain("two");
+    expect(trimPartialSecret('echo "hello world')).toBe('echo "hello world');
+  });
+
   test("a benign comma-separated assignment is unchanged", () => {
     expect(trimPartialSecret("cmd a=1,b=2")).toBe("cmd a=1,b=2");
   });

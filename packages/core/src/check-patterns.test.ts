@@ -558,6 +558,17 @@ describe("findMaskedFailure", () => {
     expect(line).toMatch(/2 failed/);
   });
 
+  test("a mid-token cut through a secret flag or Bearer still redacts hunter2", () => {
+    expect(findMaskedFailure("ord hunter2 2 failed", "cmd --passw")).not.toContain("hunter2");
+    expect(findMaskedFailure("rer hunter2 2 failed", "Authorization: Bea")).not.toContain("hunter2");
+  });
+
+  test("a secret inside the look-behind is stripped by prefix-matching, leaving the failure line", () => {
+    const line = findMaskedFailure("2 failed", "cmd --password hunter2xyz ");
+    expect(line).toBe("2 failed");
+    expect(line).not.toContain("hunter2");
+  });
+
   test("returns the trimmed signal line", () => {
     expect(findMaskedFailure("ok\n  2 failed, 3 passed  \n")).toBe("2 failed, 3 passed");
   });
