@@ -483,6 +483,22 @@ describe("check-scope hint (FR-017)", () => {
     expect(computeHints({ ...base, edits: [ev("/p/src/b.ts")] })).toEqual([]);
     expect(computeHints({ ...base, edits: [ev("/p/src/b.ts")], outOfScope: new Map() })).toEqual([]);
   });
+
+  test("a file outside the session tree gets a dedicated check-scope hint", () => {
+    const h = computeHints({
+      ...base,
+      edits: [ev("/other/a.ts")],
+      outOfScope: new Map([["/other/a.ts", "outside the session tree"]]),
+    });
+    expect(h).toEqual([
+      {
+        rule: "check-scope",
+        severity: "warn",
+        path: "/other/a.ts",
+        reason: "outside the session tree of the passing check",
+      },
+    ]);
+  });
 });
 
 describe("recommend", () => {

@@ -5,7 +5,6 @@ import {
   valsOf,
   normalizeFirstToken,
   stripPrefixes,
-  tokens,
   unquote,
   NX_VALUE_OPTS,
   PM_CHECK_BINS,
@@ -29,6 +28,20 @@ function joinPrefix(prefix: string | null, part: string): string {
   if (c.startsWith("/")) return c;
   if (c === "" || c === ".") return prefix ?? ".";
   return prefix === null ? c : `${prefix}/${c}`;
+}
+
+/** Collapses `.` and `x/..` segments of a path as written (`../x/..` gives `..`); leading `..` stay. */
+function collapseDots(p: string): string {
+  const abs = p.startsWith("/");
+  const out: string[] = [];
+  for (const seg of p.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === ".." && out.length > 0 && out[out.length - 1] !== "..") out.pop();
+    else if (seg === ".." && abs) continue;
+    else out.push(seg);
+  }
+  const joined = out.join("/");
+  return abs ? `/${joined}` : joined === "" ? "." : joined;
 }
 
 function dirOfFileRoot(p: string, exts: readonly string[]): string {
@@ -206,11 +219,17 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       if (args[0] === "related") return null;
       const o = parseArgs(args, 0, VITEST_OPTS);
       const pos = o.pos[0] === "run" || o.pos[0] === "watch" ? o.pos.slice(1) : o.pos;
-      return pos.length > 0 ? pos : orDot(valsOf(o, "--dir", "--root"));
+      const base = valsOf(o, "--root", "--dir")[0];
+      if (pos.length > 0) return base === undefined ? pos : pos.map((p) => joinPrefix(base, p));
+      return orDot(valsOf(o, "--dir", "--root"));
     }
     case "jest": {
       const o = parseArgs(args, 0, JEST_OPTS);
-      return orDot([...o.pos, ...valsOf(o, "--testPathPattern", "--testPathPatterns")]);
+      const base = valsOf(o, "--rootDir")[0];
+      const paths = [...o.pos, ...valsOf(o, "--testPathPattern", "--testPathPatterns")];
+      // Like vitest `--root`: a rootDir is the scope itself, or the directory relative paths are joined onto.
+      if (base === undefined || cleanPart(base) === ".") return orDot(paths);
+      return paths.length > 0 ? paths.map((p) => joinPrefix(base, p)) : [base];
     }
     case "pytest":
     case "py.test":
@@ -239,10 +258,22 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       const p = parseArgs(args, 1, DOTNET_OPTS).pos[0];
       return p === undefined ? ["."] : [dirOfFileRoot(p, [".sln", ".csproj", ".fsproj"])];
     }
-    case "cargo":
-      return args.some((t) => /^(?:-p|--package|--manifest-path|--workspace)(?:=|$)/.test(t)) ? null : ["."];
+    case "cargo": {
+      const o = parseArgs(args, 1, new Set(["--manifest-path"]));
+      const manifests = valsOf(o, "--manifest-path");
+      if (manifests.length > 0) return manifests.map((p) => dirOfFileRoot(p, [".toml"]));
+      if (args.some((t) => /^(?:-p|--package|--workspace)(?:=|$)/.test(t))) return null;
+      return ["."];
+    }
     case "mvn":
-    case "mvnw":
+    case "mvnw": {
+      const o = parseArgs(args, 0, new Set(["-f", "--file"]));
+      const files = [...valsOf(o, "-f", "--file")];
+      for (const t of args) if (t.startsWith("-f=") && t.length > 3) files.push(unquote(t.slice(3)));
+      if (files.length > 0) return files.map((p) => dirOfFileRoot(p, [".xml"]));
+      if (args.some((t) => /^(?:-pl|-p)(?:=|$)/.test(t))) return null;
+      return ["."];
+    }
     case "gradle":
     case "gradlew":
       return args.some((t) => /^(?:-pl|-f|-p)(?:=|$)/.test(t)) ? null : ["."];
@@ -332,6 +363,39 @@ function namedPackages(toks: readonly string[]): string[] | null {
 }
 
 /**
+ * Split on whitespace while keeping a quoted span as one token (quotes stay so `unquote` still works).
+ * Inside double quotes `\"` and `\\` are escapes; an unterminated quote takes the rest of the string.
+ */
+export function quotedTokens(s: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i] as string)) i++;
+    if (i >= s.length) break;
+    let tok = "";
+    let quote: "'" | '"' | null = null;
+    while (i < s.length) {
+      const c = s[i] as string;
+      if (quote === null) {
+        if (/\s/.test(c)) break;
+        if (c === "'" || c === '"') quote = c;
+        tok += c;
+        i++;
+      } else if (quote === '"' && c === "\\" && (s[i + 1] === '"' || s[i + 1] === "\\")) {
+        tok += c + (s[i + 1] as string);
+        i += 2;
+      } else {
+        tok += c;
+        i++;
+        if (c === quote) quote = null;
+      }
+    }
+    if (tok !== "") out.push(tok);
+  }
+  return out;
+}
+
+/**
  * Like `checkScope`, but tells a root-level run (`"whole"`: a root run, `-r`, a glob, a script, CI) from a
  * check that selects a package by name, which cannot be placed without the file system (`"unplaced"`).
  */
@@ -346,19 +410,22 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
     for (const seg of splitSegments(stripHeredocs(command))) {
       for (let i = 0; i < seg.opens; i++) outerPrefixes.push(prefix);
       const s = normalizeFirstToken(stripPrefixes(seg.text));
-      const toks = stripRedirects(tokens(s).map(unquote));
+      const toks = stripRedirects(quotedTokens(s).map(unquote));
       const head = toks[0];
       if (head === "cd" || head === "pushd") {
         const arg = toks[1];
         if (arg === undefined || arg === "-" || /^[~$]/.test(arg) || arg.includes("`") || arg.includes("$(")) return "whole";
-        const next = joinPrefix(prefix, arg);
+        const next = collapseDots(joinPrefix(prefix, arg));
         prefix = next === "." ? null : next;
       } else if (matchSegment(seg.text, repo)) {
         const r = segmentRoots(toks, s);
         // A named package adds no root: it covers nothing the other segments do not.
         const names = r === null && !legacy ? namedPackages(toks) : null;
-        if (r === null && names === null) return "whole";
-        if (names !== null) {
+        if (r === null && names === null) {
+          // A whole command after `cd <dir>` ran in that dir; keep the prefix as the root.
+          if (prefix === null) return "whole";
+          roots.push(prefix);
+        } else if (names !== null) {
           unplaced = true;
           unplacedNames.push(...names);
         } else if (r !== null) for (const x of r) roots.push(joinPrefix(prefix, x));
