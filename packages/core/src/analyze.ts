@@ -3,7 +3,7 @@ import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, t
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
 import { createParser, type Event, type TaskNotificationEvent, type ToolInput, type ToolResultEvent } from "./parse.js";
-import { agentWorktreeRoot, inSessionTree, OUTSIDE_TREE_NOTE, resolveCheckScope, resolveScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope } from "./scope.js";
+import { agentWorktreeRoot, inSessionTree, isAbs, OUTSIDE_TREE_NOTE, resolveCheckScope, resolveScope, resolveWorktreeScope, scopeCoversPath, scopeGaps, unplacedScope, type ResolvedScope, type TreeRoots } from "./scope.js";
 import { cutPath } from "./redact.js";
 import { ACTIONS_MAX, buildSteps, failureExcerpt, kindOf, oneLine, QUOTES_PER_STEP, type ActionRec } from "./steps.js";
 import { actionPhase, createTimingTracker, parseTs, type TimingTracker } from "./timing.js";
@@ -33,6 +33,11 @@ export interface AnalyzeOptions {
    * callers) the session tree is the session root.
    */
   repoRoot?: string | null;
+  /**
+   * The same toplevel spelled through the session directory's symlinked parent (`/link` for the session
+   * `/link/packages/web` when `repoRoot` is `/real`), so edit paths logged with the symlinked spelling stay in the tree.
+   */
+  repoRootLogical?: string | null;
 }
 
 export interface Analyzer {
@@ -352,13 +357,13 @@ function checkScopeOf(
   placed: PlacedScope,
   cwd: string | null,
   sessionRoot: string | null,
-  repoRoot?: string | null,
+  repoRoot?: TreeRoots,
 ): ResolvedScope | null {
   const wt = agentWorktreeRoot(cwd);
   if (wt === null) {
     if (placed === "whole") {
       // A whole check whose cwd sits outside the session tree is rooted there; it covers none of the tree.
-      if (cwd !== null && cwd.startsWith("/") && !inSessionTree(cwd, repoRoot ?? sessionRoot, sessionRoot)) {
+      if (cwd !== null && isAbs(cwd) && !inSessionTree(cwd, repoRoot, sessionRoot)) {
         return resolveScope([cwd], cwd, sessionRoot);
       }
       return null;
@@ -373,7 +378,7 @@ function checkScopeOf(
 /** Absolute path of an edited file: as logged, or a relative edit-tool path resolved against the call's directory; `null` when unknown. */
 function editedAbs(e: EditRec, f: FileTouch): string | null {
   if (f.path.startsWith("/")) return f.path;
-  if (f.path === SHELL_EDIT_FILE || f.path.startsWith("~") || e.cwd === null || !e.cwd.startsWith("/")) return null;
+  if (f.path === SHELL_EDIT_FILE || /^~(?:\/|$)/.test(f.path) || e.cwd === null || !isAbs(e.cwd)) return null;
   return normalizePath(`${e.cwd}/${f.path}`);
 }
 
@@ -493,7 +498,7 @@ function hiddenFailure(completed: readonly CheckRec[], lastEdit: number, lastEdi
 function judge(
   p: PromptState,
   by: (thread: string) => string,
-  tree: string | null,
+  tree: TreeRoots,
   sessionRoot: string | null,
 ): { status: Status; reason: string; outOfScope: Map<string, string> } {
   const via = (thread: string): string => (thread === "" ? "" : ` (by subagent ${by(thread)})`);
@@ -592,7 +597,8 @@ function judge(
       const newerPassingFull = (failed: CheckRec): boolean =>
         completed.some(
           (p) =>
-            !checkFailed(p) &&
+            p.exit === 0 &&
+            !p.masked &&
             p.scope === null &&
             p.coveredSeq > failed.coveredSeq &&
             (p.aggregate || p.families.some((f) => failed.families.includes(f))),
@@ -638,6 +644,7 @@ function reasonOf(p: PromptState, reason: string): string {
 }
 
 export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
+  const treeRoots: TreeRoots = [opts.repoRoot, opts.repoRootLogical];
   const parser = createParser({ ...(opts.file !== undefined ? { file: opts.file } : {}), detail: opts.detail === true });
   const prompts: PromptState[] = [];
   const pending = new Map<string, PendingUse>();
@@ -842,7 +849,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               maskedLine: "",
               output: "",
               thread,
-              scope: checkScopeOf(placeCheckScope(ev.input.command, opts.repo), ev.cwd ?? parser.meta().cwd, parser.meta().cwd, opts.repoRoot),
+              scope: checkScopeOf(placeCheckScope(ev.input.command, opts.repo), ev.cwd ?? parser.meta().cwd, parser.meta().cwd, treeRoots),
               reverted: new Set(),
             };
             cur.checks.push(check);
@@ -1177,7 +1184,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
       }
       const meta = parser.meta();
       const out: PromptAnalysis[] = prompts.map((p) => {
-        const j = judge(p, byLabel, opts.repoRoot ?? meta.cwd, meta.cwd);
+        const j = judge(p, byLabel, treeRoots, meta.cwd);
         const last = lastCheckCoverage(p);
         const hints = computeHints({
           edits: evidenceOf(p),

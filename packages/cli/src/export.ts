@@ -4,7 +4,7 @@ import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { markInherited } from "@lgtm/core";
 import type { Analyzer, FileDiff, RepoScripts, SessionAnalysis } from "@lgtm/core";
-import { analyzeFile, analyzeFileDetail, discoverRootSessions, loadRepoScripts, projectDirFor, sessionRepoRoot, type SessionFile, type SessionRoot } from "@lgtm/core/node";
+import { analyzeFile, analyzeFileDetail, discoverRootSessions, loadRepoScripts, projectDirFor, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { renderExport, type ExportInput } from "./export-html.js";
 
 /** Total diff text (characters) put into one export; further diffs are left out. */
@@ -217,15 +217,8 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
       if (!p) repos.set(d, (p = loadRepoScripts(d)));
       return p;
     };
-    const repoRoots = new Map<string, Promise<string | null>>();
-    const repoRootFor = (d: string) => {
-      let p = repoRoots.get(d);
-      if (!p) repoRoots.set(d, (p = sessionRepoRoot(d)));
-      return p;
-    };
     const repo = await repoFor(file.root ?? cmd.dir);
-    const repoRoot = (await repoRootFor(file.root ?? cmd.dir)) ?? undefined;
-    const detail = await analyzeFileDetail(file.path, { repo, repoRoot, sessionId: file.id, file: `${file.id}.jsonl` });
+    const detail = await analyzeFileDetail(file.path, { repo, sessionId: file.id, file: `${file.id}.jsonl` });
     if (file.archived) detail.analysis.archived = true;
     if (file.worktree !== undefined) detail.analysis.worktree = file.worktree;
     const { analyzer } = detail;
@@ -236,7 +229,6 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
       try {
         const a = await analyzeFile(f.path, {
           repo: await repoFor(f.root ?? cmd.dir),
-          repoRoot: (await repoRootFor(f.root ?? cmd.dir)) ?? undefined,
           sessionId: f.id,
           file: `${f.id}.jsonl`,
         });

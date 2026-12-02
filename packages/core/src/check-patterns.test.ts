@@ -1386,3 +1386,41 @@ describe("status-chain-2 (S-53) phase 5: pipe sinks head, true, :", () => {
     expect(resultUnobserved(cmd)).toBe(hidden);
   });
 });
+
+describe("S-43 review round 1: scope roots", () => {
+  test("jest --rootDir joins onto relative path arguments (F1)", () => {
+    expect(checkScope("jest --rootDir ../other foo.test.ts")).toEqual(["../other/foo.test.ts"]);
+    expect(checkScope("jest --rootDir=../other foo.test.ts")).toEqual(["../other/foo.test.ts"]);
+    expect(checkScope("jest --rootDir ../other --testPathPattern foo")).toEqual(["../other/foo"]);
+    expect(checkScope("jest --rootDir ../other /abs/foo.test.ts")).toEqual(["/abs/foo.test.ts"]);
+  });
+
+  test("jest --rootDir alone scopes to the rootDir; `--rootDir .` plus a path stays on that path (F1)", () => {
+    expect(checkScope("jest --rootDir ../other")).toEqual(["../other"]);
+    expect(checkScope("jest --rootDir . foo.test.ts")).toEqual(["foo.test.ts"]);
+    expect(checkScope("jest --rootDir . --testPathPattern foo")).toEqual(["foo"]);
+  });
+
+  test("cargo --manifest-path wins over -p/--workspace (F3)", () => {
+    expect(checkScope("cargo test --manifest-path ../other/Cargo.toml --workspace")).toEqual(["../other"]);
+    expect(checkScope("cargo test -p core --manifest-path=../other/Cargo.toml")).toEqual(["../other"]);
+    expect(checkScope("cargo test --workspace")).toBeNull();
+  });
+
+  test("mvn -f wins over -pl/-p, also quoted (F3)", () => {
+    expect(checkScope("mvn -pl a -f ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope("mvn -pl a --file ../x/pom.xml test")).toEqual(["../x"]);
+    expect(checkScope('mvn -f="../x/pom.xml" test')).toEqual(["../x"]);
+    expect(checkScope("mvn -pl a test")).toBeNull();
+  });
+
+  test("an escaped backslash inside double quotes closes the quote (F6)", () => {
+    expect(checkScope('vitest -t "foo\\\\" src/a.ts')).toEqual(["src/a.ts"]);
+    expect(checkScope('vitest -t "foo\\"bar" src/a.ts')).toEqual(["src/a.ts"]);
+  });
+
+  test("a cd prefix is normalised (F7)", () => {
+    expect(placeCheckScope("cd ../x/.. && pnpm -r test")).toEqual([".."]);
+    expect(placeCheckScope("cd a/b/../c && pnpm -r test")).toEqual(["a/c"]);
+  });
+});

@@ -2460,11 +2460,11 @@ describe("status-tree-2 (H2): a whole-project check covers only the session tree
     expect(scoped(p).map((h) => h.path)).toEqual([OUTSIDE]);
   });
 
-  test("a ~-style path is a tree gap", () => {
+  test("a ~-style path is never a tree gap: the home directory is unknown (F7)", () => {
     const p = one([prompt("q"), ...edit("e1", "~/src/a.ts"), ...bash("b1", "pnpm test")]);
     expect(p.status).toBe("checked");
-    expect(p.reason.endsWith("(outside the session tree)")).toBe(true);
-    expect(scoped(p).map((h) => h.path)).toEqual(["~/src/a.ts"]);
+    expect(p.reason).toBe("pnpm test passed after last edit");
+    expect(scoped(p)).toEqual([]);
   });
 
   test("mixed in-tree and outside edits: only the outside file is hinted", () => {
@@ -2520,5 +2520,36 @@ describe("status-tree-2 (H2): a whole-project check covers only the session tree
     const p = one([prompt("q"), ...edit("e1", SRC), ...bash("b1", "pnpm test")]);
     expect(p).toMatchObject({ status: "checked", reason: "pnpm test passed after last edit" });
     expect(scoped(p)).toEqual([]);
+  });
+});
+
+describe("S-43 review round 1: L13 note", () => {
+  const WEB = "/home/user/project/packages/web/src/a.ts";
+
+  test("a masked full run does not clear the earlier full failure (F2)", () => {
+    const p = one([
+      prompt("q"),
+      ...edit("e1", WEB),
+      ...bash("b1", "pnpm test", { exit: 1, output: "1 failed" }),
+      ...bash("b2", "pnpm test | tail -3", { output: "1 failed" }),
+      ...edit("e2", WEB),
+      ...bash("b3", "cd packages/web && pnpm test"),
+    ]);
+    expect(p.status).toBe("checked");
+    expect(p.reason).toContain("earlier full run failed");
+  });
+
+  test("in-flight overlap: a full run launched before an edit and finished after the next is not an earlier failure (F2)", () => {
+    const p = one([
+      prompt("q"),
+      ...edit("e1", WEB),
+      toolUse("t1", "Bash", { command: "pnpm test" }),
+      ...edit("e2", WEB),
+      ...edit("e3", WEB),
+      toolResult("t1", "Exit code 1\n1 failed", { isError: true }),
+      ...bash("t2", "cd packages/web && pnpm test"),
+    ]);
+    expect(p.status).toBe("checked");
+    expect(p.reason).not.toContain("earlier full run failed");
   });
 });

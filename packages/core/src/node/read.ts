@@ -1,4 +1,6 @@
+import { realpathSync } from "node:fs";
 import { createAnalyzer, type Analyzer, type AnalyzeOptions } from "../analyze.js";
+import { isAbs } from "../scope.js";
 import type { SessionAnalysis } from "../schema.js";
 import { sessionRepoRoot } from "./git.js";
 import { readSessionLines } from "./lines.js";
@@ -6,39 +8,56 @@ import { loadSubagents, noteAgentCalls } from "./subagents.js";
 
 export { readSessionLines } from "./lines.js";
 
-const repoRootByDir = new Map<string, Promise<string | null>>();
+/** Only a found toplevel is cached (it does not move); a directory that is no repo yet is asked again. */
+const REPO_ROOT_CACHE_MAX = 256;
+const repoRootByDir = new Map<string, string>();
 
-function cachedSessionRepoRoot(dir: string): Promise<string | null> {
-  let p = repoRootByDir.get(dir);
-  if (!p) {
-    p = sessionRepoRoot(dir);
-    repoRootByDir.set(dir, p);
+async function cachedSessionRepoRoot(dir: string): Promise<string | null> {
+  const hit = repoRootByDir.get(dir);
+  if (hit !== undefined) return hit;
+  const root = await sessionRepoRoot(dir);
+  if (root !== null) {
+    if (repoRootByDir.size >= REPO_ROOT_CACHE_MAX) repoRootByDir.clear();
+    repoRootByDir.set(dir, root);
   }
-  return p;
+  return root;
 }
 
-/** First absolute `cwd` in the session file (capped), or null. */
+/** First absolute `cwd` in the session file, or null. Stops at the first one, so it reads the whole file only when there is none. */
 async function peekSessionCwd(file: string): Promise<string | null> {
-  let n = 0;
   for await (const line of readSessionLines(file)) {
-    n++;
+    if (!line.includes('"cwd"')) continue;
     try {
       const rec = JSON.parse(line) as { cwd?: unknown };
-      if (typeof rec.cwd === "string" && rec.cwd.startsWith("/")) return rec.cwd;
+      if (typeof rec.cwd === "string" && isAbs(rec.cwd)) return rec.cwd;
     } catch {
       // skip a truncated or non-JSON line
     }
-    if (n >= 20) break;
   }
   return null;
 }
 
+/** The toplevel as spelled through a symlinked parent of the session directory (`/link` for `/link/packages/web`), or null. */
+function logicalRepoRoot(cwd: string, root: string): string | null {
+  try {
+    const real = realpathSync(cwd);
+    if (real !== root && !real.startsWith(`${root}/`)) return null;
+    const offset = real.slice(root.length);
+    const logical = offset === "" ? cwd : cwd.endsWith(offset) ? cwd.slice(0, cwd.length - offset.length) : null;
+    return logical === null || logical === "" || logical === root ? null : logical;
+  } catch {
+    return null;
+  }
+}
+
+/** Fills `repoRoot` (and its logical spelling) from the session's own `cwd` unless the caller passed one (`null` included). */
 async function withRepoRoot(file: string, opts: AnalyzeOptions): Promise<AnalyzeOptions> {
   if (opts.repoRoot !== undefined) return opts;
   const cwd = await peekSessionCwd(file);
   if (cwd === null) return opts;
   const root = await cachedSessionRepoRoot(cwd);
-  return root === null ? opts : { ...opts, repoRoot: root };
+  if (root === null) return { ...opts, repoRoot: null };
+  return { ...opts, repoRoot: root, repoRootLogical: logicalRepoRoot(cwd, root) };
 }
 
 /**

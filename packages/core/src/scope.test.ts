@@ -150,8 +150,16 @@ describe("scopeGaps", () => {
     expect(scopeGaps([{ path: "/other/src/a.ts", lastSeq: 1 }], [pass(2)], "/r")).toEqual(["/other/src/a.ts"]);
   });
 
-  test("a ~-style path is outside the session tree", () => {
-    expect(scopeGaps([{ path: "~/src/a.ts", lastSeq: 1 }], [pass(2)], "/r")).toEqual(["~/src/a.ts"]);
+  test("a ~-style path is never a tree gap (home unknown); `~tmp.ts` is a relative file (F7)", () => {
+    expect(scopeGaps([{ path: "~/src/a.ts", lastSeq: 1 }], [pass(2)], "/r")).toEqual([]);
+    expect(scopeGaps([{ path: "~", lastSeq: 1 }], [pass(2)], "/r")).toEqual([]);
+    expect(scopeGaps([{ path: "~tmp.ts", lastSeq: 1 }], [], "/r")).toEqual([]);
+  });
+
+  test("a symlinked parent: the logical repo root is an extra tree prefix (F7)", () => {
+    const files = [{ path: "/link/packages/core/a.ts", lastSeq: 1 }];
+    expect(scopeGaps(files, [pass(2)], ["/real", "/link"], "/link/packages/web")).toEqual([]);
+    expect(scopeGaps(files, [pass(2)], "/real", "/link/packages/web")).toEqual(["/link/packages/core/a.ts"]);
   });
 
   test("sessionRoot === null leaves a null-scope check covering an outside path", () => {

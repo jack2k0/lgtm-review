@@ -30,6 +30,20 @@ function joinPrefix(prefix: string | null, part: string): string {
   return prefix === null ? c : `${prefix}/${c}`;
 }
 
+/** Collapses `.` and `x/..` segments of a path as written (`../x/..` gives `..`); leading `..` stay. */
+function collapseDots(p: string): string {
+  const abs = p.startsWith("/");
+  const out: string[] = [];
+  for (const seg of p.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === ".." && out.length > 0 && out[out.length - 1] !== "..") out.pop();
+    else if (seg === ".." && abs) continue;
+    else out.push(seg);
+  }
+  const joined = out.join("/");
+  return abs ? `/${joined}` : joined === "" ? "." : joined;
+}
+
 function dirOfFileRoot(p: string, exts: readonly string[]): string {
   if (!exts.some((e) => p.endsWith(e))) return p;
   const i = p.lastIndexOf("/");
@@ -211,7 +225,11 @@ function segmentRoots(toks: string[], s: string): string[] | null {
     }
     case "jest": {
       const o = parseArgs(args, 0, JEST_OPTS);
-      return orDot([...o.pos, ...valsOf(o, "--testPathPattern", "--testPathPatterns"), ...valsOf(o, "--rootDir")]);
+      const base = valsOf(o, "--rootDir")[0];
+      const paths = [...o.pos, ...valsOf(o, "--testPathPattern", "--testPathPatterns")];
+      // Like vitest `--root`: a rootDir is the scope itself, or the directory relative paths are joined onto.
+      if (base === undefined || cleanPart(base) === ".") return orDot(paths);
+      return paths.length > 0 ? paths.map((p) => joinPrefix(base, p)) : [base];
     }
     case "pytest":
     case "py.test":
@@ -241,18 +259,20 @@ function segmentRoots(toks: string[], s: string): string[] | null {
       return p === undefined ? ["."] : [dirOfFileRoot(p, [".sln", ".csproj", ".fsproj"])];
     }
     case "cargo": {
-      if (args.some((t) => /^(?:-p|--package|--workspace)(?:=|$)/.test(t))) return null;
       const o = parseArgs(args, 1, new Set(["--manifest-path"]));
       const manifests = valsOf(o, "--manifest-path");
-      return manifests.length > 0 ? manifests.map((p) => dirOfFileRoot(p, [".toml"])) : ["."];
+      if (manifests.length > 0) return manifests.map((p) => dirOfFileRoot(p, [".toml"]));
+      if (args.some((t) => /^(?:-p|--package|--workspace)(?:=|$)/.test(t))) return null;
+      return ["."];
     }
     case "mvn":
     case "mvnw": {
-      if (args.some((t) => /^(?:-pl|-p)(?:=|$)/.test(t))) return null;
       const o = parseArgs(args, 0, new Set(["-f", "--file"]));
       const files = [...valsOf(o, "-f", "--file")];
-      for (const t of args) if (t.startsWith("-f=") && t.length > 3) files.push(t.slice(3));
-      return files.length > 0 ? files.map((p) => dirOfFileRoot(p, [".xml"])) : ["."];
+      for (const t of args) if (t.startsWith("-f=") && t.length > 3) files.push(unquote(t.slice(3)));
+      if (files.length > 0) return files.map((p) => dirOfFileRoot(p, [".xml"]));
+      if (args.some((t) => /^(?:-pl|-p)(?:=|$)/.test(t))) return null;
+      return ["."];
     }
     case "gradle":
     case "gradlew":
@@ -344,7 +364,7 @@ function namedPackages(toks: readonly string[]): string[] | null {
 
 /**
  * Split on whitespace while keeping a quoted span as one token (quotes stay so `unquote` still works).
- * Inside double quotes only `\"` is an escape; an unterminated quote takes the rest of the string.
+ * Inside double quotes `\"` and `\\` are escapes; an unterminated quote takes the rest of the string.
  */
 export function quotedTokens(s: string): string[] {
   const out: string[] = [];
@@ -361,8 +381,8 @@ export function quotedTokens(s: string): string[] {
         if (c === "'" || c === '"') quote = c;
         tok += c;
         i++;
-      } else if (quote === '"' && c === "\\" && s[i + 1] === '"') {
-        tok += '\\"';
+      } else if (quote === '"' && c === "\\" && (s[i + 1] === '"' || s[i + 1] === "\\")) {
+        tok += c + (s[i + 1] as string);
         i += 2;
       } else {
         tok += c;
@@ -395,7 +415,7 @@ export function placeCheckScope(command: string, repo?: RepoScripts, legacy = fa
       if (head === "cd" || head === "pushd") {
         const arg = toks[1];
         if (arg === undefined || arg === "-" || /^[~$]/.test(arg) || arg.includes("`") || arg.includes("$(")) return "whole";
-        const next = joinPrefix(prefix, arg);
+        const next = collapseDots(joinPrefix(prefix, arg));
         prefix = next === "." ? null : next;
       } else if (matchSegment(seg.text, repo)) {
         const r = segmentRoots(toks, s);

@@ -27,7 +27,7 @@ const PACKAGE_CONTAINERS = new Set(["packages", "apps", "libs", "services"]);
 
 export const SCOPE_LABEL_MAX = 60;
 
-const isAbs = (p: string): boolean => p.startsWith("/");
+export const isAbs = (p: string): boolean => p.startsWith("/");
 
 /** Prefix that every path inside `dir` starts with. */
 const childPrefix = (dir: string): string => (dir.endsWith("/") ? dir : `${dir}/`);
@@ -203,20 +203,27 @@ export function scopeCoversPath(scope: ResolvedScope, file: string): boolean {
   return scope.roots.some((r) => scopeCovers(r, file));
 }
 
+/** Tree roots: the git toplevel (and its logical, symlinked spelling), or the session root. */
+export type TreeRoots = string | null | undefined | readonly (string | null | undefined)[];
+
+/** A path that starts with the home directory (`~`, `~/x`); `~tmp.ts` is an ordinary relative name. */
+const isHomePath = (p: string): boolean => /^~(?:\/|$)/.test(p);
+
 /**
  * Is `path` inside the session tree? `tree` is the git toplevel when known, otherwise the session root.
  * `sessionRoot` is kept as an extra prefix so a symlinked session dir still matches after `tree` is realpath'd.
- * An unknown tree (`null` / relative) does not create gaps. A `~…` path is outside once a tree is known.
+ * An unknown tree (`null` / relative) does not create gaps. A `~/…` path never does either: the home directory is unknown.
  */
-export function inSessionTree(path: string, tree: string | null | undefined, sessionRoot?: string | null): boolean {
+export function inSessionTree(path: string, tree: TreeRoots, sessionRoot?: string | null): boolean {
   const prefixes: string[] = [];
-  for (const x of [tree, sessionRoot]) {
+  const roots = Array.isArray(tree) ? tree : [tree];
+  for (const x of [...roots, sessionRoot]) {
     if (x !== null && x !== undefined && isAbs(x)) {
       const n = normalizePath(x);
       if (!prefixes.includes(n)) prefixes.push(n);
     }
   }
-  if (path.startsWith("~")) return prefixes.length === 0;
+  if (isHomePath(path)) return true;
   if (prefixes.length === 0) return true;
   if (!isAbs(path)) return true;
   const p = normalizePath(path);
@@ -246,12 +253,12 @@ export interface EditedFile {
 export function scopeGaps(
   files: readonly EditedFile[],
   checks: readonly ScopeCheck[],
-  tree?: string | null,
+  tree?: TreeRoots,
   sessionRoot?: string | null,
 ): string[] {
   const gaps: string[] = [];
   for (const f of files) {
-    if (!isAbs(f.path) && !f.path.startsWith("~")) continue;
+    if (!isAbs(f.path) && !isHomePath(f.path)) continue;
     const covered = checks.some(
       (c) =>
         c.passed &&
