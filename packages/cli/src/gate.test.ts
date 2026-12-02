@@ -110,15 +110,51 @@ describe("scripts/gate.mjs", () => {
     expect(r.out).toMatch(/FAIL ground-truth: 1 new label file/);
   });
 
-  test("goldens: needs eyes without a gate block, passes when matching, fails otherwise", () => {
+  test("goldens: require approval and pass for matching paths", () => {
     const d = repo({}, { "packages/core/src/__golden__/scoped-checks.json": "1\n" });
     const none = gate(d);
-    expect(none.code).toBe(2);
-    expect(none.out).toMatch(/EYES goldens: 1 golden file\(s\) changed, no gate block/);
+    expect(none.code).toBe(1);
+    expect(none.out).toMatch(/FAIL goldens: 1 golden file\(s\) changed, no gate block/);
     expect(gate(d, ["--plan", plan(d, "goldens: scoped-checks\\.")]).code).toBe(0);
     const bad = gate(d, ["--plan", plan(d, "goldens: other\\.")]);
     expect(bad.code).toBe(1);
     expect(bad.out).toMatch(/FAIL goldens/);
+  });
+
+  test("goldens: a missing plan file or a plan with no gate block fails", () => {
+    const changed = "packages/core/src/__golden__/scoped-checks.json";
+    const d = repo({}, { [changed]: "1\n" });
+
+    const missing = gate(d, ["--plan", join(tmp, "missing-goldens-plan.md")]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toMatch(/^gate: ENOENT/);
+
+    const noBlock = join(tmp, "no-goldens-gate-block.md");
+    writeFileSync(noBlock, "# Plan without a gate block\n");
+    const result = gate(d, ["--plan", noBlock]);
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/FAIL goldens: 1 golden file\(s\) changed, no gate block/);
+    expect(result.out).toContain(changed);
+  });
+
+  test.each(["labels: none", "goldens:    "])("goldens: a gate block with %s has no usable pattern", (body) => {
+    const changed = "packages/core/src/__golden__/scoped-checks.json";
+    const d = repo({}, { [changed]: "1\n" });
+    const result = gate(d, ["--plan", plan(d, body)]);
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/FAIL goldens: 1 golden file\(s\) changed, no goldens pattern/);
+    expect(result.out).toContain(changed);
+  });
+
+  test("goldens: partial pattern approval lists the unmatched paths", () => {
+    const approved = "packages/core/src/__golden__/approved.json";
+    const unmatched = "packages/core/src/__golden__/other.json";
+    const d = repo({}, { [approved]: "1\n", [unmatched]: "2\n" });
+    const result = gate(d, ["--plan", plan(d, "goldens: approved\\.json$")]);
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/FAIL goldens: 1 golden file\(s\) outside the goldens pattern/);
+    expect(result.out).toContain(unmatched);
+    expect(result.out).not.toContain(approved);
   });
 
   test("removed expectations are listed with the old file:line (needs eyes); added ones are not", () => {

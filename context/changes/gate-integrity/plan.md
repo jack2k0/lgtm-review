@@ -29,7 +29,7 @@ Scope includes `turbo.json`, `scripts/gate.mjs`, `packages/cli/src/gate.test.ts`
 
 Scope includes `scripts/gate.mjs`, `scripts/gate.test.mjs`, `packages/cli/src/gate.test.ts`, `eslint.config.mjs`, and this change's context directory.
 
-The Phase 2 checkpoint covers tiering, multiline assertion accounting, and lint boundaries. Golden approval enforcement and its tests remain pending the owner decision below.
+Phase 2 covers tiering, multiline assertion accounting, lint boundaries, and the owner-approved golden rule. A changed golden requires a nonblank goldens pattern in the supplied gate block, and every changed golden path must match.
 
 **`scripts/gate.mjs`.** Add exact High matches for `packages/cli/src/{cli,http,open}.ts`, `packages/core/src/diff.ts`, `packages/cli/tsup.config.ts`, root `pnpm-workspace.yaml`, `turbo.json`, and `eslint.config.mjs`, and the new `scripts/gate-ci.mjs` enforcement entry point. Scope the High patterns to these real paths. Keep matching golden approvals valid and hard-fail any changed golden with no usable approval.
 
@@ -75,7 +75,7 @@ Verified the upstream major tag targets on 2026-12-02.
 
 ## Owner decisions and rollout
 
-- AGENTS.md says to stop and report an expectation conflict. The golden test at `packages/cli/src/gate.test.ts:113-118` currently requires exit 2 and `EYES goldens` when no plan is passed. R15 and the repository golden rule require exit 1 and `FAIL goldens`. Obtain explicit approval for that two-assertion correction. The matching-pattern and wrong-pattern assertions still exercise the existing contract. The subprocess setup migration from Phase 1 preserves its result assertions.
+- The owner approved the R15 correction to the two legacy no-plan golden assertions. A missing gate block now requires exit 1 and FAIL goldens. The original matching and wrong-pattern assertions remain part of the regression suite. CI advisory policy approval is a separate decision.
 - Confirm the CI advisory policy before implementation. Strict PR status means a currently valid `deps: yes` change still needs an explicit owner-reviewed integration path. The proposed path is the existing local High merge and recorded EYES explanation. The current unpushed main history contains one recorded exit 2, `bdef8e9`. Its merge body has the Gate block and an `EYES explained:` line for the same three import changes. Verify the complete rollout range with the new implementation before relying on historical receipts. If needed, use an explicit prospective cutoff for the first owner push so existing unpushed history is handled visibly with an owner-reviewed boundary.
 - The owner reviews the High gate and CI policy before pushing. The release pin evidence is recorded in Phase 3.
 
@@ -111,7 +111,7 @@ schema: no
 
 #### Automated
 
-- [ ] 2.1 Enforce High tiers and golden approvals
+- [x] 2.1 Enforce High tiers and golden approvals
 - [x] 2.2 Detect multi-line expectation changes
 - [x] 2.3 Enforce lint boundaries and verify the phase gate
 

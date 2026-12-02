@@ -72,7 +72,7 @@ export function parseGateBlock(text) {
     if (!kv) continue;
     const [, k, v] = kv;
     if (k === "allow") g.allow.push(new RegExp(v));
-    else if (k === "goldens") g.goldens = new RegExp(v);
+    else if (k === "goldens") g.goldens = v === "" ? null : new RegExp(v);
     else if (k === "labels" || k === "deps" || k === "schema") g[k] = v;
   }
   return g;
@@ -1067,9 +1067,10 @@ export function run(argv, env = process.env, out = (s) => process.stdout.write(s
   // 4. Goldens
   const goldens = paths.filter((p) => /(^|\/)__golden__\//.test(p));
   if (!goldens.length) add("goldens", "PASS", "no golden changes");
-  else if (!gate) add("goldens", "EYES", `${goldens.length} golden file(s) changed, no gate block`, goldens);
+  else if (!gate) add("goldens", "FAIL", `${goldens.length} golden file(s) changed, no gate block`, goldens);
+  else if (!gate.goldens) add("goldens", "FAIL", `${goldens.length} golden file(s) changed, no goldens pattern`, goldens);
   else {
-    const out = goldens.filter((p) => !(gate.goldens && gate.goldens.test(p)));
+    const out = goldens.filter((p) => !gate.goldens.test(p));
     if (!bad("goldens", out, "golden file(s) outside the goldens pattern")) add("goldens", "PASS", `${goldens.length} golden file(s), all match goldens`, goldens);
   }
 
