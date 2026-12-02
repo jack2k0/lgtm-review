@@ -285,6 +285,21 @@ describe("masked exit codes", () => {
     });
   });
 
+  test.each([
+    ["pytest -v | tail -3", "tests/test_parse.py::test_handles_state[FAILED] PASSED [100%]"],
+    ["pnpm test | tail -3", "✓ src/parse.test.ts > renders 2 failed jobs"],
+    ["node --test | tail -3", "ok 2 - displays the word FAILED"],
+  ])("a passing test title under %s does not produce a failed check", (command, output) => {
+    const analyzer = createAnalyzer({ detail: true });
+    for (const line of [prompt("q"), ...edit("e1"), ...bash("b1", command, { output })]) analyzer.push(line);
+    expect(analyzer.finish().prompts[0]?.status).toBe("checked");
+    expect(analyzer.details()[0]!.steps.find((s) => s.check !== undefined)?.check).toMatchObject({
+      exitCode: 0,
+      passed: true,
+      excerpt: "",
+    });
+  });
+
   test("trailing echo of the exit code is read from the output", () => {
     expect(run("pytest; echo EXIT=$?", "...\nEXIT=1")).toMatchObject({ status: "failing" });
     expect(run("pytest; echo EXIT=$?", "...\nEXIT=0")).toMatchObject({ status: "checked" });

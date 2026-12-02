@@ -112,11 +112,12 @@ Make pack smoke and synthetic demo work with an underscore in the temporary path
 
 - In each phase's worktree, start with `pnpm install --frozen-lockfile`, add unit or integration regression coverage that fails before the fix, run `pnpm check` and `node scripts/gate.mjs --base main --plan context/changes/cleanup-v07/plan.md` before committing. Quote the last check lines and the full gate block. Investigate exit 1 and explain each exit 2 item.
 - Phases 2–4 touch High-tier status paths. The orchestrator runs `node scripts/audit/compare.mjs --cli <built-cli> --json` for the parent and phase result against the same eligible corpus and cutoff. Use the private aggregate transition comparison from prior status work if available, or compare paired prompts locally by session id and prompt uuid with only transition cells and counts printed. Keep temporary row-level data outside the workspace in private temporary storage, and remove it after comparison. Record corpus counts, variants and transition aggregates only in `context/changes/cleanup-v07/reviews/audit.md`.
-- The highest tier is High. The gate allowlist below covers Phases 1–3. Extend it for the next active phase before beginning later work. Have two different-model reviewers cross-verify each Important finding, resolve every ledger item, then run the orchestrator and merge gates according to REVIEW.md. Keep the review and audit ledger files in the scoped change directory. Existing labels, goldens, test expectations, schema and dependencies are outside the allowed edit surface.
+- The highest tier is High. The gate allowlist below covers Phases 1–4. Extend it for the next active phase before beginning later work. Have two different-model reviewers cross-verify each Important finding, resolve every ledger item, then run the orchestrator and merge gates according to REVIEW.md. Keep the review and audit ledger files in the scoped change directory. Existing labels, goldens, test expectations, schema and dependencies are outside the allowed edit surface.
 
 ```gate
 allow: ^scripts/(smoke-pack|build-demo)\.mjs$
 allow: ^packages/core/src/analyze(\.test)?\.ts$
+allow: ^packages/core/src/check-patterns(\.test)?\.ts$
 allow: ^context/changes/cleanup-v07/(change\.md|plan\.md|reviews/(audit|findings|impl-review[-a-z0-9]*)\.md)$
 labels: none
 deps: no
@@ -161,9 +162,9 @@ schema: no
 
 #### Automated
 
-- [ ] 4.1 Add synthetic unit cases for false positives, matching real summaries, and separate genuine failure lines next to passing titles.
-- [ ] 4.2 Assert the command result does not falsely open a failing status from a passing title in a masked-exit analyzer test.
-- [ ] 4.3 Record aggregate PRE/POST status transitions.
+- [x] 4.1 Add synthetic unit cases for false positives, matching real summaries, and separate genuine failure lines next to passing titles.
+- [x] 4.2 Assert the command result does not falsely open a failing status from a passing title in a masked-exit analyzer test.
+- [x] 4.3 Record aggregate PRE/POST status transitions.
 
 ### Phase 5 — Refresh a running web app's token
 

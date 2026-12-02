@@ -87,13 +87,12 @@ const FAILURE_SIGNALS: RegExp[] = [
   /^\s*FAIL(?:[\s:]|$)/, // jest/vitest `FAIL src/x.test.ts`, go `FAIL\tpkg` and a bare `FAIL`
   /^\s*--- FAIL:/,
   /^(?:Killed|Terminated)(?:[\s:]|$)/,
-  /\b[1-9]\d* (?:failed|failures?|errors?)\b/,
+  /\b[1-9]\d* (?:failures?|errors?)\b/,
   new RegExp(`(?:^|\\s)(?:EXIT|exit|rc)[=:]\\s*${EXIT_NUM}\\b`),
   new RegExp(`\\b[Ee]xit code[=:]?\\s*${EXIT_NUM}\\b`),
   /(?:^|\s)status[=:]\s*[1-9]\d?\b/,
   /BUILD FAILURE/,
   /Tests run:.*(?:Failures|Errors): [1-9]/,
-  /\bFAILED\b/,
   /\bnot ok\b/,
   new RegExp(`${LINE_START}(?:ℹ|#) fail [1-9]\\d*\\b`), // node:test `ℹ fail 2`, TAP `# fail 2`, including a coloured spec line
   /\bFailed!/,
@@ -115,8 +114,24 @@ const FAILURE_SIGNALS: RegExp[] = [
   new RegExp(`${LINE_START}Tests: \\d+,.*\\b(?:Failures|Errors): [1-9]\\d*\\b`), // phpunit `Tests: 5, Assertions: 7, Failures: 1.`
   new RegExp(`${LINE_START}Test Suite '.*' failed at\\b`), // swift test (XCTest)
   new RegExp(`${LINE_START}(?:[^\\w\\s]\\s+)?Test run with \\d+ tests?\\b.*\\bfailed after\\b`), // swift-testing `✘ Test run with 3 tests in 1 suite failed after ...`
-  // pytest's `FAILED tests/x.py::t - ...` summary line is already matched by `\bFAILED\b` above.
 ];
+// These signals can also occur in passing test titles.
+const TITLE_FAILURE_SIGNAL = /\b(?:FAILED|[1-9]\d* failed)\b/;
+const ANSI_COLOUR = new RegExp(`${ESC}\\[[0-9;]*m`, "g");
+const PYTEST_PASS = /^[^\s:]+\.py::\S.*\sPASSED(?:\s+\[\s*\d{1,3}%\])?$/;
+const TAP_PASS = /^ok\s+\d+\s+-\s+\S/;
+const VITEST_PASS = /^✓\s+\S/;
+const TEST_RESULT_COUNT = "\\d+\\s+(?:failed|passed|skipped)\\b(?:\\s*\\(\\d+\\))?";
+const VITEST_SUMMARY = new RegExp(
+  `^✓\\s+(?:(?:Test Files|Tests)\\s+)?${TEST_RESULT_COUNT}(?:\\s*[,|]\\s*${TEST_RESULT_COUNT})*` +
+  `(?:\\s+in\\s+\\d+(?:\\.\\d+)?\\s*(?:ms|s))?$`,
+);
+
+function isPassingTestResult(line: string): boolean {
+  const clean = line.replace(ANSI_COLOUR, "").trim();
+  return PYTEST_PASS.test(clean) || TAP_PASS.test(clean) || (VITEST_PASS.test(clean) && !VITEST_SUMMARY.test(clean));
+}
+
 const TRACEBACK = /Traceback \(most recent call last\)/;
 /** Explicitly negative phrases ("0 failed", "no errors", "errors: 0", "All tests passed"). */
 const NEGATIVE = /\b0 (?:failed|failures?|errors?)\b|\bno errors\b|\berrors?: 0\b|\bAll tests passed\b/i;
@@ -143,6 +158,7 @@ export function findMaskedFailure(output: string, lead?: string): string | null 
       tailLead = nl === -1 ? rawLead : rawLead.slice(nl + 1);
     }
     const lines = tail.split("\n");
+    let firstReporterLine = "";
     if (tailLead.length > 0 && lines.length > 0) {
       const originalFirstLine = lines[0] as string;
       // Split the look-behind at its last whitespace so redact sees the joined flag/token
@@ -152,6 +168,8 @@ export function findMaskedFailure(output: string, lead?: string): string | null 
       const leadPrefix = wsAt === -1 ? "" : tailLead.slice(0, wsAt + 1);
       const leadTok = wsAt === -1 ? tailLead : tailLead.slice(wsAt + 1);
       const redactedBoth = redact(tailLead + originalFirstLine).text;
+      // A full look-behind window may start mid-line. Only classify the reporter form when its start is known.
+      if (tailLead.length < TAIL_LEAD_MAX) firstReporterLine = redactedBoth;
       const redactedPrefix = redact(leadPrefix).text;
       if (!redactedBoth.startsWith(redactedPrefix)) lines[0] = "";
       else {
@@ -186,10 +204,13 @@ export function findMaskedFailure(output: string, lead?: string): string | null 
       (finalLine.trim() === "OK" && lines.slice(Math.max(0, last - 4), last).some((l) => /^Ran \d+ tests?\b/.test(l.trim())));
     const tracebackFrom = Math.max(0, lines.length - TRACEBACK_LINES);
     for (let i = 0; i < lines.length; i++) {
-      let line = lines[i] as string;
+      const originalLine = lines[i] as string;
+      let line = originalLine;
       // On the final summary line the negative phrase itself is not a signal ("0 FAILED"); the rest still is.
       if (isFinalSummary && i === last) line = line.replace(new RegExp(NEGATIVE.source, "gi"), " ");
       if (FAILURE_SIGNALS.some((re) => re.test(line)) || (i >= tracebackFrom && TRACEBACK.test(line))) return line.trim();
+      const reporterLine = i === 0 && tailLead.length > 0 ? firstReporterLine : originalLine;
+      if (TITLE_FAILURE_SIGNAL.test(line) && !isPassingTestResult(reporterLine)) return line.trim();
     }
     return null;
   } catch {
