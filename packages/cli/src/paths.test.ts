@@ -26,6 +26,14 @@ describe("isInside", () => {
     expect(isInside("/work/repo2", repo)).toBe(false);
     expect(isInside("/elsewhere/repo", repo)).toBe(false);
   });
+
+  test("a different Windows drive is outside", () => {
+    expect(isInside("D:\\path\\file", "C:\\path")).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("a colon in a POSIX child name is ordinary", () => {
+    expect(isInside(`${repo}/a:b/file`, repo)).toBe(true);
+  });
 });
 
 describe("realResolve", () => {

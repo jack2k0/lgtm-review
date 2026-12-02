@@ -382,7 +382,8 @@ export function createTitler(opts: TitlerOptions): Titler {
       try {
         // chmod only the directories this call creates. A pre-existing cache dir keeps its mode.
         const created = await dirsToCreate(cacheDir);
-        if (created === null) return null;
+        // Re-resolve the nearest existing ancestor after the asynchronous directory checks.
+        if (created === null || forbidden(cacheDir)) return null;
         await mkdir(cacheDir, { recursive: true, mode: 0o700 });
         for (const dir of created) await chmod(dir, 0o700);
       } catch {

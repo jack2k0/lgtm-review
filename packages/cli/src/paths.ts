@@ -24,7 +24,9 @@ export function realResolve(p: string): string {
 /** True when `child` is `parent` itself or sits below it; a child named `..foo` still sits below it. */
 export function isInside(child: string, parent: string): boolean {
   const rel = relative(parent, child);
-  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || /^[A-Za-z]:/.test(rel));
+  // On POSIX, a colon in a component of an absolute path is an ordinary filename character.
+  const drive = /^[A-Za-z]:/.test(process.platform === "win32" ? rel : child);
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || drive);
 }
 
 const physicalCache = new Map<string, readonly string[]>();

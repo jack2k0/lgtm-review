@@ -1,10 +1,16 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { statSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { SessionRoot } from "@lgtm/core/node";
 import { exportDate, runExport, type ExportCommand } from "./export.js";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof fsPromises>();
+  return { ...fs, link: vi.fn(fs.link) };
+});
 
 /** Synthetic session (no secrets), one user prompt that edits a file: same record shapes as in e2e.test.ts. */
 const PROJECT = "/home/user/project";
@@ -148,6 +154,27 @@ describe("runExport --out guard", () => {
     expect(readFileSync(out, "utf8")).toMatch(/^<!doctype html>/);
     expect(readFileSync(out, "utf8")).toContain('class="diff"');
     expect(readdirSync(tmp).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+
+  test("writes through a permitted parent alias using the resolved directory", async () => {
+    const dir = join(tmp, "output");
+    const alias = join(tmp, "output-alias");
+    mkdirSync(dir);
+    symlinkSync(dir, alias);
+
+    expect(await runExport(cmd(join(alias, "aliased.html")))).toBe(0);
+    expect(fsPromises.link).toHaveBeenCalledWith(expect.stringContaining(`${dir}${sep}`), join(dir, "aliased.html"));
+  });
+
+  test("--force replaces an output symlink while preserving its referent", async () => {
+    const out = join(tmp, "output-link.html");
+    const referent = join(tmp, "original.html");
+    writeFileSync(referent, "original");
+    symlinkSync(referent, out);
+
+    expect(await runExport(cmd(out, { force: true }))).toBe(0);
+    expect(readFileSync(out, "utf8")).toMatch(/^<!doctype html>/);
+    expect(readFileSync(referent, "utf8")).toBe("original");
   });
 });
 

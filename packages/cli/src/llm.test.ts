@@ -22,6 +22,7 @@ import {
   type TitleSource,
   type Titler,
 } from "./llm.js";
+import * as paths from "./paths.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "../dist/cli.js");
@@ -1186,5 +1187,35 @@ describe("title cache dir inside forbidden roots", () => {
     const cache = join(tmp, "titles");
     await runTitler(cache, [join(tmp, "repo")]);
     expect(readdirSync(cache).length).toBe(1);
+  });
+
+  test("a refused path re-check prevents creation of the cache directory", async () => {
+    const tmp = scratch();
+    const cache = join(tmp, "titles");
+    const realResolve = paths.realResolve;
+    let checks = 0;
+    vi.spyOn(paths, "realResolve").mockImplementation((path) => {
+      // The first checks precede the read and the write. Permission is lost at the next check.
+      if (path === cache && ++checks === 3) throw Object.assign(new Error("cannot resolve cache"), { code: "EACCES" });
+      return realResolve(path);
+    });
+
+    const { warnings } = await runTitler(cache, []);
+    expect(warnings).toContain("cannot be checked");
+    expect(existsSync(cache)).toBe(false);
+  });
+
+  test("a refused path check after directory creation leaves the cache empty", async () => {
+    const tmp = scratch();
+    const cache = join(tmp, "titles");
+    const realResolve = paths.realResolve;
+    vi.spyOn(paths, "realResolve").mockImplementation((path) => {
+      if (path === cache && existsSync(cache)) throw Object.assign(new Error("cannot resolve cache"), { code: "EACCES" });
+      return realResolve(path);
+    });
+
+    const { warnings } = await runTitler(cache, []);
+    expect(warnings).toContain("cannot be checked");
+    expect(readdirSync(cache)).toEqual([]);
   });
 });

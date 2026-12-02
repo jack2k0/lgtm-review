@@ -165,13 +165,16 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
   }
   const file = pool[0]!;
   const out = resolve(cmd.out ?? `lgtm-review-${file.id.slice(0, 8)}.html`);
+  let target: string;
   try {
     // `--out` must never land on the session log being read, or inside session storage, with or without --force
     // (it would destroy the log or pollute session storage). Symlinks in the parent chain are resolved before
     // comparing. Storage is the projects dir plus every root's project dir and archive dir (other worktrees have
     // their own of both), so all of them are checked.
-    const target = await resolveTarget(out);
-    if (target === (await resolveTarget(file.path))) {
+    // Atomic replacement acts on the final directory entry. Check its resolved referent too.
+    target = join(await resolveTarget(dirname(out)), basename(out));
+    const referent = await resolveTarget(target);
+    if (referent === (await resolveTarget(file.path))) {
       console.error(`lgtm-review: --out ${out} is the session log ${file.path} that is being read; refusing to overwrite it; choose another --out`);
       return 1;
     }
@@ -183,8 +186,9 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
     }
     for (const [dir, what] of storage) {
       const real = await resolveTarget(dir);
-      if (isInside(target, real)) {
-        console.error(`lgtm-review: --out ${out} resolves to ${target}, inside ${real} (${what}); refusing to write there; choose another --out`);
+      const protectedPath = isInside(target, real) ? target : referent;
+      if (isInside(protectedPath, real)) {
+        console.error(`lgtm-review: --out ${out} resolves to ${protectedPath}, inside ${real} (${what}); refusing to write there; choose another --out`);
         return 1;
       }
     }
@@ -193,7 +197,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
     return 1;
   }
   try {
-    if (!cmd.force && (await exists(out))) {
+    if (!cmd.force && (await exists(target))) {
       console.error(`lgtm-review: ${out} already exists; use --force to overwrite or --out to choose another file`);
       return 1;
     }
@@ -255,7 +259,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
   }
 
   try {
-    await writeAtomic(out, result.html, cmd.force);
+    await writeAtomic(target, result.html, cmd.force);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") console.error(`lgtm-review: ${out} already exists; use --force to overwrite or --out to choose another file`);
     else console.error(`lgtm-review: cannot write ${out}: ${err instanceof Error ? err.message : err}`);
