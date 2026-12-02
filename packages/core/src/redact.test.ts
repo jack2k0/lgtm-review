@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
 import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
 import { redactThenFlat } from "./redact.js";
+import { redactKeepBreaks } from "./redact.js";
 import { PROMPT_TEXT_MAX, parseLines } from "./parse.js";
 import { prompt, toolUse } from "./testing/records.js";
 
@@ -1670,6 +1671,20 @@ describe("every list item under a secret key (S-46 phase 4)", () => {
     });
   }
 
+  const roundOne: [string, string, string][] = [
+    ["R1 trailing spaces", `api_keys:\n  - ${A}  \n  - ${B}\t`, `api_keys:\n  - ${H}  \n  - ${H}\t`],
+    ["R1 trailing YAML comment", `api_keys:\n  - ${A} # prod\n  - ${B}`, `api_keys:\n  - ${H} # prod\n  - ${H}`],
+    ["R2 mapping item with the value below", `secrets:\n  - client_secret:\n      ${A}`, `secrets:\n  - client_secret:\n      ${H}`],
+    ["R3 tab-indented item after spaces", `password:\n  - ${A}\n\t- ${B}`, `password:\n  - ${H}\n\t- ${H}`],
+    ["R4 star bullet", `password:\n* ${A}`, `password:\n* ${H}`],
+    ["R4 dash without space, strict value", `api_keys:\n- ${A}\n-${B}`, `api_keys:\n- ${H}\n-${H}`],
+  ];
+  for (const [name, input, want] of roundOne) {
+    test(name, () => {
+      expect(redact(input).text).toBe(want);
+    });
+  }
+
   const benign: [string, string][] = [
     ["prose-preceded bullets", "Reset password:\n- click save\n- open settings"],
     ["tokens of lexer words", "tokens:\n  - identifier\n  - keyword\n  - Number1"],
@@ -1680,6 +1695,17 @@ describe("every list item under a secret key (S-46 phase 4)", () => {
   for (const [name, input] of benign) {
     test(`benign: ${name}`, () => {
       expect(redact(input).text).toBe(input);
+    });
+  }
+});
+
+describe("vertical tab, form feed and NEL count as line breaks (S-46 review)", () => {
+  for (const br of ["\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+    test(`password:${JSON.stringify(br)}value`, () => {
+      const v = body(12, 61);
+      for (const fn of [redactThenFlat, redactKeepBreaks]) {
+        expect(fn(`password:${br}${v}`).text).not.toContain(v);
+      }
     });
   }
 });

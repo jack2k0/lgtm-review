@@ -113,6 +113,17 @@ describe("formatText", () => {
     expect(raw).toContain("ghp_123456789012345678901234567890");
   });
 
+  test("a multi-line reason with a flat-first secret does not leak", () => {
+    const v = "Hunter2" + "Xyz9Qk";
+    const base = session("abcdef123456", "2026-01-01T00:00:00Z");
+    const s = session("abcdef123456", "2026-01-01T00:00:00Z", {
+      prompts: [{ ...base.prompts[0]!, reason: `check failed\n"password":\n"${v}"` }],
+    });
+    const out = formatText([s], { color: false, dir: "/x" });
+    expect(out).not.toContain(v);
+    expect(out).toContain("[redacted:secret]");
+  });
+
   test("redactAnalysis redacts string fields and preserves exempt fields", () => {
     const a = {
       dir: "/home/user/project",

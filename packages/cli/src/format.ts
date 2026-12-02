@@ -1,4 +1,4 @@
-import { cutForDisplay, inheritedSource, redact as coreRedact, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
+import { cutForDisplay, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
 import { osUsernames } from "./export.js";
 
@@ -113,7 +113,7 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
     usernames: opts.redact?.usernames ?? osUsernames(),
     repoDir: opts.redact?.repoDir ?? opts.dir,
   };
-  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : coreRedact(s, redactOpts).text);
+  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactKeepBreaks(s, redactOpts).text);
   const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactThenFlat(s, redactOpts).text);
   const out: string[] = [];
   const warnings: string[] = [];

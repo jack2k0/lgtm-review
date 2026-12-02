@@ -61,6 +61,8 @@ const SHAPES: Shape[] = [
     secrets: [V, V2],
     keepBreaks: true,
   },
+  { name: "yaml list tokens", text: `tokens:\n  - ${V}\n  - ${V2}`, secrets: [V, V2], keepBreaks: true },
+  { name: "vertical tab password", text: `password:\v${V}`, secrets: [V], keepBreaks: false },
   { name: "PEM block", text: pem, secrets: [pemLine], keepBreaks: true },
   { name: "netrc across lines", text: `machine example.test\nlogin deploy\npassword ${V}`, secrets: [V], keepBreaks: true },
   { name: "Authorization Bearer next line", text: `Authorization:\nBearer ${V}`, secrets: [V], keepBreaks: true },

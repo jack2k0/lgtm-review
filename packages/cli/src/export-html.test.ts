@@ -591,6 +591,12 @@ describe("multi-line secret in the first prompt (S-46)", () => {
     expect(html).toContain("[redacted");
     expect(redactions).toBeGreaterThan(0);
   });
+
+  test("the redaction count is exact, not double-counted", () => {
+    const { redactions } = renderExport(input, opts);
+    // 3 replacements in the prompt body plus the same 3 in the one-line title: two renderings, each counted once.
+    expect(redactions).toBe(6);
+  });
 });
 
 // ------------------------------------------------------------------ contrast
