@@ -882,6 +882,8 @@ function openQuotedSecret(ident: string, keyQ: string, sep: string, value: strin
  * One left-to-right pass over assignments. Escapes apply only when the key is secret; harmless values close on
  * the next quote and are scanned again for an assignment inside them.
  */
+const BLOCK_INDICATOR = /^[|>](?:[+-][1-9]?|[1-9][+-]?)$/;
+
 function redactAssignRegions(text: string, st: State): string {
   if (!text.includes("=") && !text.includes(":")) return text;
   const head = new RegExp(ASSIGN_HEAD_SRC, "gi");
@@ -943,6 +945,10 @@ function redactAssignRegions(text: string, st: State): string {
     const uq = UNQUOTED_VALUE.exec(text.slice(at));
     if (uq === null) continue;
     const value = uq[0];
+    if (BLOCK_INDICATOR.test(value)) {
+      head.lastIndex = at + value.length;
+      continue;
+    }
     const g: Groups = ["", keyQ, ident, sep, undefined, undefined, value];
     const repl = redactAssign(g, st);
     const end = at + value.length;
@@ -1189,10 +1195,11 @@ function redactNextLine(text: string, st: State): string {
  * and are not counted; the block ends at the first non-blank line that is not deeper. The walk is linear, so there
  * is no length cap. Indent and line ends (CRLF) are kept; placeholder lines are skipped. Display layers strip line
  * indents (excerpts), so when the first content line is not deeper than the key the block is read leniently: every
- * following line is content until a `key:` line, a list item or a comment.
+ * following line is content until a blank line, a `key:` line, a list item, a comment, a code fence, `---`, `...`
+ * or a line that is only `}` or `]`.
  */
-const STRUCTURE_LINE = /^[ \t]*(?:#|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
-const BLOCK_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#[^\r\n]*)?(?=\r?\n)/gm;
+const STRUCTURE_LINE = /^[ \t]*(?:#|```|~~~|---[ \t]*$|\.\.\.[ \t]*$|[}\]][ \t,]*$|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
+const BLOCK_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*(?:[!&]\S*[ \t]+){0,2}[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#[^\r\n]*)?(?=\r?\n)/gm;
 
 function redactBlockScalars(text: string, st: State): string {
   if (!text.includes("\n") || !text.includes(":") || (!text.includes("|") && !text.includes(">"))) return text;
@@ -1217,6 +1224,7 @@ function redactBlockScalars(text: string, st: State): string {
       while (e < text.length && text[e] !== "\r" && text[e] !== "\n") e++;
       const line = text.slice(pos, e);
       const trimmed = line.trim();
+      if (trimmed === "" && lenient && !first) break;
       if (trimmed !== "") {
         if (indentCols(line) <= keyCol) {
           if ((first && !STRUCTURE_LINE.test(line)) || (!first && lenient && !STRUCTURE_LINE.test(line))) lenient = true;
@@ -1440,41 +1448,46 @@ function redactNetrc(text: string, st: State): string {
 
 /** A command's own text: up to 500 pieces, a quoted piece may hold `;`, `|`, `&`; a lone quote ends the segment. */
 const CMD_BODY = String.raw`(?:[^\r\n;|&"']|"[^"\r\n]*"|'[^'\r\n]*'){0,500}`;
-const LDAP_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])ldap(?:search|modify|add|delete|whoami|compare|passwd|modrdn)(?:\.exe)?\b${CMD_BODY}`, "g");
-const LDAP_FLAG = /(?<=[ \t])-([wsa])([ \t]*)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'\-][^\s"';&|]{0,300}))/g;
+const LDAP_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])ldap(?:search|modify|add|delete|whoami|compare|passwd|modrdn)(?:\.exe)?\b${CMD_BODY}`, "gi");
+const LDAP_FLAG = /(?<=[ \t])-([xZvnctkzuCMOPRUYQAB]*)([wsa])([ \t]*)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|((?<=[wsa])-[^\s"';&|]{1,300}|[^\s"'\-][^\s"';&|]{0,300}))/g;
 
 /** `ldapsearch -w pw` (all ldap tools), `ldappasswd -s new -a old`; `-W` (prompt) and `-y file` stay, `grep -w` is not touched. */
 function redactLdap(text: string, st: State): string {
   if (!text.toLowerCase().includes("ldap")) return text;
   return text.replace(LDAP_CMD, (seg: string) => {
-    const passwd = seg.startsWith("ldappasswd");
-    return seg.replace(LDAP_FLAG, (m: string, flag: string, sp: string, dq?: string, sq?: string, bare?: string) => {
+    const passwd = seg.toLowerCase().startsWith("ldappasswd");
+    return seg.replace(LDAP_FLAG, (m: string, bundle: string, flag: string, sp: string, dq?: string, sq?: string, bare?: string) => {
       if (flag !== "w" && !passwd) return m;
       const v = (dq ?? sq ?? bare) as string;
       if (isPlaceholder(v) || isNonLiteral(v, bare === undefined, true)) return m;
       const q = dq !== undefined ? '"' : sq !== undefined ? "'" : "";
       st.count++;
-      return `-${flag}${sp}${q}${ph("secret")}${q}`;
+      return `-${bundle}${flag}${sp}${q}${ph("secret")}${q}`;
     });
   });
 }
 
-const HTPASSWD_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])htpasswd(?:\.exe)?\b${CMD_BODY}`, "g");
+const HTPASSWD_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])htpasswd(?:\.exe)?\b${CMD_BODY}`, "gi");
 const SHELL_WORD = /(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'])+/g;
 
 /** `htpasswd -b [file] user pw`: the password is the last operand of `-b`; `-n` has no file; `-i` reads stdin; `-C <cost>` takes an argument. */
 function redactHtpasswd(text: string, st: State): string {
-  if (!text.includes("htpasswd")) return text;
+  if (!text.toLowerCase().includes("htpasswd")) return text;
   return text.replace(HTPASSWD_CMD, (seg: string) => {
-    const words = [...seg.slice(seg.indexOf("htpasswd") + 8).matchAll(SHELL_WORD)].map((w) => ({ s: w[0], at: seg.indexOf("htpasswd") + 8 + (w.index as number) }));
+    const base = /^htpasswd(?:\.exe)?/i.exec(seg)![0].length;
+    const words = [...seg.slice(base).matchAll(SHELL_WORD)].map((w) => ({ s: w[0], at: base + (w.index as number) }));
     let letters = "";
+    let endOpts = false;
     const operands: typeof words = [];
     for (let i = 0; i < words.length; i++) {
       const w = words[i]!;
-      if (/^-[A-Za-z]+$/.test(w.s)) {
-        letters += w.s.slice(1);
-        if (w.s.includes("C")) i++;
-      } else if (!w.s.startsWith("-")) operands.push(w);
+      const need = letters.includes("n") ? 2 : 3;
+      const flag = !endOpts && operands.length < need - 1 ? /^-([A-Za-z]+)(\d*)$/.exec(w.s) : null;
+      if (!endOpts && w.s === "--") endOpts = true;
+      else if (flag !== null) {
+        letters += flag[1];
+        if (flag[1]!.endsWith("C") && flag[2] === "") i++;
+      } else operands.push(w);
     }
     if (!letters.includes("b") || letters.includes("i")) return seg;
     const target = operands[letters.includes("n") ? 1 : 2];
@@ -1492,20 +1505,34 @@ function redactHtpasswd(text: string, st: State): string {
  * 1..65535 without leading zeros; fields 1-4 may hold `\:`; the password is the rest of the line. Source locations
  * (`file.ts:42:5:err:msg`), MAC and IPv6 addresses and timestamps are not pgpass lines.
  */
-const PGPASS = /(?<![A-Za-z0-9_.*:\/\\-])((?:[A-Za-z0-9_.*-]|\\.)+:(?:\*|[1-9][0-9]{0,4}):(?:[^:\\\s]|\\.)+:(?:[^:\\\s]|\\.)+:)([^\r\n]{3,})$/gm;
+const PGPASS = /^([ \t]*(?:#[ \t]*)?(?:[A-Za-z0-9 \t]{1,20}:[ \t]+)?(?:echo[ \t]+)?["'`]?)((?:(?:[A-Za-z0-9_.*-]|\\.)+:(?:\*|[1-9][0-9]{0,4}):(?:[^:\\\s]|\\.)+:(?:[^:\\\s]|\\.)+:))([^\r\n]{3,})$/gm;
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|php|cs|cpp|hpp|cc|h|c|md|json|ya?ml|toml|txt|log|sh|css|s?html?|vue|svelte|swift|lua|sql)$/i;
+const BUILD_FILE = /^(?:Makefile|GNUmakefile|Dockerfile|Rakefile|Jenkinsfile|Gemfile|Vagrantfile|Procfile)$/i;
+
+/** A password with spaces is a secret only when some word looks like one; "loaded fine" or "passed in 3ms" is a log line. */
+function looksSecretWord(w: string): boolean {
+  if (w.length < 6) return false;
+  const digit = /[0-9]/.test(w);
+  const lower = /[a-z]/.test(w);
+  const upper = /[A-Z]/.test(w);
+  return (digit && (lower || upper)) || (lower && upper) || /[^A-Za-z0-9]/.test(w);
+}
 
 function redactPgpass(text: string, st: State): string {
   if (!text.includes(":")) return text;
-  return text.replace(PGPASS, (m: string, head: string, pw: string) => {
-    const fields = head.trim().split(":");
-    const host = fields[0]!.replace(/\\./g, "x");
-    if (CODE_EXT.test(host)) return m;
+  return text.replace(PGPASS, (m: string, prefix: string, head: string, pw: string) => {
+    const fields = head.replace(/\\./g, "x").split(":");
+    const host = fields[0]!;
+    if (CODE_EXT.test(host) || BUILD_FILE.test(host)) return m;
+    if (/^\d{4}-\d{2}-\d{2}[T ]?\d{0,2}$/.test(host)) return m;
     if (fields[1] !== "*" && Number(fields[1]) > 65535) return m;
+    if (/^\d+$/.test(fields[2]!)) return m;
     if ((head + pw).trim().split(":").every((f) => /^[0-9a-f]{1,4}$/i.test(f))) return m;
-    if (isPlaceholder(pw.trim()) || /^[*x\u2022.]+$/i.test(pw.trim()) || isReference(pw.trim())) return m;
+    const v = pw.trim();
+    if (isPlaceholder(v) || /^[*x\u2022.]+$/i.test(v) || isReference(v)) return m;
+    if (/\s/.test(v) && !v.split(/\s+/).some(looksSecretWord)) return m;
     st.count++;
-    return head + ph("secret");
+    return prefix + head + ph("secret");
   });
 }
 

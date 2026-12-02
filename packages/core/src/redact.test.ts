@@ -1869,10 +1869,9 @@ describe("S-47 phase 3: YAML block scalars under a secret key", () => {
     for (const ind of ["|", ">", "|-", ">-", "|+", ">+", "|2", ">2-", "|-2", "| # comment", ">-  # c"]) {
       const t = `password: ${ind}\n  ${A}\n  ${B}\nnext: 1`;
       const r = redact(t);
-      // a bare 3-character indicator (`>2-`) is also a short secret value for the same-line rule
-      const head = ind === ">2-" || ind === "|-2" ? P : ind;
-      expect(r.text, ind).toBe(`password: ${head}\n  ${P}\n  ${P}\nnext: 1`);
-      expect(r.count, ind).toBe(head === P ? 3 : 2);
+      // a pure block indicator (`>2-`) is never rewritten as a short secret value and adds no count
+      expect(r.text, ind).toBe(`password: ${ind}\n  ${P}\n  ${P}\nnext: 1`);
+      expect(r.count, ind).toBe(2);
     }
   });
 

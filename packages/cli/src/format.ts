@@ -52,7 +52,7 @@ export function redactAnalysis(
   const baseOpts: RedactOptions = {
     ...defaultOpts,
     usernames: defaultOpts?.usernames ?? osUsernames(),
-    ...repoDirOpts(defaultOpts?.repoDir ?? analysis.dir),
+    ...repoDirOpts(defaultOpts?.repoDir, analysis.dir, ...(defaultOpts?.repoDirs ?? [])),
   };
 
   function redactValue(val: unknown, key?: string, currentOpts: RedactOptions = baseOpts): unknown {
@@ -73,7 +73,7 @@ export function redactAnalysis(
         const sid = (val as { sessionId: string }).sessionId;
         const root = sessionRoots?.get(sid);
         if (root && root !== objOpts.repoDir) {
-          objOpts = { ...objOpts, ...repoDirOpts(root) };
+          objOpts = { ...objOpts, ...repoDirOpts(root, objOpts.repoDir, ...(objOpts.repoDirs ?? [])) };
         }
       }
       for (const [k, v] of Object.entries(val)) {
@@ -113,7 +113,7 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
   const redactOpts: RedactOptions = {
     ...opts.redact,
     usernames: opts.redact?.usernames ?? osUsernames(),
-    ...repoDirOpts(opts.redact?.repoDir ?? opts.dir),
+    ...repoDirOpts(opts.redact?.repoDir, opts.dir, ...(opts.redact?.repoDirs ?? [])),
   };
   // Control characters are stripped BEFORE redaction (a token split by one must not escape it) and before colouring.
   const clean = opts.raw ? (s: string) => s : stripDroppedControls;

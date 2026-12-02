@@ -247,7 +247,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
       titles: cmd.titles,
       diffs: cmd.diffs,
       exportedAt: exportDate(),
-      redact: { usernames: osUsernames(), ...repoDirOpts(file.root ?? cmd.dir) },
+      redact: { usernames: osUsernames(), ...repoDirOpts(file.root, cmd.dir) },
       diffsCapped: capped,
     });
   } catch (err) {

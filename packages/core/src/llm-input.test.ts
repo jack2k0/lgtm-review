@@ -305,3 +305,21 @@ describe("sanitizeTitle", () => {
     }
   });
 });
+
+describe("condenseForTitle repoDirs (S-47 review round 1)", () => {
+  test("every spelling of the repository directory is dropped from text, steps and file paths", () => {
+    const real = "/srv/real/proj";
+    const link = "/srv/link/proj";
+    const prompt = analysis({ text: `Fix ${link}/src/a.ts and ${real}/b.ts`, files: [file(`${link}/src/a.ts`), file(`${real}/src/b.ts`)] });
+    const out = condenseForTitle(prompt, detail(prompt, [step(`Read ${link}/src/a.ts`)]), { repoDir: real, repoDirs: [link] });
+    expect(out).not.toContain("/link/proj");
+    expect(out).not.toContain("/real/proj");
+    expect(out.split("\n").slice(-2)).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  test("the longest directory wins when one contains the other", () => {
+    const prompt = analysis({ text: "x", files: [file("/srv/a/b/src/c.ts")] });
+    const out = condenseForTitle(prompt, null, { repoDir: "/srv/a", repoDirs: ["/srv/a/b"] });
+    expect(out.split("\n")).toEqual(["x", "src/c.ts"]);
+  });
+});

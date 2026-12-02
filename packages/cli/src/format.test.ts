@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { Analysis } from "@lgtm/core";
 import type { SessionAnalysis } from "@lgtm/core";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { formatText, redactAnalysis } from "./format.js";
+import { repoDirOpts } from "./paths.js";
 
 function session(id: string, startedAt: string | null, extra: Partial<SessionAnalysis> = {}): SessionAnalysis {
   return {
@@ -274,7 +278,7 @@ describe("multi-line secret in the first prompt (S-46)", () => {
 });
 
 describe("formatText control characters (S-47)", () => {
-  const CTRL = "\u001b]0;pwned\u0007\u001b[2J\u009b31m‮\u0000\u007f";
+  const CTRL = "\u001b]0;pwned\u0007\u001b[2J\u009b31m‮\u2066\u0000\u007f";
   const hasCtrl = (t: string): boolean => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/.test(t);
   const evil = (): SessionAnalysis => {
     const s = session("abcdef12" + CTRL, "2026-01-01T00:00:00Z" + CTRL, {
@@ -316,5 +320,29 @@ describe("formatText control characters (S-47)", () => {
   test("--raw stays raw", () => {
     const t = formatText([evil()], { color: false, dir: "/x", raw: true });
     expect(t).toContain("\u001b]0;pwned\u0007");
+  });
+});
+
+describe("repoDirOpts merging (S-47 review round 1)", () => {
+  test("a symlinked --dir with a physical session root: the logical path is absent from json and text", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-fmt-link-")));
+    try {
+      const real = join(tmp, "realrepo");
+      mkdirSync(real);
+      const logical = join(tmp, "linkrepo");
+      symlinkSync(real, logical);
+      const s = session("abcdef123456", "2026-01-01T00:00:00Z", { title: `t ${logical}/a.ts and ${real}/b.ts` });
+      const roots = new Map([["abcdef123456", real]]);
+      // `dir` itself is exempt (the CLI swaps it for a placeholder); everything else must be clean
+      const json = JSON.stringify(redactAnalysis({ dir: logical, sessions: [s] }, { usernames: [], repoDirs: [] }, roots).sessions);
+      expect(json).not.toContain("linkrepo");
+      expect(json).not.toContain("realrepo");
+      const text = formatText([s], { color: false, dir: logical, redact: { usernames: [], repoDir: real } });
+      expect(text).not.toContain("linkrepo");
+      expect(text).not.toContain("realrepo");
+      expect(repoDirOpts(real, logical).repoDirs).toContain(logical);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

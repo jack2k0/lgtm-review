@@ -223,3 +223,88 @@ describe("redact corpus: S-47 phase 2 shapes", () => {
     expect(redact(r.text).text).toBe(r.text);
   });
 });
+
+describe("redact corpus: S-47 review round 1", () => {
+  const pw = body(14, 91);
+  const gone = (text: string, secret = pw): void => {
+    const r = redact(text);
+    expect(r.text, text).not.toContain(secret);
+    expect(redact(r.text).text).toBe(r.text);
+  };
+  const kept = (text: string): void => {
+    expect(redact(text).text, text).toBe(text);
+  };
+
+  test.each([
+    ["!vault tag", `password: !vault |\n  ${pw}\nnext: 1`],
+    ["anchor", `db_password: &pw |\n  ${pw}\nnext: 1`],
+    ["!!binary", `password: !!binary |\n  ${pw}\nnext: 1`],
+    ["tag and anchor", `password: !x &a >-\n  ${pw}\nnext: 1`],
+  ])("block scalar with node properties: %s", (_n, text) => gone(text));
+
+  test("lenient block: prose and a fence after an unindented block are kept", () => {
+    const text = `password: |\n${pw}\n\nThis is ordinary prose after a blank line.\n\`\`\`\ncode here\n\`\`\``;
+    const r = redact(text);
+    expect(r.text).not.toContain(pw);
+    expect(r.text).toContain("This is ordinary prose after a blank line.");
+    expect(r.text).toContain("code here");
+  });
+
+  test("lenient block stops at a fence, ---, ... and a closing brace", () => {
+    for (const stop of ["```", "~~~", "---", "...", "}", "]"]) {
+      const r = redact(`password: |\n${pw}\n${stop}\nordinary prose line here`);
+      expect(r.text, stop).not.toContain(pw);
+      expect(r.text, stop).toContain("ordinary prose line here");
+    }
+  });
+
+  test.each([
+    "localhost:3000:api:users:loaded fine",
+    "redis:6379:0:keys:list",
+    "test:1:describe:it:passed in 3ms",
+    "Makefile:12:3:warning:unused",
+    "Dockerfile:3:1:error:bad thing",
+    "2026-12-02T12:34:56:a:bcdef",
+    "a\\:b:70000:db:u:pw12",
+    "see db.internal:5432:app:appuser:pw12345 above",
+  ])("pgpass negative or anchored: %s", (text) => {
+    if (text.startsWith("see ")) {
+      expect(redact(text).text).toBe(text);
+      return;
+    }
+    kept(text);
+  });
+
+  test("pgpass: an echo prefix and a password with spaces", () => {
+    gone(`echo db.internal:5432:app:appuser:${pw} >> ~/.pgpass`, pw);
+    gone(`  "db.internal:5432:app:appuser:${pw} with spaces"`, pw);
+  });
+
+  test("ldap and htpasswd command names in any case", () => {
+    gone(`LDAPSEARCH -x -w ${pw} -b dc=x`);
+    gone(`HTPASSWD -b f alice ${pw}`);
+  });
+
+  test.each([
+    `htpasswd.exe -b f alice ${pw}`,
+    `htpasswd -bC12 f alice ${pw}`,
+    `htpasswd -b -- f alice ${pw}`,
+    `htpasswd -b f alice -${pw}`,
+    `htpasswd -nb alice -${pw}`,
+  ])("htpasswd variant: %s", (text) => gone(text));
+
+  test.each([
+    `ldapsearch -xw ${pw} -b dc=x`,
+    `ldapsearch -x -w-${pw} -b dc=x`,
+    `ldapsearch -Zxw ${pw} -b dc=x`,
+  ])("ldap variant: %s", (text) => gone(text));
+
+  test("block indicators like >2- are not rewritten as values", () => {
+    const text = `password: >2-\n  ${pw}\nnext: 1`;
+    const r = redact(text);
+    expect(r.text).not.toContain(pw);
+    expect(r.count).toBe(1);
+    const t2 = redact(`pass: |-2\n  ${pw}\n`);
+    expect(t2.count).toBe(1);
+  });
+});

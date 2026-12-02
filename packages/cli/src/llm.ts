@@ -238,6 +238,7 @@ function openAiContent(value: unknown): string | null {
 function presentTitle(title: string, opts: RedactOptions): string | null {
   const options: RedactOptions = {};
   if (opts.repoDir !== undefined && opts.repoDir !== "") options.repoDir = opts.repoDir;
+  if (opts.repoDirs !== undefined) options.repoDirs = [...opts.repoDirs];
   if (opts.usernames !== undefined) options.usernames = [...opts.usernames];
   const stable = sanitizeTitle(redact(title, options).text);
   if (stable === null || sanitizeTitle(stable) !== stable) return null;

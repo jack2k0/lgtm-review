@@ -24,14 +24,25 @@ export function isInside(child: string, parent: string): boolean {
 
 const physicalCache = new Map<string, readonly string[]>();
 
-/** Redaction options for a repository directory: the given (logical) path and, when it differs, its real path. */
-export function repoDirOpts(dir: string | undefined): { repoDir?: string; repoDirs?: readonly string[] } {
-  if (dir === undefined || dir === "") return {};
-  let phys = physicalCache.get(dir);
-  if (phys === undefined) {
-    const real = realResolve(dir);
-    phys = real === dir ? [] : [real];
-    physicalCache.set(dir, phys);
+/**
+ * Redaction options for repository directories: the first given (non-empty) path is `repoDir`; every other given path and the
+ * real path of each one is added to `repoDirs`, so a logical (symlinked) and a physical spelling are both rewritten.
+ */
+export function repoDirOpts(...dirs: ReadonlyArray<string | undefined>): { repoDir?: string; repoDirs?: readonly string[] } {
+  const given = dirs.filter((d): d is string => d !== undefined && d !== "");
+  const primary = given[0];
+  if (primary === undefined) return {};
+  const all = new Set<string>();
+  for (const d of given) {
+    all.add(d);
+    let phys = physicalCache.get(d);
+    if (phys === undefined) {
+      const real = realResolve(d);
+      phys = real === d ? [] : [real];
+      physicalCache.set(d, phys);
+    }
+    for (const r of phys) all.add(r);
   }
-  return phys.length === 0 ? { repoDir: dir } : { repoDir: dir, repoDirs: phys };
+  all.delete(primary);
+  return all.size === 0 ? { repoDir: primary } : { repoDir: primary, repoDirs: [...all] };
 }
