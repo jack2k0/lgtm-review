@@ -1,4 +1,4 @@
-import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, placeCheckScope, resultExitNotOwned, resultUnobserved, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
+import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, placeCheckScope, resultExitNotOwned, resultNeverRan, resultSkippedOnPass, resultUnobserved, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
 import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, type ShellMutation } from "./shell-edits.js";
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
@@ -130,6 +130,10 @@ interface CheckRec {
   filtered: boolean;
   /** Neither exit belongs to the check (`false && T`, `exit N && T`, `! T`): ignore it unless a failure line shows. */
   exitNotOwned: boolean;
+  /** `A || T`: T may not have run. Exit 0 is hidden without scanning; a non-zero exit means T ran. */
+  skippedOnPass: boolean;
+  /** `false`/`exit`/`return && T`: T never ran. Both exits are hidden with no scan. */
+  neverRan: boolean;
   /** A command after the check may have reverted the edits (`; git checkout file`). */
   probe: boolean;
   /** Exit 0, but the output tail shows failures (the exit code was masked by a pipe or trailing command). */
@@ -761,6 +765,8 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               unreliable: cls.unreliable,
               filtered: isFilteredCheck(ev.input.command, opts.repo),
               exitNotOwned: resultExitNotOwned(ev.input.command, opts.repo),
+              skippedOnPass: resultSkippedOnPass(ev.input.command, opts.repo),
+              neverRan: resultNeverRan(ev.input.command, opts.repo),
               probe: cls.mutationProbe,
               masked: false,
               maskedLine: "",
@@ -815,11 +821,13 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         pending.delete(key);
         if (use.check) {
           if (ev.isError) {
+            const neverRanExit =
+              use.check.neverRan && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
             const ignoreOwnedExit =
               (use.check.filtered || use.check.exitNotOwned) && ev.exitCode !== undefined && !isSignalExit(ev.exitCode);
-            const filterLine = ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text)) : null;
-            if (ignoreOwnedExit && filterLine === null) {
-              // The non-zero exit is not the check's (filter no-match, or T never ran): no outcome unless output shows a failure.
+            const filterLine = neverRanExit ? null : ignoreOwnedExit ? findMaskedFailure(withoutExitPrefix(ev.tail ?? ev.text)) : null;
+            if ((neverRanExit || ignoreOwnedExit) && filterLine === null) {
+              // The non-zero exit is not the check's (filter no-match, T never ran, or `! T` with no failure line).
               use.check.ignored = true;
               use.check.hidden = true;
             } else if (ev.exitCode === undefined) use.check.ignored = true;
@@ -842,18 +850,25 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
             use.check.exit = 0;
             use.check.resultSeq = seq;
             use.check.coveredSeq = seq;
-            const line =
-              use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text) : null;
-            if (line !== null) {
-              use.check.masked = true;
-              use.check.maskedLine = line;
-            }
-            // A result that shows no failure and cannot be observed is no outcome at all: it neither passes nor opens Fix.
-            if (line === null && (use.check.unobserved || use.check.exitNotOwned)) {
+            if (use.check.skippedOnPass || use.check.neverRan) {
+              // `A || T` on exit 0: T cannot have failed (that would be non-zero). `false && T` never ran.
               use.check.completed = false;
               use.check.ignored = true;
               use.check.hidden = true;
-            } else setFailing(use.prompt, use.thread, line !== null);
+            } else {
+              const line =
+                use.check.unreliable || use.check.exitNotOwned || use.check.unobserved ? findMaskedFailure(ev.tail ?? ev.text) : null;
+              if (line !== null) {
+                use.check.masked = true;
+                use.check.maskedLine = line;
+              }
+              // A result that shows no failure and cannot be observed is no outcome at all: it neither passes nor opens Fix.
+              if (line === null && (use.check.unobserved || use.check.exitNotOwned)) {
+                use.check.completed = false;
+                use.check.ignored = true;
+                use.check.hidden = true;
+              } else setFailing(use.prompt, use.thread, line !== null);
+            }
           }
         }
         const edited = !ev.isError && use.name === "Bash" && ev.bashEditDiff !== undefined && ev.bashEditDiff.length > 0;

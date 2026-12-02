@@ -58,7 +58,16 @@ export { treeOps, type TreeOp } from "./check-patterns-tree.js";
  * Re-exported check families (test, typecheck, lint, build, other) and the "result not observed" detection.
  */
 export { checkFamilies, CHECK_FAMILIES, type CheckFamily, type CheckFamilies } from "./check-patterns-family.js";
-export { resultUnobserved, unobservedSegments, resultExitNotOwned, exitNotOwnedSegments } from "./check-patterns-evidence.js";
+export {
+  resultUnobserved,
+  unobservedSegments,
+  resultExitNotOwned,
+  exitNotOwnedSegments,
+  resultSkippedOnPass,
+  skippedOnPassSegments,
+  resultNeverRan,
+  neverRanSegments,
+} from "./check-patterns-evidence.js";
 
 // --- Masked exit codes ------------------------------------------------------------------------
 

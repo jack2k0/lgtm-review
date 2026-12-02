@@ -675,6 +675,23 @@ export function classifyCommand(command: string, repo?: RepoScripts): CommandCla
 }
 
 
+/** Walk back across `|` to the pipeline head (`&&`/`||` bind to the whole pipeline). */
+function pipelineHeadIndex(segs: readonly Segment[], i: number): number {
+  let k = i;
+  while (k > 0 && (segs[k - 1] as Segment).op === "|") k--;
+  return k;
+}
+
+/** An earlier check chained by `&&` to this pipeline (stop at `;`, `\n`, `||`, `&`). */
+function andChainedEarlierCheck(segs: readonly Segment[], i: number, repo?: RepoScripts): boolean {
+  const head = pipelineHeadIndex(segs, i);
+  for (let k = head - 1; k >= 0; k--) {
+    if ((segs[k] as Segment).op !== "&&") break;
+    if (matchSegment((segs[k] as Segment).text, repo)) return true;
+  }
+  return false;
+}
+
 /**
  * A check whose output goes straight into a filter (`| grep|rg|awk|sed -n`): the exit code is the filter's
  * ("no match" is 1), so a non-zero exit is not a check outcome and only the output can show a failure.
@@ -688,8 +705,9 @@ export function isFilteredCheck(command: string, repo?: RepoScripts): boolean {
       if (!(seg.op === "|" && rest.length > 0 && matchSegment(seg.text, repo) && rest.every((s, j) => isFilterSegment(s.text) && (j === rest.length - 1 || s.op === "|")))) {
         return false;
       }
-      // An earlier check (`go vet && go test | grep FAIL`) owns a non-zero exit; `cd x && T | grep` stays filtered.
-      return segs.slice(0, i).every((s) => !matchSegment(s.text, repo));
+      // An earlier check chained by `&&` (`go vet && go test | grep FAIL`) owns a non-zero exit.
+      // `;` / newline / `||` / `&` discard that earlier exit (`go vet; go test | grep FAIL` stays filtered).
+      return !andChainedEarlierCheck(segs, i, repo);
     });
   } catch {
     return false;

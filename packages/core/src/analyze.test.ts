@@ -1893,7 +1893,6 @@ describe("status-exit-owner (S-42)", () => {
     });
   });
 
-
   test.each(["eslint --print-config src/a.ts", "make -q test", "make --question test", "make -qk test"])(
     "%s is not a passing check",
     (cmd) => {
@@ -1943,8 +1942,8 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
     expect(run("true || pnpm test")).toMatchObject({ status: "unchecked", reason: "no checks ran" });
   });
 
-  test("true || pnpm test exit 0 with a failure line is failing", () => {
-    expect(run("true || pnpm test", { output: "2 failed" })).toMatchObject({ status: "failing" });
+  test("true || pnpm test exit 0 with a failure line is not scanned", () => {
+    expect(run("true || pnpm test", { output: "2 failed" })).toMatchObject({ status: "unchecked", reason: "no checks ran" });
   });
 
   test("foo || pnpm test with a non-zero exit stays failing (T ran)", () => {
@@ -2025,5 +2024,65 @@ describe("status-chain-2 (S-53) phase 5: pipe sinks head, true, :", () => {
       status: "checked",
       reason: expect.stringContaining("(exit code not verified)"),
     });
+  });
+});
+
+describe("status-chain-2 (S-53) review round 1", () => {
+  const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
+
+  test("true || echo x | pnpm test exit 0 clean is not a pass", () => {
+    expect(run("true || echo x | pnpm test")).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test("false && echo x | pnpm test exit 1 is not a failure", () => {
+    expect(run("false && echo x | pnpm test", { exit: 1, output: "" })).toMatchObject({
+      status: "unchecked",
+      reason: "no checks ran",
+    });
+  });
+
+  test("! pnpm lint || pnpm test exit 0 clean is not a pass", () => {
+    expect(run("! pnpm lint || pnpm test")).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+  });
+
+  test("./precheck.sh || pnpm test exit 0 with a diagnostic is not scanned", () => {
+    expect(run("./precheck.sh || pnpm test", { output: "error TS2304" })).toMatchObject({
+      status: "unchecked",
+      reason: "no checks ran",
+    });
+  });
+
+  test("cat err.log; false && pnpm test exit 1 with a failure line is not failing", () => {
+    expect(run("cat err.log; false && pnpm test", { exit: 1, output: "2 failed" })).toMatchObject({
+      status: "unchecked",
+      reason: "no checks ran",
+    });
+  });
+
+  test("go vet; go test | grep FAIL exit 1 empty is filtered", () => {
+    expect(run("go vet; go test | grep FAIL", { exit: 1, output: "" })).toMatchObject({
+      status: "unchecked",
+      reason: "no checks ran",
+    });
+  });
+
+  test("go vet then newline then go test | grep FAIL exit 1 empty is filtered", () => {
+    expect(run("go vet\ngo test | grep FAIL", { exit: 1, output: "" })).toMatchObject({
+      status: "unchecked",
+      reason: "no checks ran",
+    });
+  });
+
+  test("go vet && go test | grep FAIL still owns a non-zero exit", () => {
+    expect(run("go vet && go test | grep FAIL", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
+  });
+
+  test("! false && pnpm test exit 0 is checked", () => {
+    expect(run("! false && pnpm test")).toMatchObject({ status: "checked" });
+  });
+
+  test("! false && pnpm test exit 1 is failing", () => {
+    expect(run("! false && pnpm test", { exit: 1, output: "" })).toMatchObject({ status: "failing" });
   });
 });

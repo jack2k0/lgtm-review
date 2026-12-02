@@ -58,8 +58,16 @@ function waitedFor(segs: readonly Segment[], i: number): boolean {
   return segs.slice(i + 1).some((s) => /^wait(?:\s|$)/.test(s.text.trim()));
 }
 
-/** Literal `false` / `exit` / `return` (optional numeric status): T after `&&` did not run. */
+/** Walk back across `|` to the pipeline head (`!` and `&&`/`||` bind to the whole pipeline). */
+function pipelineHeadIndex(segs: readonly Segment[], i: number): number {
+  let k = i;
+  while (k > 0 && (segs[k - 1] as Segment).op === "|") k--;
+  return k;
+}
+
+/** Literal `false` / `exit` / `return` (optional numeric status): T after `&&` did not run. A negated `! false` is not a short circuit. */
 function isLiteralShortCircuit(seg: string): boolean {
+  if (isNegated(seg)) return false;
   const toks = tokens(normalizeFirstToken(stripPrefixes(seg)));
   const head = toks[0];
   if (head === "false") return true;
@@ -72,11 +80,13 @@ function isLiteralShortCircuit(seg: string): boolean {
 /**
  * `false && T` / `exit N && T` / `return N && T`: T did not run. Skip when that
  * short-circuit segment is itself preceded by `||` (`true || false && T` runs T).
+ * The operator is the one before T's pipeline head (`false && echo x | T`).
  */
 function precededByLiteralAnd(segs: readonly Segment[], i: number): boolean {
-  const prev = segs[i - 1];
+  const head = pipelineHeadIndex(segs, i);
+  const prev = segs[head - 1];
   if (prev === undefined || prev.op !== "&&" || !isLiteralShortCircuit(prev.text)) return false;
-  const before = segs[i - 2];
+  const before = segs[head - 2];
   return before === undefined || before.op !== "||";
 }
 
@@ -108,8 +118,6 @@ export function unobservedSegments(command: string, repo?: RepoScripts): Set<num
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i] as Segment;
       if (!isCheck[i]) continue;
-      // `A || T`: T may not have run; only the exit-0 path hides (a non-zero exit means A failed and T ran).
-      if (i > 0 && (segs[i - 1] as Segment).op === "||") out.add(i);
       if (exitMasked(segs, i) && discardsAll(seg.text)) out.add(i);
       if (seg.op === "|" && !pipefail && exitMasked(segs, i)) {
         for (let j = i + 1; j < segs.length; j++) {
@@ -135,23 +143,80 @@ export function unobservedSegments(command: string, repo?: RepoScripts): Set<num
   return out;
 }
 
-/** True when no check segment of `command` has an observable result (see `unobservedSegments`). */
-export function resultUnobserved(command: string, repo?: RepoScripts): boolean {
+/**
+ * Indices of check segments after `||` (`A || T`, including `A || echo x | T`): T may not have run.
+ * Exit 0 hides without scanning; a non-zero exit means A failed and T ran.
+ */
+export function skippedOnPassSegments(command: string, repo?: RepoScripts): Set<number> {
+  const out = new Set<number>();
+  try {
+    if (typeof command !== "string" || command === "") return out;
+    const segs = splitSegments(stripHeredocs(command));
+    for (let i = 0; i < segs.length; i++) {
+      if (!matchSegment((segs[i] as Segment).text, repo)) continue;
+      const head = pipelineHeadIndex(segs, i);
+      if (head > 0 && (segs[head - 1] as Segment).op === "||") out.add(i);
+    }
+  } catch {
+    out.clear();
+  }
+  return out;
+}
+
+/** True when every check segment follows `||` (see `skippedOnPassSegments`). */
+export function resultSkippedOnPass(command: string, repo?: RepoScripts): boolean {
   try {
     if (typeof command !== "string" || command === "") return false;
-    const hidden = unobservedSegments(command, repo);
-    if (hidden.size === 0) return false;
-    return everyCheck(command, repo, (i) => hidden.has(i));
+    const skipped = skippedOnPassSegments(command, repo);
+    if (skipped.size === 0) return false;
+    return everyCheck(command, repo, (i) => skipped.has(i));
   } catch {
     return false;
   }
 }
 
-/** Walk back across `|` to the pipeline head (`!` negates the whole pipeline). */
-function pipelineHeadIndex(segs: readonly Segment[], i: number): number {
-  let k = i;
-  while (k > 0 && (segs[k - 1] as Segment).op === "|") k--;
-  return k;
+/**
+ * Indices of check segments that never ran (`false && T`, `exit N && T`, `return N && T`).
+ * Both exits hide with no scan.
+ */
+export function neverRanSegments(command: string, repo?: RepoScripts): Set<number> {
+  const out = new Set<number>();
+  try {
+    if (typeof command !== "string" || command === "") return out;
+    const segs = splitSegments(stripHeredocs(command));
+    for (let i = 0; i < segs.length; i++) {
+      if (!matchSegment((segs[i] as Segment).text, repo)) continue;
+      if (precededByLiteralAnd(segs, i)) out.add(i);
+    }
+  } catch {
+    out.clear();
+  }
+  return out;
+}
+
+/** True when every check segment never ran (see `neverRanSegments`). */
+export function resultNeverRan(command: string, repo?: RepoScripts): boolean {
+  try {
+    if (typeof command !== "string" || command === "") return false;
+    const skipped = neverRanSegments(command, repo);
+    if (skipped.size === 0) return false;
+    return everyCheck(command, repo, (i) => skipped.has(i));
+  } catch {
+    return false;
+  }
+}
+
+/** True when no check segment of `command` has an observable result (`unobserved` ∪ `exitNotOwned` ∪ `skippedOnPass`). */
+export function resultUnobserved(command: string, repo?: RepoScripts): boolean {
+  try {
+    if (typeof command !== "string" || command === "") return false;
+    const hidden = unobservedSegments(command, repo);
+    const notOwned = exitNotOwnedSegments(command, repo);
+    const skipped = skippedOnPassSegments(command, repo);
+    return everyCheck(command, repo, (i) => hidden.has(i) || notOwned.has(i) || skipped.has(i));
+  } catch {
+    return false;
+  }
 }
 
 /**

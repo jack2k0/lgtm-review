@@ -1195,7 +1195,7 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
     ["pnpm test || pnpm lint", false],
     ["npm ci || npm install && npm test", false],
     ["true || false && pnpm test", false],
-    ["false && pnpm test", false],
+    ["false && pnpm test", true],
     ["cd x && pnpm test", false],
   ])("unobserved %j -> %s", (cmd, hidden) => {
     expect(resultUnobserved(cmd)).toBe(hidden);
@@ -1205,6 +1205,25 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
     ["go vet && go test | grep FAIL", false],
     ["cd x && pnpm test | grep FAIL", true],
     ["pnpm test | grep FAIL", true],
+  ])("filtered %j -> %s", (cmd, filtered) => {
+    expect(isFilteredCheck(cmd)).toBe(filtered);
+  });
+});
+
+describe("status-chain-2 (S-53) review round 1", () => {
+  test.each([
+    ["true || echo x | pnpm test", true],
+    ["false && echo x | pnpm test", true],
+    ["! pnpm lint || pnpm test", true],
+    ["! false && pnpm test", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+
+  test.each([
+    ["go vet; go test | grep FAIL", true],
+    ["go vet\ngo test | grep FAIL", true],
+    ["go vet && go test | grep FAIL", false],
   ])("filtered %j -> %s", (cmd, filtered) => {
     expect(isFilteredCheck(cmd)).toBe(filtered);
   });
