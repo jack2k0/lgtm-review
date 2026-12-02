@@ -272,3 +272,49 @@ describe("multi-line secret in the first prompt (S-46)", () => {
     expect(blob).toContain("[redacted");
   });
 });
+
+describe("formatText control characters (S-47)", () => {
+  const CTRL = "\u001b]0;pwned\u0007\u001b[2J\u009b31m‮\u0000\u007f";
+  const hasCtrl = (t: string): boolean => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/.test(t);
+  const evil = (): SessionAnalysis => {
+    const s = session("abcdef12" + CTRL, "2026-01-01T00:00:00Z" + CTRL, {
+      title: "title" + CTRL,
+      branch: "br" + CTRL,
+      worktree: "wt" + CTRL,
+      warnings: [{ file: "f" + CTRL + ".jsonl", line: 3, reason: "bad" + CTRL }],
+    });
+    const p = s.prompts[0]!;
+    p.text = "text" + CTRL + "end";
+    p.reason = "reason" + CTRL;
+    p.files = [{ path: "src/" + CTRL + "a.ts", kind: "M", added: 1, removed: 0, maybeIncomplete: false }];
+    p.inheritedFrom = "inh12345" + CTRL;
+    return s;
+  };
+
+  test("no control, C1 or bidi character reaches the output in redacted mode (colour on or off)", () => {
+    for (const color of [false, true]) {
+      const t = formatText([evil()], { color, dir: "/x" });
+      // colour adds only its own `ESC [ n m` sequences
+      const rest = color ? t.replace(/\u001b\[[0-9;]*m/g, "") : t;
+      expect(hasCtrl(rest), `color=${color}`).toBe(false);
+      expect(rest).toContain("text");
+      expect(rest).toContain("end");
+    }
+  });
+
+  test("a token split by control characters is still redacted", () => {
+    const tok = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    for (const split of ["\u0000", "\u001b", "\u0007", "\u202e", "\u009b"]) {
+      const s = session("abcdef12", null);
+      s.prompts[0]!.text = `use ${tok.slice(0, 10)}${split}${tok.slice(10)} now`;
+      const t = formatText([s], { color: false, dir: "/x" });
+      expect(t).not.toContain(tok.slice(0, 10));
+      expect(t).not.toContain(tok.slice(10));
+    }
+  });
+
+  test("--raw stays raw", () => {
+    const t = formatText([evil()], { color: false, dir: "/x", raw: true });
+    expect(t).toContain("\u001b]0;pwned\u0007");
+  });
+});

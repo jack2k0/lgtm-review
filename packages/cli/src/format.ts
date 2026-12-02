@@ -2,6 +2,7 @@ import { cutForDisplay, inheritedSource, redactKeepBreaks, redactThenFlat } from
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
 import { osUsernames } from "./export.js";
 import { repoDirOpts } from "./paths.js";
+import { stripDroppedControls } from "./export-html.js";
 
 export interface FormatOptions {
   color: boolean;
@@ -114,8 +115,10 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
     usernames: opts.redact?.usernames ?? osUsernames(),
     ...repoDirOpts(opts.redact?.repoDir ?? opts.dir),
   };
-  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactKeepBreaks(s, redactOpts).text);
-  const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactThenFlat(s, redactOpts).text);
+  // Control characters are stripped BEFORE redaction (a token split by one must not escape it) and before colouring.
+  const clean = opts.raw ? (s: string) => s : stripDroppedControls;
+  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactKeepBreaks(stripDroppedControls(s), redactOpts).text);
+  const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactThenFlat(stripDroppedControls(s), redactOpts).text);
   const out: string[] = [];
   const warnings: string[] = [];
   for (const s of sortSessions(sessions)) {
@@ -127,17 +130,17 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
       .join(", ");
     const archived = (s.archived ? " (archived)" : "") + (s.worktree !== undefined && s.worktree !== "." ? ` [worktree ${s.worktree}]` : "");
     out.push(
-      `${paint(opts, "1", s.sessionId.slice(0, 8))}  ${oneLine(redFlat(s.title), 60)}  [${red(s.branch)}]  ${red(s.startedAt ?? "unknown start")}${red(archived)}`,
+      `${paint(opts, "1", clean(s.sessionId).slice(0, 8))}  ${oneLine(redFlat(s.title), 60)}  [${red(s.branch)}]  ${red(s.startedAt ?? "unknown start")}${red(archived)}`,
     );
-    out.push(`  ${own.length} prompt(s)${counts ? `: ${counts}` : ""}${inh ? ` (+${inh.count} inherited from ${inh.from.slice(0, 8)}${inheritedOthers(inh)})` : ""}`);
+    out.push(`  ${own.length} prompt(s)${counts ? `: ${counts}` : ""}${inh ? ` (+${inh.count} inherited from ${clean(inh.from).slice(0, 8)}${inheritedOthers(inh)})` : ""}`);
     for (const p of s.prompts) {
-      const mark = p.inheritedFrom === undefined ? "" : ` (inherited from ${p.inheritedFrom.slice(0, 8)})`;
+      const mark = p.inheritedFrom === undefined ? "" : ` (inherited from ${clean(p.inheritedFrom).slice(0, 8)})`;
       out.push(`  ${p.index + 1}. ${paint(opts, CODES[p.status], p.status.padEnd(10))} ${oneLine(redFlat(p.text), 200)}${mark}`);
       out.push(`       ${red(p.reason)}`);
       for (const f of p.files) out.push(`       ${fileLine(f, red)}`);
     }
     out.push("");
-    for (const w of s.warnings) warnings.push(`${w.file !== undefined ? red(w.file) : s.sessionId}:${w.line}: ${red(w.reason)}`);
+    for (const w of s.warnings) warnings.push(`${w.file !== undefined ? red(w.file) : clean(s.sessionId)}:${w.line}: ${red(w.reason)}`);
   }
   if (warnings.length > 0) {
     const cap = opts.warningCap ?? 20;
