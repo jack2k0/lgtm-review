@@ -1,7 +1,7 @@
 ---
 change_id: redact-ansi-quotes
 title: Redaction works through ANSI colour codes and quoted passwords with ( or [ (S-56)
-status: new
+status: planned
 created: 2026-12-02
 updated: 2026-12-02
 archived_at: null
