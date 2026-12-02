@@ -1,10 +1,10 @@
 ---
 change_id: status-chain-2
 title: Trust checked only when the check ran and its exit was observed (S-53)
-status: implemented
+status: archived
 created: 2026-12-02
 updated: 2026-12-02
-archived_at: null
+archived_at: 2026-12-02T00:08:39Z
 ---
 
 ## Notes
