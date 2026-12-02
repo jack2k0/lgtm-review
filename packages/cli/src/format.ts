@@ -1,6 +1,7 @@
 import { cutForDisplay, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
 import { osUsernames } from "./export.js";
+import { repoDirOpts } from "./paths.js";
 
 export interface FormatOptions {
   color: boolean;
@@ -50,7 +51,7 @@ export function redactAnalysis(
   const baseOpts: RedactOptions = {
     ...defaultOpts,
     usernames: defaultOpts?.usernames ?? osUsernames(),
-    repoDir: defaultOpts?.repoDir ?? analysis.dir,
+    ...repoDirOpts(defaultOpts?.repoDir ?? analysis.dir),
   };
 
   function redactValue(val: unknown, key?: string, currentOpts: RedactOptions = baseOpts): unknown {
@@ -71,7 +72,7 @@ export function redactAnalysis(
         const sid = (val as { sessionId: string }).sessionId;
         const root = sessionRoots?.get(sid);
         if (root && root !== objOpts.repoDir) {
-          objOpts = { ...objOpts, repoDir: root };
+          objOpts = { ...objOpts, ...repoDirOpts(root) };
         }
       }
       for (const [k, v] of Object.entries(val)) {
@@ -111,7 +112,7 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
   const redactOpts: RedactOptions = {
     ...opts.redact,
     usernames: opts.redact?.usernames ?? osUsernames(),
-    repoDir: opts.redact?.repoDir ?? opts.dir,
+    ...repoDirOpts(opts.redact?.repoDir ?? opts.dir),
   };
   const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactKeepBreaks(s, redactOpts).text);
   const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactThenFlat(s, redactOpts).text);

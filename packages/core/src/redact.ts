@@ -18,6 +18,8 @@ export interface RedactOptions {
   usernames?: readonly string[];
   /** Absolute repository directory; rewritten to `<repo>`. */
   repoDir?: string;
+  /** More spellings of the repository directory (the physical path of a symlinked one); every entry becomes `<repo>`, longest first. */
+  repoDirs?: readonly string[];
   /** The text is the content of an `.env*` file: every `KEY=value` value is redacted. */
   envFile?: boolean;
 }
@@ -2073,7 +2075,10 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
 
   t = pass(t, st, EMAIL, ["@"], false, redactEmail);
 
-  if (opts.repoDir) t = replaceRepoDir(t, opts.repoDir, st);
+  if (opts.repoDir || opts.repoDirs?.length) {
+    const dirs = [...new Set([opts.repoDir, ...(opts.repoDirs ?? [])].filter((d): d is string => !!d))].sort((a, b) => b.length - a.length);
+    for (const d of dirs) t = replaceRepoDir(t, d, st);
+  }
   t = pass(t, st, HOME_UNIX, ["/home/", "/users/"], true, () => "~");
   t = pass(t, st, HOME_WIN, [":\\users", ":/users"], true, () => "~");
   t = pass(t, st, HOME_ROOT, ["/root"], false, () => "~");

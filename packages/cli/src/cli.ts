@@ -17,7 +17,7 @@ import { formatText, redactAnalysis, sortSessions } from "./format.js";
 import { formatSummary } from "./summary.js";
 import { createTitler, defaultTitleCacheDir, parseLlmUrl, resolveTitleCacheDir } from "./llm.js";
 import { createLauncher, openBrowser, type Launcher } from "./open.js";
-import { isInside, realResolve } from "./paths.js";
+import { isInside, realResolve, repoDirOpts } from "./paths.js";
 import { startServer } from "./server.js";
 import { analyzeSessions } from "./sessions.js";
 
@@ -396,7 +396,7 @@ export async function runListOrJson(
     const analysis: Analysis = { dir, sessions: sorted };
     const output = raw
       ? analysis
-      : { ...redactAnalysis(analysis, { usernames: osUsernames(), repoDir: dir }, rootOf), dir: REPO_PLACEHOLDER };
+      : { ...redactAnalysis(analysis, { usernames: osUsernames(), ...repoDirOpts(dir) }, rootOf), dir: REPO_PLACEHOLDER };
     console.log(JSON.stringify(output, null, 2));
   } else {
     const color = process.stdout.isTTY === true && !process.env.NO_COLOR;

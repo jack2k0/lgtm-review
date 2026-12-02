@@ -21,3 +21,17 @@ export function isInside(child: string, parent: string): boolean {
   const rel = relative(parent, child);
   return rel === "" || (!rel.startsWith("..") && !rel.startsWith("/") && !/^[A-Za-z]:/.test(rel));
 }
+
+const physicalCache = new Map<string, readonly string[]>();
+
+/** Redaction options for a repository directory: the given (logical) path and, when it differs, its real path. */
+export function repoDirOpts(dir: string | undefined): { repoDir?: string; repoDirs?: readonly string[] } {
+  if (dir === undefined || dir === "") return {};
+  let phys = physicalCache.get(dir);
+  if (phys === undefined) {
+    const real = realResolve(dir);
+    phys = real === dir ? [] : [real];
+    physicalCache.set(dir, phys);
+  }
+  return phys.length === 0 ? { repoDir: dir } : { repoDir: dir, repoDirs: phys };
+}

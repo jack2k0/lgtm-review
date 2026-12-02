@@ -522,7 +522,7 @@ export function createApi(opts: ServerOptions): ApiHandler {
     } catch {
       repoDir = rootDir;
     }
-    const redactOpts = { repoDir, usernames: [...osUsernames()] };
+    const redactOpts = { repoDir, ...(rootDir !== repoDir ? { repoDirs: [rootDir] } : {}), usernames: [...osUsernames()] };
     const repoStamp = repoStamps?.get(file.root ?? opts.dir);
     opts.llm.enqueue(file.id, `${version}\0${stamp}`, own, async (index) => {
       const d = await detailFor(file, repoStamp);

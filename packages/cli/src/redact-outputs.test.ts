@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,5 +54,51 @@ describe("redacted CLI outputs (S-33)", () => {
     const r = run(["--projects-dir", projects, "--dir", dir, "--json"]);
     expect(r.status, r.stderr).toBe(0);
     expect((JSON.parse(r.stdout) as { dir: string }).dir).toBe("<repo>");
+  });
+});
+
+describe("symlinked --dir (S-47)", () => {
+  let phys = "";
+  let logical = "";
+  let sprojects = "";
+  beforeAll(() => {
+    const real = join(tmp, "realroot");
+    phys = join(real, "proj");
+    mkdirSync(phys, { recursive: true });
+    const link = join(tmp, "linkroot");
+    symlinkSync(real, link);
+    logical = join(link, "proj");
+    sprojects = join(tmp, "sprojects");
+    const pd = join(sprojects, phys.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(pd, { recursive: true });
+    const base = { sessionId: "sym-1", cwd: phys, version: "2.0.0" };
+    const lines = [
+      { ...base, type: "user", uuid: "u1", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: `look at ${phys}/src/a.ts and ${logical}/src/b.ts` } },
+      { ...base, type: "assistant", uuid: "a1", timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } },
+    ];
+    writeFileSync(join(pd, "sym-1.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  });
+
+  const clean = (out: string): void => {
+    expect(out).not.toContain(phys);
+    expect(out).not.toContain(logical);
+  };
+
+  test("--list, --json, --summary hide both the physical and the logical path", () => {
+    for (const mode of [["--list"], ["--json"], ["--summary"]]) {
+      const r = run([...mode, "--projects-dir", sprojects, "--dir", logical]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout.replace(/\\/g, ""), mode.join(" ")).toContain("<repo>/src/");
+      clean(r.stdout);
+    }
+  });
+
+  test("--export hides both paths", () => {
+    const out = join(tmp, "sym.html");
+    const r = run(["--export", "sym-1", "--out", out, "--projects-dir", sprojects, "--dir", logical]);
+    expect(r.status, r.stderr).toBe(0);
+    const html = readFileSync(out, "utf8");
+    expect(html).toContain("&lt;repo&gt;/src/");
+    clean(html);
   });
 });

@@ -1949,3 +1949,16 @@ describe("S-47 phase 3: YAML block scalars under a secret key", () => {
     }
   });
 });
+
+describe("S-47 phase 4: repoDirs (physical and logical repository paths)", () => {
+  test("every repoDirs entry becomes <repo>, longest first, duplicates ignored", () => {
+    const opts = { repoDir: "/link/proj", repoDirs: ["/real/phys/proj", "/link/proj", "/real/phys/proj/sub"] };
+    expect(redact("open /real/phys/proj/src/a.ts and /link/proj/b.ts", opts).text).toBe("open <repo>/src/a.ts and <repo>/b.ts");
+    expect(redact("cd /real/phys/proj/sub/x", opts).text).toBe("cd <repo>/x");
+    expect(redact("/real/phys/proj/sub", opts).count).toBe(1);
+  });
+
+  test("repoDirs alone works and word boundaries still apply", () => {
+    expect(redact("/real/phys/proj2/a /real/phys/proj/a", { repoDirs: ["/real/phys/proj"] }).text).toBe("/real/phys/proj2/a <repo>/a");
+  });
+});
