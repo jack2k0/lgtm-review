@@ -31,6 +31,7 @@ export {
  */
 export {
   stripPrefixes,
+  isNegated,
   normalizeFirstToken,
   matchSegment,
   classifyCommand,
@@ -57,7 +58,16 @@ export { treeOps, type TreeOp } from "./check-patterns-tree.js";
  * Re-exported check families (test, typecheck, lint, build, other) and the "result not observed" detection.
  */
 export { checkFamilies, CHECK_FAMILIES, type CheckFamily, type CheckFamilies } from "./check-patterns-family.js";
-export { resultUnobserved, unobservedSegments } from "./check-patterns-evidence.js";
+export {
+  resultUnobserved,
+  unobservedSegments,
+  resultExitNotOwned,
+  exitNotOwnedSegments,
+  resultSkippedOnPass,
+  skippedOnPassSegments,
+  resultNeverRan,
+  neverRanSegments,
+} from "./check-patterns-evidence.js";
 
 // --- Masked exit codes ------------------------------------------------------------------------
 
@@ -87,6 +97,7 @@ const FAILURE_SIGNALS: RegExp[] = [
   // The signals below name tool output at the start of a line (after blanks and colour codes); a test title or log text
   // that merely mentions them does not count under a masked exit.
   new RegExp(`${LINE_START}(?:\\S+(?:\\(\\d+,\\d+\\)|:\\d+:\\d+)\\s*[:-]\\s*)?error TS\\d+\\b`), // tsc `src/a.ts(1,1): error TS2304: ...`
+  new RegExp(`${LINE_START}\\S+\\.pyi?:\\d+:\\d+: [EFWC]\\d{3} `), // flake8/pycodestyle/pyflakes `src/a.py:1:1: F401 ...`
   new RegExp(`${LINE_START}error\\[E\\d+\\]`), // rustc `error[E0425]: ...`
   new RegExp(`${LINE_START}npm ERR!`),
   /^make(?:\[\d+\])?: \*\*\*/, // `make: *** [test] Error 1`

@@ -146,37 +146,37 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass
+- [x] 1.2 pnpm check and gate
 
 ### Phase 2: exitMasked sees a later operator (R4 second half)
 
 #### Automated
 
-- [ ] 2.1 New tests fail on the old code and pass
-- [ ] 2.2 pnpm check and gate
+- [x] 2.1 New tests fail on the old code and pass
+- [x] 2.2 pnpm check and gate
 
 ### Phase 3: a check that may not have run (R2) and isFilteredCheck (R5)
 
 #### Automated
 
-- [ ] 3.1 New tests fail on the old code and pass
-- [ ] 3.2 pnpm check and gate
+- [x] 3.1 New tests fail on the old code and pass
+- [x] 3.2 pnpm check and gate
 
 ### Phase 4: negation (R3)
 
 #### Automated
 
-- [ ] 4.1 New tests fail on the old code and pass
-- [ ] 4.2 pnpm check and gate
+- [x] 4.1 New tests fail on the old code and pass
+- [x] 4.2 pnpm check and gate
 
 ### Phase 5: pipe sinks head, true, : (R17 partial) + README + audit
 
 #### Automated
 
-- [ ] 5.1 New tests fail on the old code and pass
-- [ ] 5.2 pnpm check and gate
+- [x] 5.1 New tests fail on the old code and pass
+- [x] 5.2 pnpm check and gate
 
 #### Manual
 
-- [ ] 5.3 Orchestrator reads the audit aggregates
+- [x] 5.3 Orchestrator reads the audit aggregates

@@ -195,8 +195,9 @@ function stripWrapper(s: string): string | null {
   return null;
 }
 
-export function stripPrefixes(seg: string): string {
+function walkPrefixes(seg: string): { stripped: string; negated: boolean } {
   let s = seg.trim();
+  let negated = false;
   for (let guard = 0; guard < 20; guard++) {
     let changed = false;
     const wrapped = stripWrapper(s);
@@ -211,13 +212,24 @@ export function stripPrefixes(seg: string): string {
       if (arithmetic()) break;
       const m = re.exec(s);
       if (m && m[0].length > 0) {
+        // `/^[({!]\s*/` consumes one of `(`, `{`, `!`. Only a sole `!` is negation.
+        if (/^!\s*$/.test(m[0])) negated = true;
         s = s.slice(m[0].length).trimStart();
         changed = true;
       }
     }
     if (!changed) break;
   }
-  return s;
+  return { stripped: s, negated };
+}
+
+export function stripPrefixes(seg: string): string {
+  return walkPrefixes(seg).stripped;
+}
+
+/** True when the PREFIXES walk of `stripPrefixes` consumed a `!` (`time ! T`, `! time T`, `! FOO=1 T`). */
+export function isNegated(seg: string): boolean {
+  return walkPrefixes(seg).negated;
 }
 
 /** Strips "./" and bin directories from the first token ("./node_modules/.bin/vitest" -> "vitest"). */
@@ -663,6 +675,23 @@ export function classifyCommand(command: string, repo?: RepoScripts): CommandCla
 }
 
 
+/** Walk back across `|` to the pipeline head (`&&`/`||` bind to the whole pipeline). */
+function pipelineHeadIndex(segs: readonly Segment[], i: number): number {
+  let k = i;
+  while (k > 0 && (segs[k - 1] as Segment).op === "|") k--;
+  return k;
+}
+
+/** An earlier check chained by `&&` to this pipeline (stop at `;`, `\n`, `||`, `&`). */
+function andChainedEarlierCheck(segs: readonly Segment[], i: number, repo?: RepoScripts): boolean {
+  const head = pipelineHeadIndex(segs, i);
+  for (let k = head - 1; k >= 0; k--) {
+    if ((segs[k] as Segment).op !== "&&") break;
+    if (matchSegment((segs[k] as Segment).text, repo)) return true;
+  }
+  return false;
+}
+
 /**
  * A check whose output goes straight into a filter (`| grep|rg|awk|sed -n`): the exit code is the filter's
  * ("no match" is 1), so a non-zero exit is not a check outcome and only the output can show a failure.
@@ -673,7 +702,12 @@ export function isFilteredCheck(command: string, repo?: RepoScripts): boolean {
     const segs = splitSegments(stripHeredocs(command));
     return segs.some((seg, i) => {
       const rest = segs.slice(i + 1);
-      return seg.op === "|" && rest.length > 0 && matchSegment(seg.text, repo) && rest.every((s, j) => isFilterSegment(s.text) && (j === rest.length - 1 || s.op === "|"));
+      if (!(seg.op === "|" && rest.length > 0 && matchSegment(seg.text, repo) && rest.every((s, j) => isFilterSegment(s.text) && (j === rest.length - 1 || s.op === "|")))) {
+        return false;
+      }
+      // An earlier check chained by `&&` (`go vet && go test | grep FAIL`) owns a non-zero exit.
+      // `;` / newline / `||` / `&` discard that earlier exit (`go vet; go test | grep FAIL` stays filtered).
+      return !andChainedEarlierCheck(segs, i, repo);
     });
   } catch {
     return false;

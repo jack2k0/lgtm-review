@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { classifyShellMutation } from "./shell-edits.js";
-import { checkFamilies, checkScope, classifyCommand, findMaskedFailure, isFilteredCheck, parseHeredocStarts, placeCheckScope, resultUnobserved, stripHeredocs, treeOps, unobservedSegments, type RepoScripts } from "./check-patterns.js";
+import { checkFamilies, checkScope, classifyCommand, findMaskedFailure, isFilteredCheck, isNegated, parseHeredocStarts, placeCheckScope, resultExitNotOwned, resultUnobserved, stripHeredocs, treeOps, unobservedSegments, type RepoScripts } from "./check-patterns.js";
 
 const repo: RepoScripts = { packageScripts: ["verify"], makeTargets: ["ci"], scriptFiles: ["tools/run-all.sh"] };
 
@@ -532,6 +532,13 @@ describe("findMaskedFailure", () => {
 
   test("never throws", () => {
     expect(findMaskedFailure(undefined as unknown as string)).toBeNull();
+  });
+
+  test("a flake8 diagnostic line is a failure; a timestamp with E200 is not", () => {
+    expect(findMaskedFailure("src/a.py:1:1: F401 'os' imported but unused")).not.toBeNull();
+    const esc = String.fromCharCode(27);
+    expect(findMaskedFailure(`${esc}[31msrc/a.py:1:1: F401 'os' imported but unused`)).not.toBeNull();
+    expect(findMaskedFailure("2026-12-01T12:34:56: E200 ok")).toBeNull();
   });
 });
 
@@ -1166,5 +1173,101 @@ describe("status-exit-owner (S-42)", () => {
     ["note that # fail 2 is a TAP count, not a failure by itself", false],
   ])("node:test / TAP signal %j -> %s", (output, failing) => {
     expect(findMaskedFailure(output) !== null).toBe(failing);
+  });
+});
+
+describe("status-chain-2 (S-53) phase 2: later operator masks discarded output", () => {
+  test.each([
+    ["pnpm test >/dev/null 2>&1 && echo ok || true", true],
+    ["pnpm test >/dev/null 2>&1 && echo ok; true", true],
+    ["pnpm test >/dev/null 2>&1 && echo ok\ntrue", true],
+    ["pnpm test >/dev/null 2>&1 && echo ok | cat", false],
+    ["pnpm test >/dev/null 2>&1 && echo ok", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+});
+
+describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
+  test.each([
+    ["true || pnpm test", true],
+    ["foo || pnpm test", true],
+    ["pnpm test || pnpm lint", false],
+    ["npm ci || npm install && npm test", false],
+    ["true || false && pnpm test", false],
+    ["false && pnpm test", true],
+    ["cd x && pnpm test", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+
+  test.each([
+    ["go vet && go test | grep FAIL", false],
+    ["cd x && pnpm test | grep FAIL", true],
+    ["pnpm test | grep FAIL", true],
+  ])("filtered %j -> %s", (cmd, filtered) => {
+    expect(isFilteredCheck(cmd)).toBe(filtered);
+  });
+});
+
+describe("status-chain-2 (S-53) review round 1", () => {
+  test.each([
+    ["true || echo x | pnpm test", true],
+    ["false && echo x | pnpm test", true],
+    ["! pnpm lint || pnpm test", true],
+    ["! false && pnpm test", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
+  });
+
+  test.each([
+    ["go vet; go test | grep FAIL", true],
+    ["go vet\ngo test | grep FAIL", true],
+    ["go vet && go test | grep FAIL", false],
+  ])("filtered %j -> %s", (cmd, filtered) => {
+    expect(isFilteredCheck(cmd)).toBe(filtered);
+  });
+});
+
+describe("status-chain-2 (S-53) phase 4: negation", () => {
+  test.each([
+    ["! pnpm test", true],
+    ["time ! pnpm test", true],
+    ["! time pnpm test", true],
+    ["! FOO=1 pnpm test", true],
+    ["! echo x", true],
+    ["pnpm test", false],
+    ["time pnpm test", false],
+    ["FOO=1 pnpm test", false],
+    ["( pnpm test )", false],
+  ])("isNegated %j -> %s", (seg, negated) => {
+    expect(isNegated(seg)).toBe(negated);
+  });
+
+  test.each([
+    ["! pnpm test", true],
+    ["time ! pnpm test", true],
+    ["! time pnpm test", true],
+    ["! FOO=1 pnpm test", true],
+    ["! echo x | pnpm test", true],
+    ["pnpm test", false],
+    ["true || pnpm test", false],
+  ])("exitNotOwned %j -> %s", (cmd, owned) => {
+    expect(resultExitNotOwned(cmd)).toBe(owned);
+  });
+});
+
+describe("status-chain-2 (S-53) phase 5: pipe sinks head, true, :", () => {
+  test.each([
+    ["pnpm test | head -n 20", true],
+    ["pnpm test | true", true],
+    ["pnpm test | :", true],
+    ["set -o pipefail; pnpm test | head -n 20", false],
+    ["set -o pipefail; pnpm test | true", false],
+    ["set -o pipefail; pnpm test | :", false],
+    ["pnpm test | tail -5", false],
+    ["pnpm test 2>&1 | tail -5", false],
+  ])("unobserved %j -> %s", (cmd, hidden) => {
+    expect(resultUnobserved(cmd)).toBe(hidden);
   });
 });
