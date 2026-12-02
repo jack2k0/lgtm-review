@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
@@ -189,14 +189,33 @@ describe("scripts/gate.mjs", () => {
     expect(tier({ "docs/REVIEW.md": "1\n" })).toBe("Low");
   });
 
-  test("--run-check runs GATE_CHECK_CMD, prints the last 5 lines, and a non-zero exit is a hard fail", () => {
+  test("--run-check runs uncached pnpm check, prints the last 5 lines, and a non-zero exit is a hard fail", () => {
     const d = repo({}, { "docs/a.md": "hi\n" });
-    const ok = gate(d, ["--run-check"], { GATE_CHECK_CMD: "seq 1 9" });
+    const bin = join(tmp, "gate-check-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env node
+if (process.argv.length !== 3 || process.argv[2] !== "check" || process.env.TURBO_FORCE !== "true") {
+  process.exit(99);
+}
+if (process.env.GATE_TEST_CHECK_FAIL === "yes") {
+  console.error("boom");
+  process.exit(3);
+}
+for (let line = 1; line <= 9; line++) console.log(line);
+`, { mode: 0o755 });
+    const env = {
+      PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+      GATE_CHECK_CMD: "exit 9",
+      GATE_TEST_CHECK_FAIL: "no",
+      TURBO_FORCE: "false",
+    };
+    const ok = gate(d, ["--run-check"], env);
     expect(ok.code).toBe(0);
     expect(ok.out).toMatch(/PASS check/);
+    expect(ok.out).toContain("pnpm check, Turbo cache reads disabled");
     expect(ok.out).toMatch(/5\n6\n7\n8\n9\n```/);
     expect(ok.out).not.toMatch(/^4$/m);
-    const fail = gate(d, ["--run-check"], { GATE_CHECK_CMD: "echo boom; exit 3" });
+    const fail = gate(d, ["--run-check"], { ...env, GATE_TEST_CHECK_FAIL: "yes" });
     expect(fail.code).toBe(1);
     expect(fail.out).toMatch(/FAIL check: check exited 3/);
     expect(fail.out).toContain("boom");

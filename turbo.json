@@ -1,5 +1,6 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["tsconfig.base.json", "scripts/**"],
   "tasks": {
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
     "lgtm-review#build": { "dependsOn": ["^build", "@lgtm/web#build"], "outputs": ["dist/**"] },

@@ -929,11 +929,14 @@ export function run(argv, env = process.env, out = (s) => process.stdout.write(s
   // 8. Check
   let tail = null;
   if (values["run-check"]) {
-    const cmd = env.GATE_CHECK_CMD;
-    const r = cmd ? spawnSync(cmd, { shell: true, encoding: "utf8", env }) : spawnSync("pnpm", ["check"], { encoding: "utf8", env });
+    const r = spawnSync("pnpm", ["check"], {
+      encoding: "utf8",
+      env: { ...env, TURBO_FORCE: "true" },
+    });
     const text = `${r.stdout ?? ""}${r.stderr ?? ""}`.trimEnd().split("\n");
     tail = text.slice(-5);
-    add("check", r.status === 0 ? "PASS" : "FAIL", r.status === 0 ? "check exited 0" : `check exited ${r.status ?? r.signal ?? "with an error"}`);
+    const status = r.status ?? r.signal ?? "with an error";
+    add("check", r.status === 0 ? "PASS" : "FAIL", `check exited ${status} (pnpm check, Turbo cache reads disabled)`);
   } else add("check", "SKIP", "not run (no --run-check)");
 
   // 9. Tier
