@@ -12,39 +12,42 @@ A null scope ("whole") covers every absolute path outside `.claude/worktrees/` (
 
 - Quoted option values (`-t 'a b'`, `-k "a and b"`) do not become scope roots.
 - Outside path arguments (`vitest ../x`, `--root`, `--rootDir`, `--rootdir`, `--manifest-path`, mvn `-f`) give a scope rooted at that path.
-- A whole-project check covers only edited files under the session root; a whole check run from a cwd outside the session covers none of the session's files (cwd-rooted scope). Uncovered files get the `check-scope` hint; the reason label for files outside the session is "outside the session tree".
+- The tree is the git toplevel of the session directory (realpath), computed in `packages/core/src/node/` with `runGit(dir, ["rev-parse", "--show-toplevel"])` (S-52 safe flags) and passed to the analyzer as a new `AnalyzeOptions.repoRoot`; without it (not a repo, git missing, pure-core callers) the tree is the session root. A whole-project check covers only edited files under the tree; a whole check run from a cwd outside the tree covers none of them (cwd-rooted scope); `cd <dir> && whole-check` is rooted at `<dir>`. Per FR-017 the status does not change: each uncovered file gets the `check-scope` hint and the reason ends with exactly "(outside the session tree)" (not "(scoped to …)"), with dedicated hint text.
 - A passing scoped check after a failing full run and a later edit stays `checked` with the note "earlier full run failed" (L13).
 - FR-017 in `context/foundation/prd.md` updated with the owner-approved wording (research §6); its measurement sentence updated after the audit.
 - No existing expectation or `*.labels.json` changes. Real-log audit: transition pairs counted; every change must be `checked → unchecked` or a scope-note change, attributed to the tree rule.
 
 ## What We're NOT Doing (orchestrator decisions 2026-12-02; owner may override)
 
-- Q1: the tree is the session root only (core has no git toplevel). If the audit flips prompts of sessions started in a subdirectory, stop and add an injected `repoRoot` option in a follow-up.
-- Q2: when every edited code file lies outside the tree, the prompt is `unchecked` ("no checks ran"), as for agent worktrees today.
+- Q1 (revised after plan review): the tree is the git toplevel of the session dir (injected `repoRoot`, realpath; edit paths compared after the same normalisation), fallback session root. Sessions started in a monorepo subdirectory therefore keep whole-repo coverage.
+- Q2 (revised): no status change for outside-tree edits; hint + reason note only, as FR-017 specifies for scoped checks. `coversNone` is not extended to the tree rule.
 - Q3: `resolveScope` is not changed (an ancestor root stays whole-of-session; `scope.test.ts:28-31`).
 - Q4: L13 is a note on `checked`, not `failing`.
 - Q6: quote-aware tokens are a scope-only helper; global `tokens()` is unchanged.
 - No schema change, no new dependency.
 
+Plan review by agy Neon (2026-12-02): APPROVE WITH CHANGES; all 7 findings folded in (`reviews/plan-review-agy.md`): Q1 and Q2 revised as above.
+
 ## Phase 1: quote-aware scope tokens (L5)
 
 **Files**: `packages/core/src/check-patterns-scope.ts` (~349), `packages/core/src/check-patterns-tree.ts` (~97), tests in `packages/core/src/check-patterns.test.ts`.
-**Tests**: `vitest -t 'a b'` → root "."; `pytest -k "a and b"` → root "."; an existing scoped form still scopes.
+**Tests**: `vitest -t 'a b'` → root "."; `pytest -k "a and b"` → root "."; `--flag="a b"`; an unterminated quote fails safe (root "."); `check-patterns-tree.ts` callers covered; an existing scoped form still scopes.
 
 ## Phase 2: outside path arguments
 
 **Files**: `packages/core/src/check-patterns-scope.ts` (`segmentRoots`), tests in `check-patterns.test.ts`.
-**Tests**: each listed flag/positional gives the right root; `--manifest-path ../x/Cargo.toml` → root `../x`; mvn `-f sub/pom.xml` → `sub`.
+**Tests**: `--root`, `--rootDir`, `--manifest-path`, mvn `-f` (file or directory), both `--flag val` and `--flag=val`; `--manifest-path ../x/Cargo.toml` → root `../x`; `vitest --root a b/c.test.ts` joins `--root` only onto relative positionals. pytest `--rootdir` is NOT a scope (it sets the config root; collection still follows cwd/positionals). `placeCheckScope` keeps a `cd <prefix>` root when the command itself is whole (`cd ../x && pnpm -r test` → root `../x`).
 
 ## Phase 3: tree rule (H2)
 
-**Files**: `packages/core/src/scope.ts`, `packages/core/src/analyze.ts` (`checkScopeOf` ~346, `scopeGaps`, `coversNone`), `packages/core/src/hints.ts` (label text only if needed), tests in `scope.test.ts` / `analyze.test.ts`.
-**Tests**: sibling-worktree edit + whole check → hint + reason "(outside the session tree)" or `unchecked` when it is the only edit; outside absolute path edit; whole check run from a sibling dir covers nothing; `cd ../x && pnpm -r test`; an in-tree edit is still covered.
+**Files**: `packages/core/src/scope.ts`, `packages/core/src/analyze.ts` (`AnalyzeOptions.repoRoot`, `checkScopeOf` ~346, `scopeGaps`), `packages/core/src/hints.ts` (dedicated hint text), `packages/core/src/node/read.ts` (+ the cli call sites that build analyzer options, e.g. `packages/cli/src/api.ts`, `cli.ts`) to compute and pass `repoRoot` once per session dir, tests in `scope.test.ts` / `analyze.test.ts` / a node test with a temp git repo.
+**Tests**: sibling-worktree edit + whole check → `checked`, hint, reason "(outside the session tree)"; outside absolute path; `~`-style path; mixed in-tree and outside edits; whole check run from a sibling dir covers nothing; `cd ../x && pnpm -r test`; session started in `repo/packages/web`, edit in `repo/packages/core`, `pnpm -r test` → covered (with repoRoot); same without repoRoot → hint; symlinked session dir (realpath) covered; `sessionRoot === null` unchanged; in-tree edits unchanged. Before phase 3, grep fixtures for edits outside their session cwd and list any golden/label impact; if one would change, STOP.
 
 ## Phase 4: L13 note
 
 **Files**: `packages/core/src/analyze.ts` (`supersedes` ~559-572), tests in `analyze.test.ts`.
-**Tests**: failing full run → edit → passing scoped check → `checked`, reason contains "earlier full run failed"; `analyze.test.ts:2340`/`:2362` unchanged.
+**Rule**: also match a failed null-scope run of the same family with `coveredSeq < lastCompleted.coveredSeq` that finished before the last edit, excluding in-flight overlap (`useSeq <= lastEditUse && coveredSeq > lastEdit`), and only when no newer passing full/aggregate run of that family exists. Existing post-edit `supersedes` (`analyze.test.ts:1843`) unchanged.
+**Tests**: failing full run → edit → passing scoped check → `checked`, reason contains "earlier full run failed"; same with an intervening passing full run → no note; `analyze.test.ts:2340`/`:2362`/`:1843` unchanged.
 
 ## Phase 5: FR-017 + audit
 
@@ -63,6 +66,8 @@ A null scope ("whole") covers every absolute path outside `.claude/worktrees/` (
 
 ```gate
 allow: ^packages/core/src/(scope|analyze|hints|check-patterns|check-patterns-scope|check-patterns-tree|check-patterns-classify)(\.test)?\.ts$
+allow: ^packages/core/src/node/(read|git|index)(\.test)?\.ts$
+allow: ^packages/cli/src/(api|cli|list|summary|export)(\.test)?\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/foundation/prd\.md$
 allow: ^context/(changes|archive)/status-tree-2/
