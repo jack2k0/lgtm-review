@@ -21,6 +21,8 @@ if (!existsSync(cli)) {
   process.exit(1);
 }
 
+const { projectDirFor } = await import("../packages/core/dist/node/index.js");
+
 const SESSION_ID = "demo0000-0000-4000-8000-000000000001";
 const SESSION_START = Date.parse("2026-03-02T09:00:00.000Z");
 
@@ -322,8 +324,7 @@ try {
   execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "add", "-A"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "commit", "-q", "-m", "shop demo"], { cwd: repo });
 
-  // Same mapping as projectDirFor(): Claude Code names the project dir after the cwd.
-  const projectDir = join(projects, repo.replace(/[/.]/g, "-"));
+  const projectDir = projectDirFor(repo, projects);
   mkdirSync(projectDir, { recursive: true });
   writeFileSync(join(projectDir, `${SESSION_ID}.jsonl`), buildSession(repo));
 

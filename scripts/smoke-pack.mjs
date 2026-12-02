@@ -4,6 +4,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { projectDirFor } from "../packages/core/dist/node/index.js";
 
 const fixturesDir = resolve(dirname(fileURLToPath(import.meta.url)), "../packages/core/fixtures/sessions");
 const cliDir = resolve(dirname(fileURLToPath(import.meta.url)), "../packages/cli");
@@ -38,7 +39,8 @@ function fail(reason) {
 try {
   const packDir = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-smoke-pack-")));
   dirs.push(packDir);
-  const runDir = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-smoke-run-")));
+  // Exercise Claude Code directory encoding even when the OS temp root has no underscore.
+  const runDir = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-smoke_run-")));
   dirs.push(runDir);
 
   execFileSync("pnpm", ["pack", "--pack-destination", packDir], { cwd: cliDir, stdio: "pipe" });
@@ -75,7 +77,7 @@ try {
 
   // --summary on a fixture with hints: key lines present, command output absent, conflicts rejected.
   const sumProjects = join(runDir, "sum-projects");
-  const sumDir = join(sumProjects, runDir.replace(/[/.]/g, "-"));
+  const sumDir = projectDirFor(runDir, sumProjects);
   mkdirSync(sumDir, { recursive: true });
   // The fixtures reuse prompt uuids; make them unique so these two unrelated sessions do not inherit from each other.
   for (const n of ["hints-test-edits", "failing-check"]) writeFileSync(join(sumDir, `${n}.jsonl`), readFileSync(join(fixturesDir, `${n}.jsonl`), "utf8").replaceAll('"uuid":"', `"uuid":"${n}-`));
@@ -102,7 +104,7 @@ try {
 
   // Forked sessions (same prompt uuids): the fork's inherited prompts are marked and not counted twice.
   const forkProjects = join(runDir, "fork-projects");
-  const forkDir = join(forkProjects, runDir.replace(/[/.]/g, "-"));
+  const forkDir = projectDirFor(runDir, forkProjects);
   mkdirSync(forkDir, { recursive: true });
   for (const n of ["fork-resume-a", "fork-resume-b"]) copyFileSync(join(fixturesDir, `${n}.jsonl`), join(forkDir, `${n}.jsonl`));
   const runFork = (args) => spawnSync("npx", ["--yes", `--package=${tarball}`, "lgtm-review", ...args, "--projects-dir", forkProjects, "--dir", runDir], { cwd: runDir, encoding: "utf8" });
@@ -118,7 +120,7 @@ try {
 
   // A session with a subagent (copy of the fixture layout `<id>.jsonl` + `<id>/subagents/`): the merged result is reported.
   const subProjects = join(runDir, "sub-projects");
-  const subDir = join(subProjects, runDir.replace(/[/.]/g, "-"));
+  const subDir = projectDirFor(runDir, subProjects);
   mkdirSync(subDir, { recursive: true });
   copyFileSync(join(fixturesDir, "subagent-check.jsonl"), join(subDir, "subagent-check.jsonl"));
   cpSync(join(fixturesDir, "subagent-check"), join(subDir, "subagent-check"), { recursive: true });
@@ -133,7 +135,7 @@ try {
 
   // --export: self-contained HTML, no script, injected secret redacted, no overwrite without --force.
   const expProjects = join(runDir, "exp-projects");
-  const expDir = join(expProjects, runDir.replace(/[/.]/g, "-"));
+  const expDir = projectDirFor(runDir, expProjects);
   mkdirSync(expDir, { recursive: true });
   const secret = ["gh", "p_", "Zx9Qm4Tt7Lk2Vb8Nc3Rd6Wf1Hs5Jy0AaBbCc".slice(0, 36)].join("");
   const fixtureText = readFileSync(join(fixturesDir, "diffs-mixed.jsonl"), "utf8");
@@ -158,7 +160,7 @@ try {
   mkdirSync(projects);
   // One fixture session (Edit, Write, shell edits) so the detail routes have something to serve.
   const sessionId = "diffs-mixed";
-  const sessionDir = join(projects, runDir.replace(/[/.]/g, "-"));
+  const sessionDir = projectDirFor(runDir, projects);
   mkdirSync(sessionDir);
   copyFileSync(join(fixturesDir, `${sessionId}.jsonl`), join(sessionDir, `${sessionId}.jsonl`));
   const filePath = "/home/user/project/src/greet.js";
