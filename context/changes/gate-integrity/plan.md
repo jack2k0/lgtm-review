@@ -50,6 +50,14 @@ Scope includes `.github/workflows/{ci,release}.yml`, `scripts/{gate-ci,gate.test
 
 **`scripts/gate-ci.mjs` and `REVIEW.md`.** Use strict PR gate status. On main pushes, allow an EYES result only when the reviewed merge commit's existing Gate evidence names the same advisory and details and carries the owner's recorded explanation. A hard failure always fails. Record that policy, the new High paths, the planned-golden requirement, and the exact push evidence format in REVIEW.md. Keep the existing local exit codes and owner High review. Test approved and mismatched advisories, including more than one advisory and a FAIL alongside EYES. Use the same evidence comparison for the S-49 expected test change.
 
+### Inactive CI gate checkpoint
+
+The proposed runner is `node scripts/gate-ci.mjs`, which uses GitHub's event file, event name, and checked-out commit SHA. Proposed activation uses the existing gate job's full-depth checkout on pull requests and pushes to `refs/heads/main`, then calls the runner directly. The current workflow and REVIEW.md still define the active rules. Owner approval of the exit-2 policy and review process is pending.
+
+PRs use the exact event parents of the tested merge commit. A `change/<slug>` branch selects its committed plan. Pushes compare every commit to its first parent from event before to event after, including intermediate merges and archive moves. A standard local merge subject selects its change plan. A direct commit changing files beyond Low-tier documentation and context must select a plan with `Gate-Plan: <slug>`. Archived plans must match a single dated archive at the commit being checked. Historical direct commits without such references can fail replay under this rule. Review the first rollout range before activation, or use an owner-approved prospective cutoff.
+
+A nonzero PR gate status would fail the job. A push hard failure would fail without an exception. To clear a push advisory, a two-parent merge must retain the reviewed branch tree and carry the exact Gate advisory text and details for its parent pair, a successful recorded check and passing review, and a nonempty `EYES explained <advisory-name>: <reason>` line after the Gate block for each advisory. The existing `EYES explained: <reason>` form covers a single advisory. Incomplete evidence or truncated detail would keep the push gate nonzero. The owner's push remains the approval required by REVIEW.md.
+
 **`.github/workflows/release.yml`.** Replace the existing checkout, pnpm setup, and Node setup tags with the full verified upstream commit SHAs for those major versions. Record a version comment beside each pin. Resolve and verify the pins against the official action repositories at implementation. Preserve the trigger, permissions, history depth, version guard, and publish command.
 
 Verified the upstream major tag targets on 2026-12-02.

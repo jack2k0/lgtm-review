@@ -1,9 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { removedLines, run, tierOf } from "./gate.mjs";
 
 function hasHistory() {
@@ -657,4 +658,237 @@ describe("gate integrity (S-49)", () => {
       assert.deepEqual(result.messages, [], filePath);
     }
   });
+});
+
+describe("CI gate (S-49)", () => {
+  function history(runCase) {
+    const dir = mkdtempSync(join(tmpdir(), "gate-ci-history-"));
+    const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const put = (path, body) => {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), body);
+    };
+    const head = () => git("rev-parse", "HEAD");
+    const save = (subject) => {
+      git("add", "-A");
+      git("commit", "-qm", subject);
+      return head();
+    };
+    const merge = (id, message = `Merge branch 'change/${id}'`) => {
+      git("checkout", "-q", "main");
+      git("merge", "-q", "--no-ff", "-m", message, `change/${id}`);
+      return head();
+    };
+    const invoke = (name, event, sha = head()) => {
+      const file = join(dir, "event.json");
+      writeFileSync(file, JSON.stringify(event));
+      try {
+        return spawnSync(process.execPath, [fileURLToPath(new URL("./gate-ci.mjs", import.meta.url))], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, GITHUB_EVENT_NAME: name, GITHUB_EVENT_PATH: file, GITHUB_SHA: sha },
+        });
+      } finally {
+        rmSync(file);
+      }
+    };
+    const push = (before, after = head()) => invoke("push", { ref: "refs/heads/main", before, after });
+    const plan = (id, allow, decisions = "") => put(
+      `context/changes/${id}/plan.md`,
+      `# plan\n\n\`\`\`gate\nallow: ^context/changes/${id}/\n${allow.map((path) => `allow: ${path}\n`).join("")}${decisions}\n\`\`\`\n`,
+    );
+    try {
+      git("init", "-q", "-b", "main");
+      git("config", "user.email", "t@t");
+      git("config", "user.name", "Synthetic CI");
+      put("README.md", "base\n");
+      runCase({ dir, git, put, save, head, merge, invoke, push, plan });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("gates the tested PR merge against the exact event base and committed plan", () => history(
+    ({ git, put, save, merge, invoke, plan }) => {
+      const originalBase = save("base");
+      git("checkout", "-qb", "change/docs");
+      plan("docs", ["^docs/pr\\.md$"]);
+      put("docs/pr.md", "change\n");
+      const source = save("PR notes");
+      git("checkout", "-q", "main");
+      put("elsewhere.md", "advanced base only\n");
+      const base = save("advance main");
+      const tested = merge("docs");
+      const payload = (baseSha, ref = "change/docs") => ({
+        pull_request: { base: { sha: baseSha }, head: { sha: source, ref } },
+      });
+      const pass = invoke("pull_request", payload(base));
+      assert.equal(pass.status, 0, pass.stderr + pass.stdout);
+      assert.match(pass.stdout, /^changed files: 2$/m);
+      assert.match(pass.stdout, /^- PASS scope:/m);
+      assert.match(invoke("pull_request", payload(originalBase)).stderr, /does not match the event parents/);
+      assert.match(invoke("pull_request", payload(base, "change/no-plan")).stderr, /no committed plan matches/);
+      assert.match(invoke("pull_request", payload(base, "change/invalid_slug")).stderr, /invalid change plan identifier/);
+      assert.match(invoke("pull_request", payload(base), source).stderr, /checkout does not match GITHUB_SHA/);
+      assert.equal(git("rev-parse", "HEAD"), tested);
+      assert.equal(git("status", "--porcelain"), "");
+    },
+  ));
+
+  test("keeps a PR advisory nonzero", () => history(({ git, put, save, merge, invoke, plan }) => {
+    put("scripts/sample.test.mjs", "expect(1).toBe(1);\n");
+    const base = save("base");
+    git("checkout", "-qb", "change/expectations");
+    plan("expectations", ["^scripts/sample\\.test\\.mjs$"]);
+    put("scripts/sample.test.mjs", "expect(1).toBeGreaterThan(0);\n");
+    const source = save("adjust synthetic check");
+    merge("expectations");
+    const result = invoke("pull_request", {
+      pull_request: { base: { sha: base }, head: { sha: source, ref: "change/expectations" } },
+    });
+    assert.equal(result.status, 2, result.stderr + result.stdout);
+    assert.match(result.stdout, /^- EYES removed-expectations:/m);
+  }));
+
+  test("checks each first-parent range using its own plan before and after archive", () => history(
+    ({ dir, git, put, save, merge, push, plan }) => {
+      const base = save("base");
+      for (const id of ["one", "two"]) {
+        git("checkout", "-qb", `change/${id}`);
+        plan(id, [`^docs/${id}\\.md$`]);
+        put(`docs/${id}.md`, "notes\n");
+        save(`document ${id}`);
+        merge(id);
+      }
+      put("docs/independent.md", "no plan required\n");
+      save("docs without a plan");
+      mkdirSync(join(dir, "context/archive"), { recursive: true });
+      git("mv", "context/changes/one", "context/archive/2026-12-02-one");
+      save("archive one");
+      put("docs/one.md", "updated\n");
+      save("docs update\n\nGate-Plan: one");
+      const result = push(base);
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      assert.equal((result.stdout.match(/^Push range /gm) ?? []).length, 5);
+      assert.match(result.stdout, /using context\/changes\/one\/plan.md/);
+      assert.match(result.stdout, /using context\/changes\/two\/plan.md/);
+      assert.match(result.stdout, /using context\/archive\/2026-12-02-one\/plan.md/);
+      assert.equal(git("status", "--porcelain"), "");
+    },
+  ));
+
+  test("rejects malformed, missing, and non-first-parent push boundaries", () => history(
+    ({ git, put, save, push, invoke }) => {
+      const base = save("base");
+      git("checkout", "-qb", "ordinary");
+      put("branch.md", "branch\n");
+      const side = save("docs branch");
+      git("checkout", "-q", "main");
+      git("merge", "-q", "--no-ff", "-m", "docs merge", "ordinary");
+      assert.match(push(side).stderr, /not on the first-parent chain/);
+      assert.match(push("no sha").stderr, /nonzero commit SHA/);
+      assert.match(push("e".repeat(40)).stderr, /commit is missing from the checkout/);
+      assert.match(push(base, base).stderr, /tested commit does not match push after/);
+      assert.match(invoke("push", { ref: "refs/heads/master", before: base, after: base }).stderr, /requires refs\/heads\/main/);
+      put("docs/unscoped.md", "notes\n");
+      save("bad plan reference\n\nGate-Plan: invalid_slug");
+      assert.match(push(base).stderr, /invalid change plan identifier/);
+    },
+  ));
+
+
+  test("requires a committed plan for direct changes outside documentation", () => history(
+    ({ git, put, save, push, plan }) => {
+      const base = save("base");
+      put("scripts/synthetic.mjs", "export const sample = 1;\n");
+      save("direct code change");
+      const missing = push(base);
+      assert.equal(missing.status, 1, missing.stderr + missing.stdout);
+      assert.match(missing.stderr, /non-documentation direct commit .* requires a Gate-Plan reference/);
+
+      git("commit", "--amend", "-qm", "direct code change\n\nGate-Plan: direct");
+      const unresolved = push(base);
+      assert.equal(unresolved.status, 1, unresolved.stderr + unresolved.stdout);
+      assert.match(unresolved.stderr, /no committed plan matches direct/);
+
+      plan("direct", ["^scripts/synthetic\\.mjs$"]);
+      git("add", "context/changes/direct/plan.md");
+      git("commit", "--amend", "--no-edit", "-q");
+      const accepted = push(base);
+      assert.equal(accepted.status, 0, accepted.stderr + accepted.stdout);
+      assert.match(accepted.stdout, /^- PASS scope:/m);
+    },
+  ));
+
+  test("accepts only matching reviewed merge advice with explanations for every advisory", () => history(
+    ({ dir, git, put, save, merge, push, plan }) => {
+      put("package.json", '{"private":true}\n');
+      put("scripts/sample.test.mjs", "expect(1).toBe(1);\n");
+      const base = save("base");
+      git("checkout", "-qb", "change/receipt");
+      plan("receipt", ["^package\\.json$", "^scripts/sample\\.test\\.mjs$", "^README\\.md$"], "deps: yes");
+      put("context/changes/receipt/reviews/findings.md", "reviewers: test-a, test-b\nfindings: none\n");
+      put("package.json", '{"private":true,"description":"synthetic"}\n');
+      put("scripts/sample.test.mjs", "expect(1).toBeGreaterThan(0);\n");
+      save("review synthetic changes");
+      const script = fileURLToPath(new URL("./gate.mjs", import.meta.url));
+      const fixtureBin = join(dir, ".git", "test-bin");
+      mkdirSync(fixtureBin);
+      writeFileSync(join(fixtureBin, "pnpm"), `#!/usr/bin/env node
+process.exitCode = Number(process.argv.slice(2).join(" ") !== "check" || process.env.TURBO_FORCE !== "true");
+`, { mode: 0o755 });
+      const receipt = spawnSync(process.execPath,
+        [script, "--base", "main", "--plan", "context/changes/receipt/plan.md", "--run-check", "--merge"],
+        {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, PATH: [fixtureBin, process.env.PATH].filter(Boolean).join(delimiter) },
+        },
+      );
+      assert.equal(receipt.status, 2, receipt.stderr + receipt.stdout);
+      const message = (block, notes) => `Merge branch 'change/receipt'\n\nGate:\n${block}\n${notes}\n`;
+      const notes = "EYES explained removed-expectations: synthetic regression revised.\nEYES explained dependencies: synthetic manifest revised.";
+      merge("receipt", message(receipt.stdout, notes));
+      const accepted = push(base);
+      assert.equal(accepted.status, 0, accepted.stderr + accepted.stdout);
+      assert.match(accepted.stdout, /matches the recorded merge review/);
+      for (const [block, explanation] of [
+        [receipt.stdout, "EYES explained dependencies: one explanation only."],
+        [receipt.stdout.replace("expect(1).toBe(1);", "expect(2).toBe(2);"), notes],
+        [receipt.stdout.replace("PASS review:", "SKIP review:"), notes],
+        [receipt.stdout.replace("PASS check:", "SKIP check:"), notes],
+        [receipt.stdout.replace("result: NEEDS-EYES", `${notes}\nresult: NEEDS-EYES`), ""],
+      ]) {
+        git("commit", "--amend", "-qm", message(block, explanation));
+        const failed = push(base);
+        assert.equal(failed.status, 2, failed.stderr + failed.stdout);
+        assert.match(failed.stdout, /requires matching reviewed merge evidence/);
+      }
+      put("README.md", "merge-tree override\n");
+      git("add", "README.md");
+      git("commit", "--amend", "-qm", message(receipt.stdout, notes));
+      const differentTree = push(base);
+      assert.equal(differentTree.status, 2, differentTree.stderr + differentTree.stdout);
+      assert.match(differentTree.stdout, /requires matching reviewed merge evidence/);
+    },
+  ));
+
+  test("a hard failure takes precedence over an advisory on the main push", () => history(
+    ({ git, put, save, push, plan }) => {
+      const labels = "packages/core/fixtures/sessions/synthetic.labels.json";
+      put(labels, "{}\n");
+      put("package.json", '{"private":true}\n');
+      const base = save("base");
+      plan("both", ["^package\\.json$", "synthetic\\.labels\\.json$"], "deps: yes");
+      put(labels, '{"2":"checked"}\n');
+      put("package.json", '{"private":true,"description":"synthetic"}\n');
+      save("direct change\n\nGate-Plan: both");
+      const result = push(base);
+      assert.equal(result.status, 1, result.stderr + result.stdout);
+      assert.match(result.stdout, /^- FAIL ground-truth:/m);
+      assert.match(result.stdout, /^- EYES dependencies:/m);
+      assert.doesNotMatch(result.stdout, /matches the recorded merge review/);
+      assert.equal(git("status", "--porcelain"), "");
+    },
+  ));
 });
