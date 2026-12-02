@@ -1,0 +1,11 @@
+**Verdict: APPROVE WITH CHANGES**
+
+1. **[High] `realResolve` error handling & caller fallout (`paths.ts`, `cli.ts`)**: `ENOTDIR` means an ancestor is a regular file, not a missing component; walk up on `ENOENT` only and throw at root (`dirname(cur) === cur`, matching `export.ts:resolveTarget`). Explicitly handle thrown `EACCES`/`ELOOP`/`ENOTDIR` in every caller: `unsafeArchiveDir` (clean message + non-zero exit), `resolveTitleCacheDir`, and `repoDirOpts` (`paths.ts:36` has no `try/catch` and would crash redaction).
+
+2. **[High] `cacheRoot` TOCTOU & incomplete guard (`llm.ts`)**: Re-check `realpath(cacheDir)` on *every* return path (both pre-existing `cacheDir` and post-`mkdir`), against *all* forbidden roots (`repoDirs`, `projectsDir`, `archiveRoot`), not only the repo. Plumb those roots into `llm.ts`, and re-check the resolved ancestor before `mkdir` so a swapped symlink cannot trigger `mkdir` inside the repo.
+
+3. **[Medium] `isInside` portability & macOS casing (`paths.ts`)**: `isAbsolute(rel)` misses Windows drive-relative paths (`D:foo`) and Windows-path tests on POSIX—keep `/^[A-Za-z]:/.test(rel)` alongside `isAbsolute(rel)`. On case-insensitive macOS, JS `realpathSync` does not canonicalize case; use `realpathSync.native` (and `realpath.native`) so `<REPO>/sub` matches `<repo>`.
+
+4. **[Medium] Partial archive writes, exit contract & export TOCTOU (`cli.ts`, `export.ts`)**: Validate `unsafeArchiveDir` across all worktree `roots` before any `archiveSessions` call so refusal exits non-zero without partial archives. Clarify `--llm-cache-dir` refusal behavior (warn/disable vs non-zero exit). Ensure `export.ts` writes to the resolved target (re-checking after any `mkdir`); `0o600` via `writeFile(..., "wx")` + `chmod` + `rename`/`link` is umask-safe and preserves `0600`.
+
+5. **[Low] Plan inaccuracy & missing tests**: `export.ts:103-106` already handles `..foo` (deduplicate to `isInside`, but an export `..foo` test won't fail on old code). Add tests for: `ELOOP`/`ENOTDIR` in `realResolve`; `0o600` for both `force` (`rename`) and non-`force` (`link`) under `umask(0)`; `isInside` equal-path, drive, symlink, and macOS-case checks; `cacheRoot` existing-dir and `projectsDir`/`archiveRoot` refusals; multi-worktree archive refusal.

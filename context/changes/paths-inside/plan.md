@@ -34,12 +34,20 @@ Roadmap S-48 (v0.6, High), M6, L12, extended with R18. Output directories (`--ar
 - `pnpm check` exits 0; gate exits 0 or 2 with each item explained.
 
 ```gate
-allow: ^packages/cli/src/(paths|export|cli|llm|archive)(\.test)?\.ts$
+allow: ^packages/cli/src/(paths|export|cli|llm|archive|api)(\.test)?\.ts$
 allow: ^packages/cli/src/e2e\.test\.ts$
 allow: ^context/(changes|archive)/paths-inside/
 deps: no
 schema: no
 ```
+
+## Plan review (agy Neon, 2026-12-02): APPROVE WITH CHANGES, all findings accepted (`reviews/plan-review-agy.md`). These override the text above.
+
+1. `realResolve` walks up only on `ENOENT` and throws at the filesystem root; every caller handles a throw: `unsafeArchiveDir` (clear message, non-zero exit), `resolveTitleCacheDir` (cache disabled with a warning), `repoDirOpts` (falls back to the given path; never crashes redaction).
+2. `cacheRoot` re-checks `realpath(cacheDir)` on every return path (existing dir and after `mkdir`) against all forbidden roots (repo dirs, projects dir, archive root), plumbed into `llm.ts`; the nearest existing ancestor is re-checked before `mkdir`. A refused cache dir: warning + cache disabled (exit code unchanged).
+3. `isInside` keeps the Windows drive check next to `isAbsolute(rel)`; realpaths use `realpathSync.native` / `realpath.native` so a case-different spelling on macOS matches.
+4. The archive guard checks every worktree root before any `archiveSessions` call (no partial archive on refusal). Exports: write with `wx`, `chmod 0o600`, then `rename`/`link`; the final file is 0600 under `umask(0)` for both the `--force` and the normal path; re-check the resolved target after any `mkdir`.
+5. Tests also: `realResolve` ELOOP/ENOTDIR; 0600 under umask(0) for both export paths; `isInside` equal path, drive, symlink, case; `cacheRoot` existing-dir, projects-dir and archive-root refusals; multi-worktree archive refusal. (The export `..foo` case already works; dedupe only.)
 
 ## Progress
 
