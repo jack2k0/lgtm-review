@@ -28,13 +28,17 @@ The package is not on npm yet. After the first release, you will be able to run 
 
 ### From a checkout
 
+Use Node ≥22 and the pnpm version pinned in `package.json`. If you have Corepack installed, you can invoke the same pinned version with `corepack pnpm`.
+
 ```bash
 git clone https://github.com/jack2k0/lgtm-review.git
 cd lgtm-review
-corepack pnpm install --frozen-lockfile
-corepack pnpm check                 # typecheck, tests, build, pack smoke test, perf suite
+pnpm install --frozen-lockfile
+pnpm check                          # includes build, pack smoke, demo freshness and perf checks
 node packages/cli/dist/cli.js       # starts the local UI for the current repo
 ```
+
+Open `docs/demo/index.html` in your browser to see the synthetic demo. After building, run `pnpm demo` to regenerate it. `pnpm check` verifies that the tracked demo matches a fresh render.
 
 CLI modes from a checkout:
 
