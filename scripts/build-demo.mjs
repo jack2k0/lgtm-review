@@ -5,13 +5,16 @@
  * home directories or personal data: the temporary repository path is redacted to `<repo>` by
  * the export itself.
  *
- * Usage: pnpm build && pnpm demo
+ * Usage: pnpm build && pnpm demo [--check]
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const { values: { check } } = parseArgs({ options: { check: { type: "boolean" } } });
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outFile = join(root, "docs", "demo", "index.html");
@@ -304,42 +307,75 @@ function buildSession(repo) {
   return records.map((r) => JSON.stringify(r)).join("\n") + "\n";
 }
 
-function privacyCheck(html) {
-  const banned = ["/home/jack", "/tmp/", "claude-1000", homedir()].filter((x) => x.length > 1);
-  for (const needle of banned) {
-    if (html.includes(needle)) throw new Error(`demo: generated HTML contains private path ${JSON.stringify(needle)}`);
+function privacyCheck(html, tmp) {
+  const banned = ["/home/jack", "/tmp/", "claude-1000", homedir(), tmp].filter((x) => x.length > 1);
+  if (banned.some((needle) => html.includes(needle))) throw new Error("generated HTML contains a private path");
+  if (/[\w.+-]+@[\w-]+\.[\w.-]+/.test(html)) throw new Error("generated HTML contains an e-mail address");
+}
+
+function checkDemo(rendered) {
+  let tracked;
+  try {
+    tracked = readFileSync(outFile);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    throw new Error("tracked demo is missing; run `pnpm demo` to regenerate it", { cause: error });
   }
-  if (/[\w.+-]+@[\w-]+\.[\w.-]+/.test(html)) throw new Error("demo: generated HTML contains an e-mail address");
+  if (!tracked.equals(rendered)) throw new Error("tracked demo is stale; run `pnpm demo` to regenerate it");
+  console.log("demo: tracked demo is up to date");
+}
+
+function publishDemo(rendered) {
+  const outDir = dirname(outFile);
+  mkdirSync(outDir, { recursive: true });
+  const staging = mkdtempSync(join(outDir, ".lgtm-demo-"));
+  try {
+    const staged = join(staging, "index.html");
+    writeFileSync(staged, rendered);
+    renameSync(staged, outFile);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+  console.log(`demo: updated ${outFile}`);
 }
 
 const keep = process.env.KEEP_DEMO_TMP === "1";
-const tmp = mkdtempSync(join(tmpdir(), "lgtm-demo-"));
+const tmp = mkdtempSync(join(realpathSync(tmpdir()), "lgtm-demo-"));
 const repo = join(tmp, "shop");
 const projects = join(tmp, "projects");
+const renderedFile = join(tmp, "index.html");
+
+// A caller's Git hooks or config can redirect repository operations or sign the scratch commit.
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+env.GIT_CONFIG_GLOBAL = devNull;
+env.GIT_CONFIG_NOSYSTEM = "1";
+const gitOptions = { cwd: repo, env };
 
 try {
   writeTree(repo, FINAL);
 
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-  execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "add", "-A"], { cwd: repo });
-  execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "commit", "-q", "-m", "shop demo"], { cwd: repo });
+  execFileSync("git", ["init", "-q", "-b", "main", "--template="], gitOptions);
+  execFileSync("git", ["add", "-A"], gitOptions);
+  execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "commit", "-q", "-m", "shop demo"], gitOptions);
 
   const projectDir = projectDirFor(repo, projects);
   mkdirSync(projectDir, { recursive: true });
   writeFileSync(join(projectDir, `${SESSION_ID}.jsonl`), buildSession(repo));
 
-  mkdirSync(dirname(outFile), { recursive: true });
-  console.log(`demo: exporting ${SESSION_ID} to ${outFile}`);
   execFileSync(
     process.execPath,
-    [cli, "--dir", repo, "--projects-dir", projects, "--export", "demo", "--out", outFile, "--force"],
-    // The export date comes from SOURCE_DATE_EPOCH (reproducible-builds.org), set here to the session start in
-    // seconds so the banner says the session date and a rebuild never changes with the day.
-    { cwd: root, stdio: "inherit", env: { ...process.env, SOURCE_DATE_EPOCH: String(Math.floor(SESSION_START / 1000)) } },
+    [cli, "--dir", repo, "--projects-dir", projects, "--export", "demo", "--out", renderedFile, "--force"],
+    // Use the session start in seconds so the exporter always uses the session date.
+    { cwd: root, stdio: ["ignore", "ignore", "inherit"], env: { ...env, SOURCE_DATE_EPOCH: String(Math.floor(SESSION_START / 1000)) } },
   );
 
-  privacyCheck(readFileSync(outFile, "utf8"));
-  console.log("demo: privacy check passed (no temp/home paths, no e-mail addresses)");
+  const rendered = readFileSync(renderedFile);
+  privacyCheck(rendered.toString("utf8"), tmp);
+  if (check) checkDemo(rendered);
+  else publishDemo(rendered);
+} catch (error) {
+  console.error(`demo: ${error.message}`);
+  process.exitCode = 1;
 } finally {
   if (keep) console.log(`demo: kept temporary files in ${tmp}`);
   else rmSync(tmp, { recursive: true, force: true });
