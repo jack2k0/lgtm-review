@@ -1,5 +1,8 @@
-import { request } from "node:http";
-import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { createTitler, type TitleSource } from "./llm.js";
+import { appendFileSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,11 +10,29 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 
 // Count analyses: an idle conditional request (304) must never reach them.
 const calls = vi.hoisted(() => ({ analyze: 0, detail: 0 }));
+const hooks = vi.hoisted(() => ({
+  afterDiscover: undefined as ((files: import("@lgtm/core/node").SessionFile[]) => Promise<import("@lgtm/core/node").SessionFile[]>) | undefined,
+  beforeAnalyze: undefined as ((file: string) => Promise<void>) | undefined,
+  subagents: undefined as Map<string, number> | undefined,
+}));
 vi.mock("@lgtm/core/node", async (importOriginal) => {
   const real = await importOriginal<typeof import("@lgtm/core/node")>();
   return {
     ...real,
-    analyzeFile: (...a: Parameters<typeof real.analyzeFile>) => (calls.analyze++, real.analyzeFile(...a)),
+    discoverRootSessions: async (...args: Parameters<typeof real.discoverRootSessions>) => {
+      const files = await real.discoverRootSessions(...args);
+      return hooks.afterDiscover ? hooks.afterDiscover(files) : files;
+    },
+    subagentStamp: (path: string) => {
+      const counts = hooks.subagents;
+      if (counts) counts.set(path, (counts.get(path) ?? 0) + 1);
+      return real.subagentStamp(path);
+    },
+    analyzeFile: async (...a: Parameters<typeof real.analyzeFile>) => {
+      calls.analyze++;
+      if (hooks.beforeAnalyze) await hooks.beforeAnalyze(a[0]);
+      return real.analyzeFile(...a);
+    },
     analyzeFileDetail: (...a: Parameters<typeof real.analyzeFileDetail>) => (calls.detail++, real.analyzeFileDetail(...a)),
   };
 });
@@ -340,6 +361,456 @@ describe("subagent files are part of the ETag and the cache key", () => {
     } finally {
       rmSync(join(pdir, "withsub.jsonl"), { force: true });
       rmSync(join(pdir, "withsub"), { recursive: true, force: true });
+    }
+  });
+});
+
+
+type Titler = NonNullable<Parameters<typeof startServer>[0]["llm"]>;
+
+async function isolatedPollServer(run: (server: RunningServer, live: string, archive: string) => Promise<void>, llm?: Titler): Promise<void> {
+  const root = mkdtempSync(join(tmp, "poll-"));
+  const live = join(root, "live");
+  const archive = join(root, "archive");
+  mkdirSync(live);
+  mkdirSync(archive);
+  const server = await startServer({ dir: PROJECT, projectsDir: root, webRoot: join(root, "no-web"), llm, roots: [
+    { dir: PROJECT, worktree: ".", projectDir: live, archiveDir: archive },
+  ] });
+  try {
+    await run(server, live, archive);
+  } finally {
+    hooks.afterDiscover = undefined;
+    hooks.beforeAnalyze = undefined;
+    hooks.subagents = undefined;
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function writeTitle(dir: string, id: string, title: string): string {
+  const path = join(dir, `${id}.jsonl`);
+  writeFileSync(path, `${JSON.stringify({ type: "user", uuid: id, message: { content: title } })}\n`);
+  utimesSync(path, 1_700_000_000, 1_700_000_000);
+  return path;
+}
+
+function pause() {
+  let release!: () => void;
+  let notify!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const entered = new Promise<void>((resolve) => { notify = resolve; });
+  return { entered, release, wait: () => { notify(); return released; } };
+}
+
+function instrumentProbes(paths: readonly string[]) {
+  const counts = new Map(paths.map((path) => [path, { stat: 0, lstat: 0, access: 0 }]));
+  const restore = (["stat", "lstat", "access"] as const).map((method) => {
+    const original = fs[method];
+    // Update the actual builtin ESM bindings used by both the API and the external workspace build.
+    const spy = vi.spyOn(fs, method).mockImplementation(((path: string, ...args: unknown[]) => {
+      const count = counts.get(path);
+      if (count) count[method]++;
+      return Reflect.apply(original, fs, [path, ...args]);
+    }) as typeof original);
+    return () => spy.mockRestore();
+  });
+  syncBuiltinESMExports();
+  return {
+    results: () => [...counts.values()].map((count) => ({ ...count })),
+    reset: () => { for (const count of counts.values()) Object.assign(count, { stat: 0, lstat: 0, access: 0 }); },
+    restore: () => { for (const undo of restore) undo(); syncBuiltinESMExports(); },
+  };
+}
+
+const liveRoutes = [...routes.map(([name, path]) => [name, path()] as const),
+  ["map", "/api/sessions/diffy/map"],
+  ["play", "/api/sessions/diffy/prompts/0/play"],
+  ["titles", "/api/sessions/diffy/titles"],
+] as const;
+
+test.each([false, true])("polls stat each physical session once (archive candidates: %s)", async (multiple) => {
+  await isolatedPollServer(async (server, live, archive) => {
+    const file = join(live, "diffy.jsonl");
+    copyFileSync(join(fixtures, "diffs-mixed.jsonl"), file);
+    const paths = [file];
+    let selected = file;
+    if (multiple) {
+      selected = join(archive, "diffy.jsonl");
+      copyFileSync(file, selected);
+      appendFileSync(selected, "\n");
+      paths.push(selected, writeTitle(live, "sibling", "Independent sibling"));
+    }
+    const probes = instrumentProbes(paths);
+    const observations: Record<string, ReturnType<typeof probes.results>> = {};
+    const subagentCounts: Record<string, number[]> = {};
+    try {
+      for (const [name, route] of liveRoutes) {
+        probes.reset();
+        hooks.subagents = new Map();
+        const initial = await get(route, {}, true, "GET", server);
+        expect(initial.status, name).toBe(200);
+        expect(JSON.parse(initial.body), name).toBeTruthy();
+        observations[`${name}:GET`] = probes.results();
+        subagentCounts[`${name}:GET`] = [...hooks.subagents.values()];
+        if (name !== "titles") expect(etagOf(initial), name).toMatch(/^"[0-9a-f]{16}"$/);
+        else expect(JSON.parse(initial.body)).toEqual({ enabled: false, titles: {}, pending: 0, error: null });
+
+        for (const method of ["GET", "HEAD"]) {
+          calls.analyze = 0;
+          calls.detail = 0;
+          probes.reset();
+          hooks.subagents.clear();
+          const response = await get(route, inm(name === "titles" ? "*" : etagOf(initial)), true, method, server);
+          expect(response.status, name).toBe(name === "titles" ? 200 : 304);
+          expect(etagOf(response), name).toBe(etagOf(initial));
+          expect(response.body, name).toBe(name === "titles" && method === "GET" ? initial.body : "");
+          expect(calls, name).toEqual({ analyze: 0, detail: 0 });
+          expect(hooks.subagents.has(selected), name).toBe(true);
+          observations[`${name}:conditional ${method}`] = probes.results();
+          subagentCounts[`${name}:conditional ${method}`] = [...hooks.subagents.values()];
+        }
+      }
+      expect(observations).toEqual(Object.fromEntries(Object.keys(observations).map((key) => [key, paths.map(() => ({ stat: 1, lstat: 0, access: 0 }))])));
+      expect(Object.values(subagentCounts).flat().every((n) => n === 1)).toBe(true);
+    } finally {
+      probes.restore();
+    }
+  });
+});
+
+test("a 404 on an empty discovery invalidates the aggregate before an identical file version returns", async () => {
+  await isolatedPollServer(async (server, live) => {
+    const path = writeTitle(live, "returning", "Old content");
+    const initial = await get("/api/sessions", {}, true, "GET", server);
+    expect(JSON.parse(initial.body).sessions[0].title).toBe("Old content");
+    const { size } = await fs.stat(path);
+    rmSync(path);
+    expect((await get("/api/sessions/returning/prompts/0", inm("*"), true, "GET", server)).status).toBe(404);
+    writeTitle(live, "returning", "New content");
+    expect((await fs.stat(path)).size).toBe(size);
+    expect(JSON.parse((await get("/api/sessions", {}, true, "GET", server)).body).sessions[0].title).toBe("New content");
+    expect(JSON.parse((await get("/api/sessions/returning", {}, true, "GET", server)).body).title).toBe("New content");
+  });
+});
+
+test("an earlier discovery cannot republish after a newer empty discovery", async () => {
+  await isolatedPollServer(async (server, live) => {
+    const path = writeTitle(live, "returning", "Old content");
+    const delayed = pause();
+    const analyzed = pause();
+    hooks.afterDiscover = async (files) => { await delayed.wait(); return files; };
+    const oldRequest = get("/api/sessions", {}, true, "GET", server);
+    try {
+      await delayed.entered;
+      hooks.afterDiscover = undefined;
+      rmSync(path);
+      expect((await get("/api/sessions/returning", {}, true, "GET", server)).status).toBe(404);
+      writeTitle(live, "returning", "Mid content");
+      hooks.beforeAnalyze = () => analyzed.wait();
+      delayed.release();
+      await analyzed.entered;
+      hooks.beforeAnalyze = undefined;
+      analyzed.release();
+      expect(JSON.parse((await oldRequest).body).sessions[0].title).toBe("Mid content");
+      writeTitle(live, "returning", "New content");
+      expect(JSON.parse((await get("/api/sessions", {}, true, "GET", server)).body).sessions[0].title).toBe("New content");
+    } finally {
+      delayed.release();
+      analyzed.release();
+      await oldRequest;
+    }
+  });
+});
+
+test("a read rejected after discovery is skipped, evicted and retried", async () => {
+  await isolatedPollServer(async (server, live) => {
+    const path = writeTitle(live, "returning", "Old content");
+    const delayed = pause();
+    hooks.beforeAnalyze = () => delayed.wait();
+    const oldRequest = get("/api/sessions/returning", {}, true, "GET", server);
+    try {
+      await delayed.entered;
+      hooks.beforeAnalyze = undefined;
+      rmSync(path);
+      delayed.release();
+      const response = await oldRequest;
+      expect(response.status).toBe(404);
+      expect(response.headers.etag).toBeUndefined();
+      writeTitle(live, "returning", "New content");
+      expect(JSON.parse((await get("/api/sessions/returning", {}, true, "GET", server)).body).title).toBe("New content");
+      const tag = etagOf(await get("/api/sessions", {}, true, "GET", server));
+      rmSync(path);
+      const empty = await get("/api/sessions", inm(tag), true, "GET", server);
+      expect(empty.status).toBe(200);
+      expect(etagOf(empty)).not.toBe(tag);
+      expect(JSON.parse(empty.body).sessions).toEqual([]);
+    } finally {
+      delayed.release();
+      await oldRequest;
+    }
+  });
+});
+
+test("failed discovery preserves the last accepted snapshot", async () => {
+  await isolatedPollServer(async (server, live) => {
+    writeTitle(live, "stable", "Old content");
+    const initial = await get("/api/sessions", {}, true, "GET", server);
+    hooks.afterDiscover = async () => { throw Object.assign(new Error("unreadable project"), { code: "EACCES" }); };
+    expect((await get("/api/sessions/stable", {}, true, "GET", server)).status).toBe(500);
+    hooks.afterDiscover = undefined;
+    writeTitle(live, "stable", "New content");
+    calls.analyze = 0;
+    expect((await get("/api/sessions", {}, true, "GET", server)).body).toBe(initial.body);
+    expect(calls.analyze).toBe(0);
+  });
+});
+
+test("compatible discovery without size obtains valid metadata once", async () => {
+  await isolatedPollServer(async (server, live) => {
+    const path = writeTitle(live, "recheck", "Small title");
+    hooks.afterDiscover = async (files) => files.map((file) => ({ ...file, size: undefined }));
+    const probes = instrumentProbes([path]);
+    try {
+      const first = await get("/api/sessions/recheck", {}, true, "GET", server);
+      expect(first.status).toBe(200);
+      expect(probes.results()).toEqual([{ stat: 2, lstat: 0, access: 0 }]);
+      writeTitle(live, "recheck", "A longer title");
+      probes.reset();
+      const changed = await get("/api/sessions/recheck", inm(etagOf(first)), true, "GET", server);
+      expect(changed.status).toBe(200);
+      expect(JSON.parse(changed.body).title).toBe("A longer title");
+      expect(etagOf(changed)).not.toBe(etagOf(first));
+      expect(probes.results()).toEqual([{ stat: 2, lstat: 0, access: 0 }]);
+    } finally {
+      probes.restore();
+    }
+  });
+});
+
+test("deferred titles loads only its selected file, even after the response or deletion", async () => {
+  let loader: ((index: number) => Promise<TitleSource | null>) | undefined;
+  const llm: Titler = {
+    enqueue: (_id, _stamp, _indexes, load) => { loader = load; },
+    view: () => ({ titles: {}, pending: 0, error: null }),
+    settled: async () => {},
+    stop: async () => {},
+  };
+  await isolatedPollServer(async (server, live) => {
+    const file = join(live, "diffy.jsonl");
+    copyFileSync(join(fixtures, "diffs-mixed.jsonl"), file);
+    const sibling = writeTitle(live, "sibling", "Independent sibling");
+    const probes = instrumentProbes([file, sibling]);
+    try {
+      const route = "/api/sessions/diffy/titles";
+      const initial = await get(route, inm("*"), true, "GET", server);
+      expect(initial.status).toBe(200);
+      expect(initial.headers.etag).toBeUndefined();
+      expect(JSON.parse(initial.body).enabled).toBe(true);
+      const originalLoader = loader!;
+      probes.reset();
+      expect(await originalLoader(0)).not.toBeNull();
+      expect(probes.results()).toEqual([{ stat: 0, lstat: 0, access: 0 }, { stat: 0, lstat: 0, access: 0 }]);
+
+      rmSync(file);
+      expect((await get(route, inm("*"), true, "GET", server)).status).toBe(404);
+      probes.reset();
+      expect(await originalLoader(0)).toBeNull();
+      expect(probes.results()).toEqual([{ stat: 0, lstat: 0, access: 0 }, { stat: 0, lstat: 0, access: 0 }]);
+
+      copyFileSync(join(fixtures, "diffs-mixed.jsonl"), file);
+      grow(file, 20);
+      expect((await get(route, {}, true, "GET", server)).status).toBe(200);
+      const latestLoader = loader!;
+      rmSync(file);
+      probes.reset();
+      expect(await latestLoader(0)).toBeNull();
+      expect(probes.results()).toEqual([{ stat: 0, lstat: 0, access: 0 }, { stat: 0, lstat: 0, access: 0 }]);
+      expect((await get(route, inm("*"), true, "GET", server)).status).toBe(404);
+      probes.reset();
+      expect(await latestLoader(0)).toBeNull();
+      expect(await originalLoader(0)).toBeNull();
+      expect(probes.results()).toEqual([{ stat: 0, lstat: 0, access: 0 }, { stat: 0, lstat: 0, access: 0 }]);
+    } finally {
+      probes.restore();
+    }
+  }, llm);
+});
+
+
+async function withSyntheticTitler(title: () => string | Promise<string>, run: (llm: Titler) => Promise<void>): Promise<void> {
+  const model = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      void Promise.resolve(title()).then((content) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+      });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    model.once("error", reject);
+    model.listen(0, "127.0.0.1", resolve);
+  });
+  const port = model.address();
+  if (port === null || typeof port === "string") throw new Error("no model port");
+  const llm = createTitler({ endpoint: new URL(`http://127.0.0.1:${port.port}/v1/chat/completions`), model: "synthetic", cacheDir: mkdtempSync(join(tmp, "poll-title-cache-")) });
+  try {
+    await run(llm);
+  } finally {
+    await llm.stop();
+    await new Promise<void>((resolve) => model.close(() => resolve()));
+  }
+}
+
+test("titles still resolve when an unchanged list poll overtakes their discovery", async () => {
+  await withSyntheticTitler(() => "Check cache behavior", async (llm) => {
+    await isolatedPollServer(async (server, live) => {
+      writeTitle(live, "stable", "Review these cache changes closely");
+      const route = "/api/sessions/stable/titles";
+      const delayed = pause();
+      hooks.afterDiscover = async (files) => { await delayed.wait(); return files; };
+      const earlier = get(route, {}, true, "GET", server);
+      try {
+        await delayed.entered;
+        hooks.afterDiscover = undefined;
+        expect((await get("/api/sessions", {}, true, "GET", server)).status).toBe(200);
+        delayed.release();
+        expect((await earlier).status).toBe(200);
+        await llm.settled();
+        expect(JSON.parse((await get(route, {}, true, "GET", server)).body).titles).toEqual({ 0: "Check cache behavior" });
+      } finally {
+        delayed.release();
+        await earlier;
+      }
+    }, llm);
+  });
+});
+
+test.each(["/api/sessions/diffy/map", "/api/sessions/diffy/prompts/0/play"])("an unchanged overlapping poll reuses aggregate analysis for %s", async (route) => {
+  await isolatedPollServer(async (server, live) => {
+    copyFileSync(join(fixtures, "diffs-mixed.jsonl"), join(live, "diffy.jsonl"));
+    const delayed = pause();
+    hooks.afterDiscover = async (files) => { await delayed.wait(); return files; };
+    const earlier = get(route, {}, true, "GET", server);
+    try {
+      await delayed.entered;
+      hooks.afterDiscover = undefined;
+      expect((await get("/api/sessions", {}, true, "GET", server)).status).toBe(200);
+      calls.analyze = 0;
+      delayed.release();
+      expect((await earlier).status).toBe(200);
+      expect(calls.analyze).toBe(0);
+    } finally {
+      delayed.release();
+      await earlier;
+    }
+  });
+});
+
+test("titles superseded while awaiting analysis cannot replace the current loader", async () => {
+  const enqueue = vi.fn<Titler["enqueue"]>();
+  const llm: Titler = { enqueue, view: () => ({ titles: {}, pending: 0, error: null }), settled: async () => {}, stop: async () => {} };
+  await isolatedPollServer(async (server, live) => {
+    const file = writeTitle(live, "stable", "Review older work");
+    const route = "/api/sessions/stable/titles";
+    const delayed = pause();
+    hooks.beforeAnalyze = () => delayed.wait();
+    const earlier = get(route, {}, true, "GET", server);
+    try {
+      await delayed.entered;
+      hooks.beforeAnalyze = undefined;
+      grow(file, 20);
+      expect((await get(route, {}, true, "GET", server)).status).toBe(200);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      const current = enqueue.mock.calls[0]![3];
+      delayed.release();
+      expect((await earlier).status).toBe(200);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(await current(0)).not.toBeNull();
+    } finally {
+      delayed.release();
+      await earlier;
+    }
+  }, llm);
+});
+
+test("an observed removal changes validators and cached bodies on equal-metadata recreation", async () => {
+  const enqueue = vi.fn<Titler["enqueue"]>();
+  const llm: Titler = { enqueue, view: () => ({ titles: {}, pending: 0, error: null }), settled: async () => {}, stop: async () => {} };
+  await isolatedPollServer(async (server, live) => {
+    const path = join(live, "diffy.jsonl");
+    const original = readFileSync(join(fixtures, "diffs-mixed.jsonl"), "utf8");
+    const replacement = original.replace("Refactor the greeter", "Reassess the greeter")
+      .replace("console.log(`hello", "console.log(`salut").replaceAll("/src/old.js", "/src/alt.js");
+    const put = (text: string) => {
+      writeFileSync(path, text);
+      utimesSync(path, 1_700_000_000, 1_700_000_000);
+    };
+    put(original);
+    const oldStat = await fs.stat(path);
+    const conditional = liveRoutes.filter(([name]) => name !== "titles");
+    const initial = new Map<string, Res>();
+    for (const [name, route] of liveRoutes) {
+      const response = await get(route, {}, true, "GET", server);
+      expect(response.status, name).toBe(200);
+      initial.set(name, response);
+    }
+    const originalLoad = enqueue.mock.lastCall![3];
+    expect(await originalLoad(0)).not.toBeNull();
+
+    rmSync(path);
+    expect((await get("/api/sessions/diffy/prompts/0", inm("*"), true, "GET", server)).status).toBe(404);
+    put(replacement);
+    const { mtimeMs, size } = await fs.stat(path);
+    expect([mtimeMs, size]).toEqual([oldStat.mtimeMs, oldStat.size]);
+    for (const [name, route] of conditional) {
+      const old = initial.get(name)!;
+      const response = await get(route, inm(etagOf(old)), true, "GET", server);
+      expect(response.status, name).toBe(200);
+      expect(etagOf(response), name).not.toBe(etagOf(old));
+      if (name === "list" || name === "session") expect(response.body, name).toContain("Reassess the greeter");
+      if (name === "diff") expect(response.body, name).toContain("console.log(`salut");
+      if (name === "prompt detail" || name === "map" || name === "play") expect(response.body, name).toContain("src/alt.js");
+      expect((await get(route, inm(etagOf(response)), true, "GET", server)).status, name).toBe(304);
+    }
+    const titles = await get("/api/sessions/diffy/titles", {}, true, "GET", server);
+    expect(titles.status).toBe(200);
+    const current = await enqueue.mock.lastCall![3](0);
+    expect(current?.input).toContain("Reassess the greeter");
+    expect(await originalLoad(0)).toBeNull();
+    expect(enqueue.mock.lastCall![1]).not.toBe(enqueue.mock.calls[0]![1]);
+  }, llm);
+});
+
+
+test("a recreated session does not display its retired title while the new model request is pending", async () => {
+  const delayed = pause();
+  let requests = 0;
+  await withSyntheticTitler(async () => {
+    if (++requests === 1) return "Review old cache";
+    await delayed.wait();
+    return "Review new cache";
+  }, async (llm) => {
+    try {
+      await isolatedPollServer(async (server, live) => {
+        const path = writeTitle(live, "stable", "Inspect older cache behavior");
+        const route = "/api/sessions/stable/titles";
+        await get(route, {}, true, "GET", server);
+        await llm.settled();
+        expect(JSON.parse((await get(route, {}, true, "GET", server)).body).titles).toEqual({ 0: "Review old cache" });
+        rmSync(path);
+        expect((await get("/api/sessions/stable", {}, true, "GET", server)).status).toBe(404);
+        expect(llm.view("stable").titles).toEqual({});
+        writeTitle(live, "stable", "Inspect newer cache behavior");
+        const next = await get(route, {}, true, "GET", server);
+        expect(JSON.parse(next.body)).toMatchObject({ titles: {}, pending: 1 });
+        delayed.release();
+        await llm.settled();
+        expect(JSON.parse((await get(route, {}, true, "GET", server)).body).titles).toEqual({ 0: "Review new cache" });
+      }, llm);
+    } finally {
+      delayed.release();
     }
   });
 });

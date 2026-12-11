@@ -513,3 +513,66 @@ describe("cache", () => {
     expect(readFileSync(join(fixtures, "checked-basic.jsonl")).length).toBe(3500);
   });
 });
+
+
+test("summary cache only retains selected paths through rotation, archive and worktree changes", async () => {
+  const root = mkdtempSync(join(tmp, "rotation-"));
+  const live = join(root, "live");
+  const archive = join(root, "archive");
+  const worktree = join(root, "worktree");
+  for (const dir of [live, archive, worktree]) mkdirSync(dir);
+  const server = await startServer({ dir: PROJECT, projectsDir: root, webRoot: join(root, "no-web"), roots: [
+    { dir: PROJECT, worktree: ".", projectDir: live, archiveDir: archive },
+    { dir: join(PROJECT, "other"), worktree: "other", projectDir: worktree, archiveDir: null },
+  ] });
+  const set = Map.prototype.set;
+  const summaryMaps = new Set<Map<unknown, unknown>>();
+  const mapSet = vi.spyOn(Map.prototype, "set").mockImplementation(function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+    if (typeof key === "string" && key.startsWith(root) && key.endsWith(".jsonl") && value && typeof value === "object" && "analysis" in value) {
+      summaryMaps.add(this);
+    }
+    return set.call(this, key, value);
+  });
+  const retainedPaths = () => [...summaryMaps].flatMap((cache) => [...cache.keys()]);
+  const write = (dir: string, id: string, extra = "") => {
+    const path = join(dir, `${id}.jsonl`);
+    writeFileSync(path, `${JSON.stringify({ type: "user", uuid: id, message: { content: `Review ${id}` } })}\n${extra}`);
+    return path;
+  };
+  const assertSelected = async (id: string, paths: string[]) => {
+    const response = await get(server, "/api/sessions");
+    expect(response.status).toBe(200);
+    expect(response.json.sessions.map((session: { id: string }) => session.id)).toContain(id);
+    expect(retainedPaths().sort()).toEqual(paths.sort());
+    return response;
+  };
+  try {
+    let last: string | undefined;
+    for (let i = 0; i < 64; i++) {
+      if (last !== undefined) rmSync(last);
+      const id = `rotation-${i}`;
+      last = write(live, id);
+      await assertSelected(id, [last]);
+    }
+    const id = "rotation-63";
+    const archived = write(archive, id, "\n");
+    const fromArchive = await assertSelected(id, [archived]);
+    expect(fromArchive.json.sessions).toMatchObject([{ id, archived: true }]);
+
+    const otherWinner = write(worktree, id, "\n\n");
+    const mainOnly = write(live, "main-only");
+    const fromWorktree = await assertSelected(id, [otherWinner, mainOnly]);
+    expect(fromWorktree.json.sessions.find((session: { id: string }) => session.id === id)).toMatchObject({ worktree: "other" });
+    const tag = fromWorktree.headers.etag as string;
+    rmSync(mainOnly);
+    const onlyWorktree = await get(server, "/api/sessions", server.token, { "If-None-Match": tag });
+    expect(onlyWorktree.status).toBe(200);
+    expect(onlyWorktree.headers.etag).not.toBe(tag);
+    expect(onlyWorktree.json.sessions[0]).not.toHaveProperty("worktree");
+    expect(retainedPaths()).toEqual([otherWinner]);
+  } finally {
+    mapSet.mockRestore();
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
