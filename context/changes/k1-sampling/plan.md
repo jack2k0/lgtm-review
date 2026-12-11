@@ -16,3 +16,8 @@ schema: no
 ```
 
 Supply copied (array of inherited prompt UUIDs) on forks. Omission means no copies. Each selected UUID must have a non-copy source. The local originals pairs map UUID to source session.
+
+## Capture and audit
+asOf is the scheduled cutoff. Record the actual snapshot time as capturedAt in epoch milliseconds, omitting it only for a simultaneous capture. Capture immediately at cutoff. Review missed runs before use. A write or new fork between cutoff and capture excludes the entire affected family. Timestamps beyond capture invalidate the snapshot. Long-running families are underrepresented. B describes eligible families only.
+
+Before annotation the local preparer must retain the snapshot, draw(snapshot).digest and draw(snapshot).selected locally with access limited to the adjudication team. Only aggregate counts may leave the machine. Verify the complete fork ancestry and mark every inherited UUID in copied before selection.
