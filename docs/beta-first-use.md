@@ -4,7 +4,7 @@ This is a proposed, local-only pilot for 5–10 consenting first-time users. Use
 
 ## Facilitator preparation (before timing)
 
-Use macOS or Linux, Node >= 22, pnpm 11.2.2, a browser, and a disposable checkout at local pre-integration candidate SHA `012d1d69ead27939b1a67a2c870b51f75719503d`. The candidate is unpublished; provide the verified local `lgtm-review-0.1.0.tgz`, SHA-256 `d390d8490c3462fe068494b9ded216027a740ab7bf7270840281ce465d36a360`. Check it with `shasum -a 256 "$TARBALL"` (or `sha256sum "$TARBALL"` on Linux). Stop if it differs. Prewarm the pnpm store with the package dependencies before the session: `--offline` below requires them to be cached. Install the candidate checkout's locked dependencies and run `pnpm build` once to prepare the synthetic generator; this preparation is outside the participant timer.
+Use macOS or Linux, Node >= 22, pnpm 11.2.2, a browser, and a disposable checkout at local pre-integration candidate SHA `012d1d69ead27939b1a67a2c870b51f75719503d`. The candidate is unpublished; provide the verified local `lgtm-review-0.1.0.tgz`, SHA-256 `d390d8490c3462fe068494b9ded216027a740ab7bf7270840281ce465d36a360`. Check it with `shasum -a 256 "$TARBALL"` (or `sha256sum "$TARBALL"` on Linux). Stop if it differs. Install the candidate checkout's locked dependencies and run `pnpm build` once to prepare the synthetic generator; this preparation is outside the participant timer.
 
 Generate a fresh synthetic example from that checkout. On the observed macOS setup the default temporary path used a `/var` alias that made discovery fail; use the canonical `/private/tmp` as shown (on Linux use a canonical temporary directory instead). The generator makes a temporary synthetic git repository and session and writes a static export in the checkout. It prints the temporary directory; copy that entire path into `DEMO` below. Keep the synthetic directory for the session and delete it afterwards.
 
@@ -20,6 +20,7 @@ Prepare a new empty consumer directory for each participant and give them these 
 
 ```sh
 TARBALL='/absolute/path/to/lgtm-review-0.1.0.tgz'
+PILOT_TMP=/private/tmp  # On Linux, use a canonical temporary directory such as /tmp.
 DEMO='/absolute/path/printed/by/generator'
 PILOT=$(mktemp -d "$PILOT_TMP/lgtm-pilot.XXXXXX")
 cd "$PILOT"
