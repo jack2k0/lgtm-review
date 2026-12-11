@@ -10,8 +10,9 @@ function requireValid(ok) {
   if (!ok) throw new Error('Invalid K1 metadata or snapshot')
 }
 
-export function draw({ asOf, sessions, cTarget = Infinity }) {
+export function draw({ asOf, capturedAt = asOf, sessions, cTarget = Infinity }) {
   const round = (asOf - start) / week
+  requireValid(Number.isSafeInteger(capturedAt) && capturedAt >= asOf)
   requireValid(Number.isSafeInteger(asOf) && Number.isInteger(round) && round >= 1 && round <= 4)
   requireValid(Array.isArray(sessions) && (cTarget === Infinity || (Number.isSafeInteger(cTarget) && cTarget > 0)))
   const families = new Map()
@@ -23,7 +24,7 @@ export function draw({ asOf, sessions, cTarget = Infinity }) {
     requireValid([project, family, id].every(valid) && !seen.has(session))
     seen.add(session)
     requireValid(Number.isSafeInteger(started) && Number.isSafeInteger(written) &&
-      started <= written && written <= asOf && typeof tuned === 'boolean')
+      started <= written && written <= capturedAt && typeof tuned === 'boolean')
     requireValid([tools, prompts, copied].every(list => Array.isArray(list) && list.every(valid)))
     const group = families.get(key) ?? { eligible: true, layer: 'A', ids: new Set(), originals: new Map(), members: [] }
     families.set(key, group)

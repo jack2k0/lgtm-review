@@ -74,3 +74,13 @@ test('CLI emits only aggregates and never echoes malformed input', async () => {
     assert.equal(bad.stderr, 'Invalid K1 metadata or snapshot\n')
   }
 })
+
+test('late writes and new forks exclude only their own families at capture', () => {
+  const capturedAt = asOf + 1000
+  const sessions = [row('a'), row('b'), row('c'), row('d', { family: 'b', written: asOf + 1 }),
+    row('e', { family: 'c', started: capturedAt, written: capturedAt })]
+  const result = draw({ asOf, capturedAt, sessions })
+  assert.deepEqual(result.selected.A.map(group => group.members), [['a']])
+  assert.throws(() => draw({ asOf, capturedAt: capturedAt - 1, sessions }))
+  assert.throws(() => draw({ asOf, capturedAt: asOf - 1, sessions: [] }))
+})
