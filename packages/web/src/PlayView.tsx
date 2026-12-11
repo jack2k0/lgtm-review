@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useMemo } from "react";
+import { useCallback, useEffect, useReducer, useMemo } from "react";
 import type { ImportMapResponse, PlayBeat, PlayResponse } from "@lgtm/core";
 import { MapView, type MapFocus } from "./MapView";
 import { routeHref } from "./viewmodel";
@@ -101,9 +101,10 @@ export interface PlayViewProps {
   play: PlayResponse;
   initialBeat?: number;
   initialPlaying?: boolean;
+  onEscape?: () => void;
 }
 
-export function PlayView({ sessionId, map, play, initialBeat = 1, initialPlaying }: PlayViewProps) {
+export function PlayView({ sessionId, map, play, initialBeat = 1, initialPlaying, onEscape }: PlayViewProps) {
   const totalBeats = play.beats.length;
   const clampedInitial = Math.max(1, Math.min(totalBeats || 1, initialBeat));
 
@@ -116,22 +117,22 @@ export function PlayView({ sessionId, map, play, initialBeat = 1, initialPlaying
     }),
   );
 
-  const onDone = () => {
+  const onDone = useCallback(() => {
     if (typeof window !== "undefined") {
       window.location.hash = routeHref({ kind: "map", id: sessionId, index: play.prompt });
     }
-  };
+  }, [sessionId, play.prompt]);
 
   // Keyboard navigation: ←/→ prev/next, Space play/pause, Escape done
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (handlePlayKey(e, dispatch, onDone)) {
+      if (handlePlayKey(e, dispatch, onEscape ?? onDone)) {
         e.preventDefault();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [sessionId, play.prompt]);
+  }, [onDone, onEscape]);
 
   // Autoplay timer: 2.5s tick
   useEffect(() => {

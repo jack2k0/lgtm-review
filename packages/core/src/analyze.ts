@@ -1,4 +1,4 @@
-import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, placeCheckScope, resultExitNotOwned, resultNeverRan, resultSkippedOnPass, resultUnobserved, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
+import { CHECK_FAMILIES, checkFamilies, classifyCommand, isFilteredCheck, findMaskedFailure, matchSegment, normalizeFirstToken, placeCheckScope, resultExitNotOwned, resultNeverRan, resultSkippedOnPass, resultUnobserved, splitSegments, stripHeredocs, stripPrefixes, treeOps, unobservedSegments, type CheckFamily, type PlacedScope, type RepoScripts, type TreeOp } from "./check-patterns.js";
 import { classifyShellMutation, normalizePath, resolveTarget, SHELL_EDIT_FILE, type ShellMutation } from "./shell-edits.js";
 import { buildFileDiff, capPatch, DIFF_LINES_MAX, patchChars, patchLines, type RawPatch } from "./diff.js";
 import { computeHints, emptyStats, isDocPath, isScratchPath, recommend, type EditEvidence, type EditStats } from "./hints.js";
@@ -137,6 +137,8 @@ interface CheckRec {
   /** Exit 130/137/143/144, foreground or from a notification: neither passed nor failed (Q5). Not `stopped`. */
   signalStop: boolean;
   label: string;
+  /** Display the shell result without attributing it to the individual checks across an OR. */
+  alternativeChecks: boolean;
   /** Families the result belongs to (test, typecheck, lint, build, other); the status keeps the newest result of each. */
   families: CheckFamily[];
   /** A pass counts for every family (`pnpm check`); a failure is kept under `other` only. */
@@ -351,6 +353,41 @@ function withoutExitPrefix(text: string): string {
   return text.replace(/^\s*(?:Error:\s*)?Exit code \d+\s*\n?/, "");
 }
 
+/** Grep and ripgrep use exit 1 for no matches. Other output filters have their own exit conventions. */
+function hasTerminalGrepFilter(command: string): boolean {
+  const terminal = splitSegments(stripHeredocs(command)).at(-1);
+  if (terminal === undefined) return false;
+  return /^(?:grep|egrep|fgrep|rg)(?:\s|$)/.test(normalizeFirstToken(stripPrefixes(terminal.text)));
+}
+
+/** Checks on both sides of an OR within the same shell list can have different outcomes. */
+function hasAlternativeChecks(command: string, repo: RepoScripts | undefined): boolean {
+  if (!command.includes("||")) return false;
+  const newList = () => ({ sawCheck: false, orAfterCheck: false, containsCheck: false });
+  const lists = [newList()];
+  const noteCheck = (list: ReturnType<typeof newList>): boolean => {
+    list.sawCheck = true;
+    list.containsCheck = true;
+    return list.orAfterCheck;
+  };
+  for (const { text, op, opens, closes } of splitSegments(stripHeredocs(command))) {
+    for (let i = 0; i < opens; i++) lists.push(newList());
+    if (matchSegment(text, repo) && noteCheck(lists.at(-1)!)) return true;
+    // A group participates in the surrounding pipeline as one command.
+    for (let i = 0; i < closes && lists.length > 1; i++) {
+      const group = lists.pop()!;
+      if (group.containsCheck && noteCheck(lists.at(-1)!)) return true;
+    }
+    const list = lists.at(-1)!;
+    if (op === "||") list.orAfterCheck = list.sawCheck;
+    else if (op !== "|" && op !== "&&") {
+      list.sawCheck = false;
+      list.orAfterCheck = false;
+    }
+  }
+  return false;
+}
+
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
@@ -440,10 +477,11 @@ function checkFailed(c: CheckRec): boolean {
 }
 
 function failureReason(c: CheckRec, via: (thread: string) => string): string {
-  if (c.masked) return `${c.label} output indicates failures (exit code masked)${via(c.thread)}`;
-  if (c.exit === null) return `${c.label}: background check failed${via(c.thread)}`;
+  const label = c.alternativeChecks ? "Check command" : c.label;
+  if (c.masked) return `${label} output indicates failures (exit code masked)${via(c.thread)}`;
+  if (c.exit === null) return `${label}: background check failed${via(c.thread)}`;
   const out = failureOutput(c.output);
-  return (out === "" ? `${c.label} failed (exit ${c.exit})` : `${c.label} failed: ${out}`) + via(c.thread);
+  return (out === "" ? `${label} failed (exit ${c.exit})` : `${label} failed: ${out}`) + via(c.thread);
 }
 
 /**
@@ -560,7 +598,8 @@ function judge(
       // A later pass of another family does not clear a failure: the newest result of every family counts.
       const hidden = hiddenFailure(completed, lastEdit, lastEditUse);
       if (hidden !== null) {
-        return { status: "failing", reason: `${failureReason(hidden, via)} (not cleared by the later ${lastCompleted.label} pass)`, outOfScope: new Map() };
+        const laterPass = lastCompleted.alternativeChecks ? "check command's successful exit" : `${lastCompleted.label} pass`;
+        return { status: "failing", reason: `${failureReason(hidden, via)} (not cleared by the later ${laterPass})`, outOfScope: new Map() };
       }
       const note = lastCompleted.probe ? " (edits may have been reverted)" : lastCompleted.unreliable ? " (exit code not verified)" : "";
       const docsAfter = p.edits.filter((e) => e.doc && !e.gitOp && (e.seq > lastCompleted.coveredSeq || e.useSeq > lastCompleted.useSeq)).length;
@@ -631,9 +670,10 @@ function judge(
       }
       const docsTail = docsAfter > 0 ? `; ${plural(docsAfter, "documentation edit")} after it` : "";
       const bgTail = bgQuiet ? "; a later background check did not report" : "";
+      const pass = lastCompleted.alternativeChecks ? "Check command returned successfully" : `${lastCompleted.label} passed`;
       return {
         status: "checked",
-        reason: `${lastCompleted.label} passed after last ${nonCodeAfter > 0 ? "code " : ""}edit${note}${scopeNote}${via(lastCompleted.thread)}${docsTail}${bgTail}`,
+        reason: `${pass} after last ${nonCodeAfter > 0 ? "code " : ""}edit${note}${scopeNote}${via(lastCompleted.thread)}${docsTail}${bgTail}`,
         outOfScope,
       };
     }
@@ -856,6 +896,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               stopped: false,
               signalStop: false,
               label: cls.label,
+              alternativeChecks: hasAlternativeChecks(ev.input.command, opts.repo),
               ...checkFamilies(ev.input.command, opts.repo, unobservedSegments(ev.input.command, opts.repo)),
               hidden: false,
               unobserved: resultUnobserved(ev.input.command, opts.repo),
@@ -921,6 +962,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         const use = pending.get(key);
         if (!use) return;
         pending.delete(key);
+        let filterNoMatch = false;
         if (use.check) {
           if (ev.isError) {
             const neverRanExit =
@@ -935,6 +977,11 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
               // The non-zero exit is not the check's (filter no-match, T never ran, or `! T` with no failure line).
               use.check.ignored = true;
               use.check.hidden = true;
+              // An empty exit-1 filter result has a neutral check and a completed action.
+              filterNoMatch =
+                !neverRanExit && !use.check.exitNotOwned && use.check.filtered &&
+                ev.exitCode === 1 && ev.tail === undefined && stripped.trim() === "" &&
+                hasTerminalGrepFilter(use.input.command ?? "");
             } else if (ev.exitCode === undefined) use.check.ignored = true;
             else if (isSignalExit(ev.exitCode)) {
               // Killed by a signal: not a failure, and it must not open the Fix phase (C3).
@@ -982,7 +1029,7 @@ export function createAnalyzer(opts: AnalyzeOptions = {}): Analyzer {
         const act = use.action;
         if (act) {
           act.done = true;
-          act.ok = !ev.isError;
+          act.ok = !ev.isError || filterNoMatch;
           act.phase = phase;
           act.resTs = ts;
           if (use.check) {

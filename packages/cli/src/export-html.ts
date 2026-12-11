@@ -99,6 +99,14 @@ function clock(iso: string | null): string {
  */
 export function renderExport(input: ExportInput, opts: ExportOptions): ExportResult {
   let redactions = 0;
+  let markersShown = 0;
+
+  /** Escape a rendered body text node and count explicit markers in that text. */
+  const bodyText = (s: string): string => {
+    const escaped = escapeHtml(s);
+    markersShown += escaped.match(/\[redacted(?::[a-z0-9-]+)?\]/g)?.length ?? 0;
+    return escaped;
+  };
 
   /** Redacted (not yet escaped) text; the count is added by the caller that actually uses the result. */
   const red = (s: string, extra: RedactOptions = {}): { text: string; count: number } => {
@@ -110,7 +118,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
   const t = (s: string): string => {
     const r = red(s);
     redactions += r.count;
-    return escapeHtml(r.text);
+    return bodyText(r.text);
   };
 
   // Inherited prompts (resumed or forked copies of another session) are left out; a note says how many.
@@ -123,7 +131,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
     if (!titles || p.text.trim() === "") return "";
     const r = p.text === "" ? { text: "", count: 0 } : redactThenFlat(dropControlsKeepEscapes(p.text), { ...opts.redact });
     redactions += r.count;
-    return escapeHtml(r.text);
+    return bodyText(r.text);
   };
 
   // ---- timing bar
@@ -205,7 +213,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
         });
       }
       redactions += count;
-      const rows = h.lines.map((l, i) => `<span class="dl ${l.t === "+" ? "dl-add" : l.t === "-" ? "dl-del" : "dl-ctx"}"><span class="dp">${l.t}</span>${escapeHtml(lines[i]!)}</span>`);
+      const rows = h.lines.map((l, i) => `<span class="dl ${l.t === "+" ? "dl-add" : l.t === "-" ? "dl-del" : "dl-ctx"}"><span class="dp">${l.t}</span>${bodyText(lines[i]!)}</span>`);
       hunks.push(`<span class="dl dl-hunk">${t(h.header)}</span>${rows.join("")}`);
     }
     const added = f !== undefined ? f.added : hunkAdded;
@@ -278,6 +286,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
     .map(([st, n]) => `${n} ${STATUS_LABEL[st].toLowerCase()}`)
     .join(", ");
 
+  // The title is counted for the heading. Reusing the escaped text in metadata adds no markers.
   const sessionTitle = titles ? t(analysis.title) : "";
   const meta =
     `<dl class="meta"><dt>Session</dt><dd><code>${t(analysis.sessionId)}</code></dd><dt>Branch</dt><dd><code>${t(analysis.branch)}</code></dd>` +
@@ -301,7 +310,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
   const date = /^\d{4}-\d{2}-\d{2}$/.test(opts.exportedAt) ? opts.exportedAt : "an unknown date";
   const banner =
     `<p class="banner" role="note">Exported from a local Claude Code session log on ${date}. Statuses and hints are heuristic: they come from the agent's own log (edits and shell commands it ran), not from git or from rerunning anything. ` +
-    `Secrets and personal paths are redacted on a best-effort basis (${plural(redactions, "replacement")}); review this file before sharing it.` +
+    `Secrets and personal paths are redacted on a best-effort basis (${plural(markersShown, "redaction marker")} shown). Review this file before sharing it.` +
     (opts.diffs ? "" : " Diffs are not included.") +
     `</p>`;
 

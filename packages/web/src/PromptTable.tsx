@@ -217,7 +217,7 @@ export function InheritedGroup({ sessionId, rows, from, others, openIdx, onToggl
   );
 }
 
-export function PromptTable({ session, show = "all", token = null }: { session: SessionAnalysis; show?: Show; token?: string | null }) {
+export function PromptTable({ session, show = "all", token = null, onEscape = navigateToList }: { session: SessionAnalysis; show?: Show; token?: string | null; onEscape?: () => void }) {
   const [limit, setLimit] = useState(PROMPT_PAGE);
   const titlesRes = usePromptTitles(token, session);
   const titleMap = titlesRes?.enabled ? titlesRes.titles : undefined;
@@ -240,12 +240,12 @@ export function PromptTable({ session, show = "all", token = null }: { session: 
     const on = (e: KeyboardEvent) => {
       if (escapeToList(e)) {
         e.preventDefault();
-        navigateToList();
+        onEscape();
       }
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);
-  }, []);
+  }, [onEscape]);
 
   const titlesError = titlesRes?.enabled && titlesRes.error ? <p className="muted titles-error" role="status">{titlesRes.error}</p> : null;
 

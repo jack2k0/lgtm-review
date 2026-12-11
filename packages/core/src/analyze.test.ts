@@ -285,6 +285,21 @@ describe("masked exit codes", () => {
     });
   });
 
+  test.each([
+    ["pytest -v | tail -3", "tests/test_parse.py::test_handles_state[FAILED] PASSED [100%]"],
+    ["pnpm test | tail -3", "✓ src/parse.test.ts > renders 2 failed jobs"],
+    ["node --test | tail -3", "ok 2 - displays the word FAILED"],
+  ])("a passing test title under %s does not produce a failed check", (command, output) => {
+    const analyzer = createAnalyzer({ detail: true });
+    for (const line of [prompt("q"), ...edit("e1"), ...bash("b1", command, { output })]) analyzer.push(line);
+    expect(analyzer.finish().prompts[0]?.status).toBe("checked");
+    expect(analyzer.details()[0]!.steps.find((s) => s.check !== undefined)?.check).toMatchObject({
+      exitCode: 0,
+      passed: true,
+      excerpt: "",
+    });
+  });
+
   test("trailing echo of the exit code is read from the output", () => {
     expect(run("pytest; echo EXIT=$?", "...\nEXIT=1")).toMatchObject({ status: "failing" });
     expect(run("pytest; echo EXIT=$?", "...\nEXIT=0")).toMatchObject({ status: "checked" });
@@ -2008,6 +2023,61 @@ describe("status-exit-owner (S-42)", () => {
   });
 });
 
+describe("filtered check actions (S-58)", () => {
+  const run = (checkRecords: string[]) => {
+    const analyzer = createAnalyzer({ detail: true });
+    for (const line of [prompt("q"), ...edit("e1"), ...checkRecords]) analyzer.push(line);
+    const promptResult = analyzer.finish().prompts[0];
+    const step = analyzer.details()[0]!.steps.find((s) => s.check !== undefined);
+    return { promptResult, step };
+  };
+
+  test.each([
+    "pnpm test | grep FAIL",
+    "pnpm test | rg FAIL",
+    "pnpm test | awk '/FAIL/' | command /usr/bin/grep FAIL",
+  ])("%s no-match has a neutral check and no failed action badge", (command) => {
+    const { promptResult, step } = run(bash("b1", command, { exit: 1, output: "" }));
+    expect(promptResult).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+    expect(step).toMatchObject({
+      phase: "check",
+      title: "Run pnpm test -> no result",
+      check: { exitCode: null, passed: null },
+      actions: [{ tool: "Bash", summary: command, ok: true }],
+    });
+  });
+
+  test.each([
+    { kind: "failure signal", command: "pnpm test | grep FAIL", exit: 1, output: "2 failed", status: "failing", verdict: { exitCode: 1, passed: false } },
+    { kind: "filter error", command: "pnpm test | grep FAIL", exit: 2, output: "grep: invalid pattern", status: "unchecked", verdict: { exitCode: null, passed: null } },
+    { kind: "exit-1 filter diagnostic", command: "pnpm test | awk '/FAIL/'", exit: 1, output: "awk: syntax error", status: "unchecked", verdict: { exitCode: null, passed: null } },
+    { kind: "quiet awk error", command: "pnpm test | grep FAIL | awk 'BEGIN { exit 1 }'", exit: 1, output: "", status: "unchecked", verdict: { exitCode: null, passed: null } },
+    { kind: "quiet sed error", command: "pnpm test | sed -n 'q1'", exit: 1, output: "", status: "unchecked", verdict: { exitCode: null, passed: null } },
+    { kind: "signal exit", command: "pnpm test | grep FAIL", exit: 137, output: "", status: "unchecked", verdict: { exitCode: null, passed: null } },
+    { kind: "non-filter failure", command: "pnpm test", exit: 1, output: "", status: "failing", verdict: { exitCode: 1, passed: false } },
+    { kind: "negated pipeline", command: "! pnpm test | grep FAIL", exit: 1, output: "", status: "unchecked", verdict: { exitCode: null, passed: null } },
+    { kind: "skipped pipeline", command: "false && pnpm test | grep FAIL", exit: 1, output: "", status: "unchecked", verdict: { exitCode: null, passed: null } },
+  ])("a $kind retains its failed action badge", ({ command, exit, output, status, verdict }) => {
+    const { promptResult, step } = run(bash("b1", command, { exit, output }));
+    expect(promptResult?.status).toBe(status);
+    expect(step).toMatchObject({ check: verdict, actions: [{ tool: "Bash", ok: false }] });
+  });
+
+  test("a refused filtered command still did not run", () => {
+    const command = "pnpm test | grep FAIL";
+    const { promptResult, step } = run([
+      toolUse("b1", "Bash", { command }),
+      toolResult("b1", "<tool_use_error>Blocked</tool_use_error>", { isError: true }),
+    ]);
+    expect(promptResult).toMatchObject({ status: "unchecked", reason: "no checks ran" });
+    expect(step).toMatchObject({
+      title: "Run pnpm test -> did not run",
+      check: { exitCode: null, passed: null },
+      actions: [{ tool: "Bash", summary: command, ok: false }],
+    });
+  });
+});
+
 describe("status-chain-2 (S-53) phase 2: later operator masks discarded output", () => {
   const run = (cmd: string, outcome: { exit?: number; output?: string } = {}) =>
     one([prompt("q"), ...edit("e1"), ...bash("b1", cmd, outcome)]);
@@ -2071,6 +2141,68 @@ describe("status-chain-2 (S-53) phase 3: a check that may not have run", () => {
     expect(run("cd x && pnpm test | grep FAIL", { exit: 1, output: "" })).toMatchObject({
       status: "unchecked",
       reason: "no checks ran",
+    });
+  });
+});
+
+describe("conditional check reasons (S-58)", () => {
+  const alternate = "pnpm test || pnpm lint";
+  const run = (command: string, outcome: { exit?: number; output?: string } = {}) =>
+    one([prompt("q"), ...edit("e1"), ...bash("b1", command, outcome)]);
+
+  test.each([
+    alternate,
+    "pnpm test | tail -5 || printf x | pnpm lint",
+    "pnpm test || echo retry || pnpm lint",
+    "(pnpm test) || (pnpm lint)",
+  ])("%s describes the successful shell result", (command) => {
+    expect(run(command)).toMatchObject({
+      status: "checked",
+      reason: "Check command returned successfully after last edit (exit code not verified)",
+    });
+  });
+
+  test("a non-zero shell exit carries no conjunctive attribution", () => {
+    expect(run(alternate, { exit: 2, output: "" })).toMatchObject({
+      status: "failing",
+      reason: "Check command failed (exit 2)",
+    });
+  });
+
+  test("a failure retains the available output evidence", () => {
+    expect(run(alternate, { exit: 1, output: "2 failed" })).toMatchObject({
+      status: "failing",
+      reason: "Check command failed: 2 failed",
+    });
+    expect(run(alternate, { output: "2 failed" })).toMatchObject({
+      status: "failing",
+      reason: "Check command output indicates failures (exit code masked)",
+    });
+  });
+
+  test("a failure of another family retains its reason without naming both later alternatives", () => {
+    expect(one([prompt("q"), ...edit("e1"), ...bash("b1", "pnpm build", { exit: 1 }), ...bash("b2", alternate)])).toMatchObject({
+      status: "failing",
+      reason: "pnpm build failed (exit 1) (not cleared by the later check command's successful exit)",
+    });
+  });
+
+  test.each([
+    ["pnpm test && pnpm lint", "pnpm test + pnpm lint passed after last edit"],
+    ["pnpm test || echo 'pnpm lint'", "pnpm test passed after last edit (exit code not verified)"],
+    ["pnpm test || echo ok; pnpm lint", "pnpm test + pnpm lint passed after last edit (exit code not verified)"],
+    ["pnpm test && (echo ok || echo fallback) && pnpm lint", "pnpm test + pnpm lint passed after last edit (exit code not verified)"],
+  ])("%s keeps its existing reason", (command, reason) => {
+    expect(run(command)).toMatchObject({ status: "checked", reason });
+  });
+
+  test("Steps still show the recorded command", () => {
+    const analyzer = createAnalyzer({ detail: true });
+    for (const line of [prompt("q"), ...edit("e1"), ...bash("b1", alternate)]) analyzer.push(line);
+    analyzer.finish();
+    expect(analyzer.details()[0]!.steps.find((s) => s.check !== undefined)).toMatchObject({
+      check: { command: alternate, exitCode: 0, passed: true },
+      actions: [{ tool: "Bash", summary: alternate }],
     });
   });
 });

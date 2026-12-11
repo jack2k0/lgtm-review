@@ -585,6 +585,69 @@ describe("findMaskedFailure", () => {
   });
 });
 
+describe("passing test results under masked exits (S-58)", () => {
+  const pytestPass = "tests/test_parse.py::test_handles_state[FAILED] PASSED [100%]";
+  const vitestPass = " ✓ src/parse.test.ts > renders 2 failed jobs";
+  const tapPass = "    ok 2 - displays the word FAILED";
+
+  test.each([
+    pytestPass,
+    "tests/test_parse.py::test_handles_state[FAILED] \u001b[32mPASSED\u001b[0m [ 50%]",
+    vitestPass,
+    "✓ 2 failed jobs are displayed",
+    "✓ 2 failed, 3 passed jobs are displayed",
+    "✓ 2 failed | 3 passed jobs are displayed",
+    " \u001b[32m✓\u001b[0m renders 2 failed jobs",
+    tapPass,
+    "ok 3 - reports 2 failed attempts",
+  ])("ignores generic failure words in %s", (line) => {
+    expect(findMaskedFailure(line)).toBeNull();
+  });
+
+  test.each([
+    "FAILED tests/test_parse.py::test_handles_state - assert False",
+    "tests/test_parse.py::test_handles_state FAILED [100%]",
+    " × src/parse.test.ts > reports 2 failed jobs",
+    "not ok 2 - displays the word FAILED",
+    "2 failed, 3 passed",
+    "✓ 2 failed",
+    "✓ 2 failed, 3 passed",
+    "✓ Tests  2 failed | 3 passed",
+    "✓ Test Files  3 passed | 2 failed (5)",
+    "✓ Tests  1 skipped | 2 failed | 3 passed (6) in 4ms",
+    "✓ Tests  2 failed (5)",
+    "✓ 2 failed in 1.7s",
+    "warning: update FAILED",
+    "✓ reports exit code 1",
+    "✓ shows 2 errors",
+  ])("keeps failure evidence in %s", (line) => {
+    expect(findMaskedFailure(line)).toBe(line.trim());
+  });
+
+  test("finds a separate failure before or after a passing test result", () => {
+    const failure = "FAILED tests/test_other.py::test_crash";
+    expect(findMaskedFailure([pytestPass, vitestPass, failure, tapPass].join("\n"))).toBe(failure);
+    expect(findMaskedFailure([failure, pytestPass, vitestPass, tapPass].join("\n"))).toBe(failure);
+  });
+
+  test("recognizes a passing result split at the tail cut without losing the next genuine positive count", () => {
+    const first = "2 failed jobs";
+    const failure = "3 failed";
+    const lines = first + "\n" + failure + "\n";
+    const tail = lines + "o".repeat(4096 - lines.length);
+    const lead = " ✓ renders ";
+    expect(findMaskedFailure(tail, lead)).toBe(failure);
+    expect(findMaskedFailure(lead + tail)).toBe(failure);
+  });
+
+  test("keeps a failure signal if the start of the first line is unknown", () => {
+    const lead = "✓ " + "x".repeat(509) + " ";
+    const first = "2 failed jobs\n";
+    const tail = first + "o".repeat(4096 - first.length);
+    expect(findMaskedFailure(tail, lead)).toBe(first.trim());
+  });
+});
+
 describe("checkScope", () => {
   const rows: [string, string[] | null][] = [
     ["pnpm test", ["."]],

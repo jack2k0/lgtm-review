@@ -599,6 +599,59 @@ describe("multi-line secret in the first prompt (S-46)", () => {
   });
 });
 
+describe("visible export redaction markers (S-58)", () => {
+  test("counts body markers across repeated text and excludes metadata and omitted input", () => {
+    const source = fixtureInput("steps-mixed", false);
+    const visible = {
+      ...source.analysis.prompts[0]!,
+      text: "Keep [redacted:core] and ~. password=example_secret_123",
+      reason: "No checks ran",
+      headline: "No timing data",
+      hints: [],
+      files: [{ path: "src/a.txt", kind: "M" as const, added: 1, removed: 0, maybeIncomplete: false }],
+    };
+    const omitted = { ...visible, index: 1, text: "[redacted:omitted]", inheritedFrom: "0123456789abcdef" };
+    const input: ExportInput = {
+      analysis: {
+        ...source.analysis,
+        sessionId: "abcdef12",
+        title: "Session [redacted]",
+        branch: "main",
+        prompts: [visible, omitted],
+        warnings: [],
+      },
+      details: [],
+      diffs: new Map([[visible.index, [{
+        path: "src/a.txt",
+        kind: "M",
+        truncated: false,
+        maybeIncomplete: false,
+        hunks: [{ header: "@@ -1,0 +1 @@", lines: [{ t: "+", s: "retain [redacted:diff]" }] }],
+      }]]]),
+    };
+
+    const { html, redactions } = renderExport(input, BASE);
+    // The heading and diff contribute one each. The two prompt renderings contribute two each.
+    expect(html).toContain("(6 redaction markers shown)");
+    expect(html).toContain("<title>Review export: Session [redacted]</title>");
+    expect(html).toContain("<h1>Review export: Session [redacted]</h1>");
+    expect(html.match(/\[redacted:core\]/g)).toHaveLength(2);
+    expect(html).toContain("retain [redacted:diff]");
+    expect(html).not.toContain("[redacted:omitted]");
+    expect(html).not.toContain("example_secret_123");
+    expect(redactions).toBe(2);
+
+    const withoutDiffs = renderExport(input, { ...BASE, diffs: false });
+    expect(withoutDiffs.html).toContain("(5 redaction markers shown)");
+    expect(withoutDiffs.html).not.toContain("[redacted:diff]");
+    expect(withoutDiffs.redactions).toBe(2);
+
+    const withoutTitles = renderExport(input, { ...BASE, titles: false });
+    expect(withoutTitles.html).toContain("(1 redaction marker shown)");
+    expect(withoutTitles.redactions).toBe(0);
+  });
+});
+
 // ------------------------------------------------------------------ contrast
 
 describe("export stylesheet contrast", () => {

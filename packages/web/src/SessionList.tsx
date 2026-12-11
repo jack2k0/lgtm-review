@@ -11,7 +11,7 @@ export function SessionList({ data, show = "all", worktree }: { data: SessionsRe
     ...(worktree !== undefined ? { worktree } : {}),
   });
   if (data.sessions.length === 0) {
-    return <p className="empty">No sessions found for {data.dir}</p>;
+    return <h2 className="empty repo-summary" tabIndex={-1}>No sessions found for {data.dir}</h2>;
   }
   const total = data.sessions.length;
   const multi = hasWorktrees(data.sessions);
@@ -29,7 +29,7 @@ export function SessionList({ data, show = "all", worktree }: { data: SessionsRe
   const filtered = show === "attention" || wt !== undefined;
   return (
     <>
-      <p className="muted">{plural(n, "session")} for {data.dir} · {needText(attention.length, "session")}</p>
+      <h2 className="muted repo-summary" tabIndex={-1}>{plural(n, "session")} for {data.dir} · {needText(attention.length, "session")}</h2>
       {multi ? (
         <nav className="filters" aria-label="Filter by worktree">
           <a href={worktreeHref()} aria-current={wt === undefined ? "page" : undefined}>All worktrees</a>

@@ -12,8 +12,8 @@ function DirSection({ title, rows }: { title: string; rows: readonly GitFileEntr
       {groups.map((g) => (
         <details key={g.dir} open={open}>
           <summary>{g.dir === "(root)" ? g.dir : `${g.dir}/`} — {plural(g.items.length, "file")}</summary>
-          <div className="table-scroll">
-            <table>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label={`${title} changes in ${g.dir}`}>
+            <table aria-label={`${title} files in ${g.dir === "(root)" ? g.dir : `${g.dir}/`}`}>
               <thead>
                 <tr>
                   <th scope="col">Path</th>

@@ -1,9 +1,56 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import type { AxeResults } from "axe-core";
+import { projectDirFor } from "@lgtm/core/node";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+const axeSource = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+
+async function checkNarrow(page: Page): Promise<void> {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+}
+
+async function checkFocus(target: Locator): Promise<void> {
+  await expect(target).toBeVisible();
+  await expect(target).toBeFocused();
+  const outlined = await target.evaluate((node) => {
+    const css = getComputedStyle(node);
+    return node.matches(":focus-visible") && css.outlineStyle !== "none" && css.outlineWidth !== "0px";
+  });
+  expect(outlined).toBe(true);
+}
+
+async function tabTo(page: Page, target: Locator): Promise<void> {
+  await expect(target).toBeVisible();
+  for (let i = 0; i < 80; i++) {
+    if (await target.evaluate((node) => node === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  throw new Error("Keyboard could not reach a required control");
+}
+
+async function activate(page: Page, target: Locator): Promise<void> {
+  await tabTo(page, target);
+  await checkFocus(target);
+  await page.keyboard.press("Enter");
+}
+
+async function audit(page: Page, screen: string): Promise<void> {
+  await checkNarrow(page);
+  if (!(await page.evaluate(() => "axe" in window))) await page.evaluate(axeSource);
+  const serious = await page.evaluate(async () => {
+    const axe = (window as unknown as { axe: { run(): Promise<AxeResults> } }).axe;
+    const { violations } = await axe.run();
+    return violations.filter(({ impact }) => impact === "serious" || impact === "critical")
+      .map(({ id, impact, nodes }) => ({ id, impact, nodes: nodes.length }));
+  });
+  await test.info().attach(`axe-${screen}`, { body: JSON.stringify(serious), contentType: "application/json" });
+  expect(serious, screen).toEqual([]);
+}
 
 const cliPath = fileURLToPath(new URL("../../../packages/cli/dist/cli.js", import.meta.url));
 
@@ -13,11 +60,13 @@ test.describe("E2E browser walkthrough", () => {
   let projectsDir: string;
   let child: ChildProcess;
   let serverUrl: string;
+  let sessionFile: string;
 
   test.beforeAll(async () => {
     tmp = mkdtempSync(join(tmpdir(), "lgtm-e2e-"));
-    repoDir = join(tmp, "repo");
-    mkdirSync(repoDir, { recursive: true });
+    const checkout = join(tmp, `checkout-${"unbroken".repeat(21)}`);
+    mkdirSync(checkout, { recursive: true });
+    repoDir = realpathSync(checkout);
 
     // Initialize a git repo so git operations and branch resolution succeed
     execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
@@ -31,10 +80,11 @@ test.describe("E2E browser walkthrough", () => {
     execFileSync("git", ["add", "."], { cwd: repoDir });
     execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir });
 
+    writeFileSync(join(srcDir, "extra.js"), "export const extra = true;\n");
+
     // Synthetic Claude Code session directory
     projectsDir = join(tmp, "projects");
-    const projectName = repoDir.replace(/[/\\]+$/, "").replace(/[^a-zA-Z0-9]/g, "-");
-    const projectDir = join(projectsDir, projectName);
+    const projectDir = projectDirFor(repoDir, projectsDir);
     mkdirSync(projectDir, { recursive: true });
 
     const sessionId = "00000000-0000-4000-8000-000000000001";
@@ -177,8 +227,9 @@ test.describe("E2E browser walkthrough", () => {
       },
     ];
 
+    sessionFile = join(projectDir, `${sessionId}.jsonl`);
     writeFileSync(
-      join(projectDir, `${sessionId}.jsonl`),
+      sessionFile,
       sessionRecords.map((r) => JSON.stringify(r)).join("\n") + "\n",
     );
 
@@ -298,5 +349,166 @@ test.describe("E2E browser walkthrough", () => {
 
     // No console or page errors throughout the walk
     expect(consoleErrors).toEqual([]);
+  });
+
+  const sessionLink = (page: Page) => page.getByRole("link", { name: /Fix the add function|00000000/ });
+  const stepsLink = (page: Page) => page.getByRole("link", { name: "Steps of prompt 1" });
+
+  test("audits all seven views at 390px and restores focus along the keyboard walkthrough", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => { if (msg.type() === "error") consoleErrors.push(msg.text()); });
+    page.on("pageerror", (error) => { consoleErrors.push(error.message); });
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.goto(serverUrl);
+    await expect(sessionLink(page)).toBeVisible();
+    await expect(page.getByText(`1 session for ${repoDir}`, { exact: false })).toBeVisible();
+    await audit(page, "list");
+    await tabTo(page, sessionLink(page));
+    await page.keyboard.press("Shift+Tab");
+    await expect(sessionLink(page)).not.toBeFocused();
+    await page.keyboard.press("Tab");
+    await checkFocus(sessionLink(page));
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { level: 2 })).toContainText("Fix the add function");
+    expect(await page.locator("img[src='x']").count()).toBe(0);
+    await expect(page.locator("body")).toContainText("<img src=x onerror=alert(1)>");
+    await audit(page, "session");
+
+    await activate(page, stepsLink(page));
+    await expect(page.locator(".step, .steps").first()).toBeVisible();
+    await audit(page, "steps");
+    const file = page.getByRole("button", { name: /add\.js/ }).first();
+    await activate(page, file);
+    await expect(page.locator(".diff, .diff-body").first()).toBeVisible();
+    await audit(page, "diff");
+    await page.keyboard.press("Escape");
+    await checkFocus(page.getByRole("link", { name: /Back to session/ }));
+    await expect(page.locator(".step, .steps").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await checkFocus(stepsLink(page));
+
+    const promptMap = page.getByRole("link", { name: "Import map of prompt 1" });
+    await activate(page, promptMap);
+    await expect(page.locator(".map-scroll").first()).toBeVisible();
+    await audit(page, "map");
+    const play = page.getByRole("link", { name: /Play the change/ });
+    await activate(page, play);
+    await expect(page.getByRole("button", { name: "Done" })).toBeVisible();
+    await audit(page, "play");
+    await page.keyboard.press("Escape");
+    await checkFocus(play);
+    await page.keyboard.press("Escape");
+    await checkFocus(promptMap);
+
+    const gitLink = page.getByRole("link", { name: "Git cross-check" });
+    await activate(page, gitLink);
+    const gitTable = page.getByRole("table", { name: "Uncommitted files in src/" });
+    await expect(gitTable).toBeVisible();
+    await expect(gitTable.locator("thead th[scope=col]")).toHaveText(["Path", "Status"]);
+    await expect(gitTable.getByRole("row", { name: /src\/extra\.js/ }).getByRole("cell")).toHaveText(["src/extra.js", "??"]);
+    await audit(page, "git");
+    const gitScroll = page.getByRole("region", { name: "Uncommitted changes in src" });
+    await tabTo(page, gitScroll);
+    await checkFocus(gitScroll);
+    await page.keyboard.press("Escape");
+    await checkFocus(gitLink);
+    await page.keyboard.press("Escape");
+    await checkFocus(sessionLink(page));
+
+    const credential = new URL(serverUrl).hash.slice(3);
+    const exposed = await page.evaluate((token) => document.body.textContent?.includes(token)
+      || [...document.links].some((link) => link.href.includes(token)) || location.hash.includes(token), credential);
+    expect(exposed).toBe(false);
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("the empty list shows the full repository path without document-level scroll", async ({ page }) => {
+    const hidden = `${sessionFile}.inactive`;
+    renameSync(sessionFile, hidden);
+    try {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.goto(serverUrl);
+      await expect(page.getByText(`No sessions found for ${repoDir}`, { exact: true })).toBeVisible();
+      await checkNarrow(page);
+    } finally {
+      renameSync(hidden, sessionFile);
+    }
+  });
+
+  test("a delayed Escape return respects focus the user moved after landing", async ({ page }) => {
+    await page.goto(serverUrl);
+    await activate(page, sessionLink(page));
+    await expect(stepsLink(page)).toBeVisible();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/sessions", async (route) => {
+      await held;
+      await route.continue();
+    });
+    try {
+      await page.keyboard.press("Escape");
+      await checkFocus(page.getByRole("heading", { name: "Sessions" }));
+      await page.keyboard.press("Shift+Tab");
+      const pause = page.getByRole("button", { name: "Pause live updates" });
+      await checkFocus(pause);
+      release();
+      await expect(sessionLink(page)).toBeVisible();
+      await checkFocus(pause);
+    } finally {
+      release();
+    }
+  });
+
+  test("an invalid API response keeps return focus on the standard request alert heading", async ({ page }) => {
+    await page.goto(serverUrl);
+    await activate(page, sessionLink(page));
+    await expect(stepsLink(page)).toBeVisible();
+    await page.route("**/api/sessions", (route) => route.fulfill({ contentType: "application/json", body: "{invalid" }));
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("alert")).toHaveText("Unexpected response from the server");
+    await checkFocus(page.getByRole("heading", { name: "Sessions" }));
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
+  });
+
+  test("a render error hides raw values and permits native Enter to retry the same route", async ({ page }) => {
+    const canary = "SYNTHETIC_RENDER_ERROR_CANARY";
+    const consoleErrors: string[] = [];
+    const consoleArgs: Promise<unknown[]>[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() !== "error") return;
+      consoleErrors.push(msg.text());
+      consoleArgs.push(Promise.all(msg.args().map((arg) => arg.jsonValue())));
+    });
+    page.on("pageerror", (error) => { pageErrors.push(error.message); });
+    await page.route("**/assets/*.js", async (route) => {
+      const response = await route.fetch();
+      const js = await response.text();
+      // Make the actual Steps descendant throw during render, without a product-side hook.
+      const marker = 'className:"prompt-title"';
+      const injected = `className:(globalThis.lgtmTestThrow ? (()=>{throw new Error(${JSON.stringify(canary)})})() : "prompt-title")`;
+      await route.fulfill({ response, body: js.replace(marker, injected) });
+    });
+    await page.addInitScript(() => { Object.assign(window, { lgtmTestThrow: true }); });
+    await page.goto(serverUrl);
+    await activate(page, sessionLink(page));
+    await activate(page, stepsLink(page));
+    const failed = page.getByRole("alert").filter({ hasText: "This view could not be displayed." });
+    const retry = page.getByRole("button", { name: "Retry" });
+    await expect(failed).toBeVisible();
+    const failedRoute = new URL(page.url()).hash;
+    await activate(page, retry);
+    await expect(failed).toBeVisible();
+    expect(new URL(page.url()).hash).toBe(failedRoute);
+    await page.evaluate(() => { Object.assign(window, { lgtmTestThrow: false }); });
+    await activate(page, retry);
+    await expect(page.locator(".step, .steps").first()).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    expect(new URL(page.url()).hash).toBe(failedRoute);
+    await expect(page.locator("body")).not.toContainText(canary);
+    expect(consoleErrors.join(" ")).not.toContain(canary);
+    expect(JSON.stringify(await Promise.all(consoleArgs))).not.toContain(canary);
+    expect(pageErrors).toEqual([]);
   });
 });
