@@ -1,11 +1,23 @@
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createReadStream, appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { lstat, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { describe, expect, test, vi } from "vitest";
 import { archiveDirFor, archiveSessions, defaultArchiveRoot } from "./archive.js";
 import { discoverAllSessions, discoverRootSessions } from "./discover.js";
 import { analyzeFile } from "./read.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
+
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const timers = await importOriginal<typeof import("node:timers/promises")>();
+  return { ...timers, setTimeout: vi.fn(timers.setTimeout) };
+});
 
 function withTmp<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), "lgtm-archive-test-"));
@@ -84,6 +96,139 @@ describe("archiveSessions", () => {
       expect(r3.copied).toBe(1);
       expect(r3.unchanged).toBe(0);
       expect(readFileSync(join(archiveDir, "sess-1.jsonl"), "utf8")).toContain('"text":"next"');
+    }));
+
+  test("refuses a source shortened after stat and allows retry", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      mkdirSync(archiveDir);
+      const source = join(projectDir, "session.jsonl");
+      const destination = join(archiveDir, "session.jsonl");
+      const prior = '{"old":true}\n';
+      const complete = prior + '{"new":true}\n';
+      writeFileSync(destination, prior);
+      writeFileSync(source, complete);
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(createReadStream).mockImplementationOnce((path, options) => {
+        writeFileSync(source, "{}\n");
+        return fs.createReadStream(path, options);
+      });
+
+      const failed = await archiveSessions(projectDir, archiveDir);
+      expect(failed.copied).toBe(0);
+      expect(failed.bytes).toBe(0);
+      expect(failed.warnings).toEqual([expect.stringContaining("source shortened during copy")]);
+      expect(readFileSync(destination, "utf8")).toBe(prior);
+      expect(readdirSync(archiveDir)).toEqual(["session.jsonl"]);
+
+      writeFileSync(source, complete);
+      const retried = await archiveSessions(projectDir, archiveDir);
+      expect(retried.copied).toBe(1);
+      expect(retried.bytes).toBe(Buffer.byteLength(complete));
+      expect(readFileSync(destination, "utf8")).toBe(complete);
+    }));
+
+  test("archives the observed length when the source grows and picks up appended bytes on retry", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      const source = join(projectDir, "session.jsonl");
+      const destination = join(archiveDir, "session.jsonl");
+      const start = '{"first":true}\n';
+      const appended = '{"second":true}\n';
+      writeFileSync(source, start);
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(createReadStream).mockImplementationOnce((path, options) => {
+        appendFileSync(source, appended);
+        return fs.createReadStream(path, options);
+      });
+
+      const first = await archiveSessions(projectDir, archiveDir);
+      expect(first.bytes).toBe(Buffer.byteLength(start));
+      expect(readFileSync(destination, "utf8")).toBe(start);
+      const retry = await archiveSessions(projectDir, archiveDir);
+      expect(retry.bytes).toBe(Buffer.byteLength(start + appended));
+      expect(readFileSync(destination, "utf8")).toBe(start + appended);
+    }));
+
+  test("a short writer finishing last preserves the longer concurrent copy", () =>
+    withTmp(async (dir) => {
+      const shortDir = join(dir, "short");
+      const longDir = join(dir, "long");
+      const archiveDir = join(dir, "archive");
+      for (const path of [shortDir, longDir]) mkdirSync(path);
+      const name = "session.jsonl";
+      const head = '{"old":true}\n';
+      const full = head + '{"new":true}\n';
+      writeFileSync(join(shortDir, name), head);
+      writeFileSync(join(longDir, name), full);
+
+      const paused = new PassThrough();
+      const copying = new Promise<void>((resolve) => {
+        vi.mocked(createReadStream).mockImplementationOnce(() => {
+          resolve();
+          return paused as unknown as ReturnType<typeof createReadStream>;
+        });
+      });
+      const shorter = archiveSessions(shortDir, archiveDir);
+      await Promise.race([copying, shorter]);
+      try {
+        const longer = await archiveSessions(longDir, archiveDir);
+        expect(longer.copied).toBe(1);
+        expect(longer.bytes).toBe(Buffer.byteLength(full));
+      } finally {
+        paused.end(head);
+      }
+      const result = await shorter;
+      expect(result.copied).toBe(0);
+      expect(result.bytes).toBe(0);
+      expect(readFileSync(join(archiveDir, name), "utf8")).toBe(full);
+      expect(readdirSync(archiveDir)).toEqual([name]);
+    }));
+
+  test("a held publication lock preserves the archive, cleans up and allows retry", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      mkdirSync(archiveDir);
+      const name = "session.jsonl";
+      const destination = join(archiveDir, name);
+      const lockName = `${name}.publish-lock`;
+      const lock = join(archiveDir, lockName);
+      const prior = '{"old":true}\n';
+      const complete = prior + '{"new":true}\n';
+      writeFileSync(destination, prior);
+      writeFileSync(join(projectDir, name), complete);
+      mkdirSync(lock);
+
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(delay).mockImplementation(async () => { now += 1_000; });
+      try {
+        const blocked = await archiveSessions(projectDir, archiveDir);
+        expect(blocked.copied).toBe(0);
+        expect(blocked.bytes).toBe(0);
+        expect(delay).toHaveBeenCalled();
+        expect(blocked.warnings).toEqual([expect.stringContaining("archive publication lock is busy")]);
+        expect(readFileSync(destination, "utf8")).toBe(prior);
+        expect(readdirSync(archiveDir).sort()).toEqual([name, lockName].sort());
+        expect((await lstat(lock)).isDirectory()).toBe(true);
+      } finally {
+        clock.mockRestore();
+        vi.mocked(delay).mockReset();
+      }
+
+      rmdirSync(lock);
+      const retried = await archiveSessions(projectDir, archiveDir);
+      expect(retried.copied).toBe(1);
+      expect(retried.bytes).toBe(Buffer.byteLength(complete));
+      expect(retried.warnings).toEqual([]);
+      expect(readFileSync(destination, "utf8")).toBe(complete);
+      expect(readdirSync(archiveDir)).toEqual([name]);
     }));
 
   test("skips symlinks with warnings", () =>

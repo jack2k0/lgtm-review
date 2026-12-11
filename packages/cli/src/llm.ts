@@ -92,13 +92,17 @@ export function resolveTitleCacheDir(cacheDir: string, projectsDir: string, arch
   if (st?.isSymbolicLink()) return { error: `cache dir ${cacheDir} is a symlink` };
   if (st !== undefined && !st.isDirectory()) return { error: `cache dir ${cacheDir} is not a directory` };
 
-  const cache = realResolve(cacheDir);
-  for (const d of repoDirs) {
-    if (isInside(cache, realResolve(d))) return { error: `cache dir ${cacheDir} is inside the repository ${d}` };
+  try {
+    const cache = realResolve(cacheDir);
+    for (const d of repoDirs) {
+      if (isInside(cache, realResolve(d))) return { error: `cache dir ${cacheDir} is inside the repository ${d}` };
+    }
+    if (isInside(cache, realResolve(projectsDir))) return { error: `cache dir ${cacheDir} is inside the Claude Code projects dir ${projectsDir}` };
+    if (isInside(cache, realResolve(archiveDir))) return { error: `cache dir ${cacheDir} is inside the archive dir ${archiveDir}` };
+    return { dir: cache };
+  } catch (err) {
+    return { error: `cache dir ${cacheDir} cannot be checked (${(err as NodeJS.ErrnoException).code ?? "error"})` };
   }
-  if (isInside(cache, realResolve(projectsDir))) return { error: `cache dir ${cacheDir} is inside the Claude Code projects dir ${projectsDir}` };
-  if (isInside(cache, realResolve(archiveDir))) return { error: `cache dir ${cacheDir} is inside the archive dir ${archiveDir}` };
-  return { dir: cache };
 }
 
 /** Shown after three transport failures. Never includes a response body. */
@@ -154,7 +158,10 @@ export interface TitlerOptions {
   /** Chat-completions URL from `parseLlmUrl` (http, canonical loopback host). */
   endpoint: URL;
   model: string;
-  cacheDir: string;
+  /** Null keeps generated titles in memory for the run and disables disk caching. */
+  cacheDir: string | null;
+  /** Directories the cache must never sit in (repositories, projects dir, archive root); checked on the real path before every use. */
+  forbiddenDirs?: readonly string[];
   /** Defaults to 60s. */
   timeoutMs?: number;
   /** Defaults to 500. */
@@ -298,7 +305,8 @@ function fileInRoot(root: string, key: string): string | null {
 export function createTitler(opts: TitlerOptions): Titler {
   const endpoint = opts.endpoint;
   const model = opts.model;
-  const cacheDir = resolve(opts.cacheDir);
+  const cacheDir = opts.cacheDir === null ? null : resolve(opts.cacheDir);
+  const forbiddenDirs = opts.forbiddenDirs ?? [];
   const timeoutMs = opts.timeoutMs ?? TITLE_TIMEOUT_MS;
   const maxRequests = opts.maxRequests ?? TITLE_REQUEST_CAP;
 
@@ -348,7 +356,25 @@ export function createTitler(opts: TitlerOptions): Titler {
     if (!stopped) consecutive = 0;
   }
 
+  let warnedForbidden = false;
+  /** True when `p` (resolved through symlinks, a missing tail kept) lies in a forbidden root, or cannot be checked. */
+  function forbidden(p: string): boolean {
+    let bad = false;
+    try {
+      const real = realResolve(p);
+      bad = forbiddenDirs.some((d) => isInside(real, realResolve(d)));
+    } catch {
+      bad = true;
+    }
+    if (bad && !warnedForbidden) {
+      warnedForbidden = true;
+      console.error(`warning: title cache dir ${cacheDir} is inside a repository, projects or archive dir, or cannot be checked; titles are not cached`);
+    }
+    return bad;
+  }
+
   async function cacheRoot(create: boolean): Promise<string | null> {
+    if (cacheDir === null || forbidden(cacheDir)) return null;
     try {
       const st = await lstat(cacheDir);
       if (st.isSymbolicLink() || !st.isDirectory()) return null;
@@ -357,7 +383,8 @@ export function createTitler(opts: TitlerOptions): Titler {
       try {
         // chmod only the directories this call creates. A pre-existing cache dir keeps its mode.
         const created = await dirsToCreate(cacheDir);
-        if (created === null) return null;
+        // Re-resolve the nearest existing ancestor after the asynchronous directory checks.
+        if (created === null || forbidden(cacheDir)) return null;
         await mkdir(cacheDir, { recursive: true, mode: 0o700 });
         for (const dir of created) await chmod(dir, 0o700);
       } catch {
@@ -371,7 +398,8 @@ export function createTitler(opts: TitlerOptions): Titler {
       }
     }
     try {
-      return await realpath(cacheDir);
+      const real = await realpath(cacheDir);
+      return forbidden(real) ? null : real;
     } catch {
       return null;
     }

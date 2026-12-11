@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -15,7 +15,7 @@ import type { Analysis } from "@lgtm/core";
 import { osUsernames, runExport } from "./export.js";
 import { formatText, redactAnalysis, sortSessions } from "./format.js";
 import { formatSummary } from "./summary.js";
-import { createTitler, defaultTitleCacheDir, parseLlmUrl, resolveTitleCacheDir } from "./llm.js";
+import { createTitler, defaultTitleCacheDir, parseLlmUrl, resolveTitleCacheDir, type TitlerOptions } from "./llm.js";
 import { createLauncher, openBrowser, type Launcher } from "./open.js";
 import { isInside, realResolve, repoDirOpts } from "./paths.js";
 import { startServer } from "./server.js";
@@ -27,10 +27,14 @@ const VERSION = __LGTM_VERSION__;
 
 /** Error text when the archive dir would overlap a repository checkout or the Claude Code projects dir; else null. */
 function unsafeArchiveDir(archiveDir: string, projectsDir: string, repoDirs: readonly string[]): string | null {
-  const arch = realResolve(archiveDir);
-  if (isInside(arch, realResolve(projectsDir))) return `archive dir ${archiveDir} is inside the Claude Code projects dir ${projectsDir}`;
-  for (const d of repoDirs) {
-    if (isInside(arch, realResolve(d))) return `archive dir ${archiveDir} is inside the repository ${d}`;
+  try {
+    const arch = realResolve(archiveDir);
+    if (isInside(arch, realResolve(projectsDir))) return `archive dir ${archiveDir} is inside the Claude Code projects dir ${projectsDir}`;
+    for (const d of repoDirs) {
+      if (isInside(arch, realResolve(d))) return `archive dir ${archiveDir} is inside the repository ${d}`;
+    }
+  } catch (err) {
+    return `cannot check archive dir ${archiveDir} (${(err as NodeJS.ErrnoException).code ?? "error"}); refusing it`;
   }
   return null;
 }
@@ -83,10 +87,10 @@ async function serve(
   roots: SessionRoot[],
   port: number,
   noOpen: boolean,
-  llm?: { endpoint: URL; model: string; cacheDir: string },
+  llm?: TitlerOptions,
 ): Promise<number> {
   const webRoot = join(dirname(fileURLToPath(import.meta.url)), "web");
-  const titler = llm === undefined ? undefined : createTitler({ endpoint: llm.endpoint, model: llm.model, cacheDir: llm.cacheDir });
+  const titler = llm === undefined ? undefined : createTitler(llm);
   let running;
   try {
     running = await startServer({
@@ -107,7 +111,7 @@ async function serve(
   process.stdout.write(`${running.url}\n`);
   console.error("lgtm-review: serving on 127.0.0.1 only; press Ctrl+C to stop");
   if (llm !== undefined) {
-    console.error(`LLM titles: condensed, redacted prompt actions go to ${llm.endpoint.href} (model ${llm.model}); cache ${llm.cacheDir}`);
+    console.error(`LLM titles: condensed, redacted prompt actions go to ${llm.endpoint.href} (model ${llm.model}); cache ${llm.cacheDir ?? "disabled"}`);
   }
   let launcher: Launcher | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -347,9 +351,42 @@ export function parseCli(argv: string[] = process.argv.slice(2)): ParsedCli {
   return { values, port, llmEndpoint };
 }
 
+function protectedRepoDirs(roots: readonly SessionRoot[]): { dirs: string[]; error?: string } {
+  const dirs = roots.map((r) => r.dir);
+  const first = dirs[0];
+  if (first === undefined) return { dirs };
+
+  try {
+    let dir = realResolve(first);
+    for (;;) {
+      // The marker's location identifies the physical checkout, even when its Git metadata is elsewhere.
+      const marker = lstatSync(join(dir, ".git"), { throwIfNoEntry: false });
+      if (marker !== undefined) {
+        if (!marker.isDirectory() && !marker.isFile() && !marker.isSymbolicLink()) {
+          throw new Error("unexpected .git entry type");
+        }
+        if (!dirs.includes(dir)) dirs.push(dir);
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    return { dirs };
+  } catch (err) {
+    const reason = err instanceof Error ? (err as NodeJS.ErrnoException).code ?? err.message : "error";
+    return { dirs, error: `cannot check checkout boundary for ${first} (${reason})` };
+  }
+}
+
 export async function runArchive(roots: readonly SessionRoot[], projectsDir: string): Promise<number> {
+  const { dirs, error } = protectedRepoDirs(roots);
+  if (error !== undefined) {
+    console.error(`lgtm-review: ${error}; refusing archive`);
+    return 1;
+  }
   for (const root of roots) {
-    const bad = unsafeArchiveDir(root.archiveDir!, projectsDir, roots.map((r) => r.dir));
+    const bad = unsafeArchiveDir(root.archiveDir!, projectsDir, dirs);
     if (bad !== null) {
       console.error(`lgtm-review: ${bad}; choose another --archive-dir`);
       return 1;
@@ -417,14 +454,21 @@ async function main(): Promise<number> {
   const projectDir = roots[0]!.projectDir;
   const archiveDir = roots[0]!.archiveDir!;
 
-  let llm: { endpoint: URL; model: string; cacheDir: string } | undefined;
+  let llm: TitlerOptions | undefined;
   if (llmEndpoint !== undefined) {
-    const resolved = resolveTitleCacheDir(values["llm-cache-dir"] ?? defaultTitleCacheDir(), projectsDir, archiveRoot, roots.map((r) => r.dir));
+    const { dirs, error } = protectedRepoDirs(roots);
+    const resolved = error === undefined
+      ? resolveTitleCacheDir(values["llm-cache-dir"] ?? defaultTitleCacheDir(), projectsDir, archiveRoot, dirs)
+      : { error };
     if ("error" in resolved) {
-      console.error(`lgtm-review: ${resolved.error}; choose another --llm-cache-dir`);
-      return 1;
+      console.error(`warning: ${resolved.error}; title cache disabled`);
     }
-    llm = { endpoint: llmEndpoint, model: values["llm-model"]!, cacheDir: resolved.dir };
+    llm = {
+      endpoint: llmEndpoint,
+      model: values["llm-model"]!,
+      cacheDir: "dir" in resolved ? resolved.dir : null,
+      forbiddenDirs: [...dirs, projectsDir, archiveRoot],
+    };
   }
 
   if (values.archive) return runArchive(roots, projectsDir);

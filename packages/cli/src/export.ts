@@ -1,12 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { chmod, link, lstat, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { realpath as realpathCb } from "node:fs";
+import { chmod, link, lstat, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { userInfo } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import { basename, dirname, join, resolve } from "node:path";
 import { markInherited } from "@lgtm/core";
 import type { Analyzer, FileDiff, RepoScripts, SessionAnalysis } from "@lgtm/core";
 import { analyzeFile, analyzeFileDetail, discoverRootSessions, loadRepoScripts, projectDirFor, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { renderExport, type ExportInput } from "./export-html.js";
-import { repoDirOpts } from "./paths.js";
+import { isInside, repoDirOpts } from "./paths.js";
+
+/** Native realpath: a case-different spelling on a case-insensitive filesystem resolves to the canonical one. */
+const realpath = promisify(realpathCb.native);
 
 /** Total diff text (characters) put into one export; further diffs are left out. */
 export const EXPORT_DIFF_CHARS_MAX = 5 * 1024 * 1024;
@@ -100,12 +105,6 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** True when `path` is `dir` itself or sits below it (both absolute); a child named `..foo` still sits below it. */
-function insideDir(path: string, dir: string): boolean {
-  const rel = relative(dir, path);
-  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
-}
-
 /**
  * The place a write to `path` would land at: the real path of the closest existing ancestor (symlinked directories
  * in the parent chain are followed) with the missing names joined on lexically. An existing `path` resolves to its
@@ -129,8 +128,8 @@ async function resolveTarget(path: string): Promise<string> {
 async function writeAtomic(target: string, data: string, force: boolean): Promise<void> {
   const tmp = join(dirname(target), `.${basename(target)}.${randomBytes(6).toString("hex")}.tmp`);
   try {
-    await writeFile(tmp, data, { encoding: "utf8", mode: 0o644, flag: "wx" });
-    await chmod(tmp, 0o644);
+    await writeFile(tmp, data, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await chmod(tmp, 0o600);
     if (force) await rename(tmp, target);
     else await link(tmp, target);
   } finally {
@@ -166,13 +165,16 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
   }
   const file = pool[0]!;
   const out = resolve(cmd.out ?? `lgtm-review-${file.id.slice(0, 8)}.html`);
+  let target: string;
   try {
     // `--out` must never land on the session log being read, or inside session storage, with or without --force
     // (it would destroy the log or pollute session storage). Symlinks in the parent chain are resolved before
     // comparing. Storage is the projects dir plus every root's project dir and archive dir (other worktrees have
     // their own of both), so all of them are checked.
-    const target = await resolveTarget(out);
-    if (target === (await resolveTarget(file.path))) {
+    // Atomic replacement acts on the final directory entry. Check its resolved referent too.
+    target = join(await resolveTarget(dirname(out)), basename(out));
+    const referent = await resolveTarget(target);
+    if (referent === (await resolveTarget(file.path))) {
       console.error(`lgtm-review: --out ${out} is the session log ${file.path} that is being read; refusing to overwrite it; choose another --out`);
       return 1;
     }
@@ -184,8 +186,9 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
     }
     for (const [dir, what] of storage) {
       const real = await resolveTarget(dir);
-      if (insideDir(target, real)) {
-        console.error(`lgtm-review: --out ${out} resolves to ${target}, inside ${real} (${what}); refusing to write there; choose another --out`);
+      const protectedPath = isInside(target, real) ? target : referent;
+      if (isInside(protectedPath, real)) {
+        console.error(`lgtm-review: --out ${out} resolves to ${protectedPath}, inside ${real} (${what}); refusing to write there; choose another --out`);
         return 1;
       }
     }
@@ -194,7 +197,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
     return 1;
   }
   try {
-    if (!cmd.force && (await exists(out))) {
+    if (!cmd.force && (await exists(target))) {
       console.error(`lgtm-review: ${out} already exists; use --force to overwrite or --out to choose another file`);
       return 1;
     }
@@ -256,7 +259,7 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
   }
 
   try {
-    await writeAtomic(out, result.html, cmd.force);
+    await writeAtomic(target, result.html, cmd.force);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "EEXIST") console.error(`lgtm-review: ${out} already exists; use --force to overwrite or --out to choose another file`);
     else console.error(`lgtm-review: cannot write ${out}: ${err instanceof Error ? err.message : err}`);

@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { constants, createReadStream, existsSync, readdirSync } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, rename, unlink, utimes } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, rename, rmdir, unlink, utimes } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 export interface ArchiveResult {
   copied: number;
@@ -44,6 +45,21 @@ export function archiveDirFor(projectDir: string, archiveRoot: string): string {
     }
   }
   return join(archiveRoot, base);
+}
+
+/** Hold the cross-process lock only while comparing and publishing an already complete copy. */
+async function acquireDestinationLock(lockPath: string): Promise<void> {
+  const end = performance.now() + 2000;
+  for (;;) {
+    try {
+      await mkdir(lockPath, { mode: 0o700 });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (performance.now() >= end) throw new Error(`archive publication lock is busy: ${lockPath}`, { cause: error });
+      await delay(20);
+    }
+  }
 }
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
@@ -99,17 +115,19 @@ export async function archiveSessions(projectDir: string, archiveDir: string): P
     for (const part of parts) {
       cur = join(cur, part);
       try {
+        try {
+          await mkdir(cur, { mode: 0o700 });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
         const st = await lstat(cur);
         if (st.isSymbolicLink() || !st.isDirectory()) {
           result.warnings.push(`${relDesc}: archive path ${cur} is ${st.isSymbolicLink() ? "a symlink" : "not a directory"}, skipped`);
           return false;
         }
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-          result.warnings.push(`${relDesc}: archive path ${cur} unreadable (${err instanceof Error ? err.message : String(err)})`);
-          return false;
-        }
-        await mkdir(cur, { mode: 0o700 });
+        result.warnings.push(`${relDesc}: archive path ${cur} unreadable (${err instanceof Error ? err.message : String(err)})`);
+        return false;
       }
       if (process.platform !== "win32") {
         await chmod(cur, 0o700).catch(() => undefined);
@@ -140,42 +158,68 @@ export async function archiveSessions(projectDir: string, archiveDir: string): P
       return false;
     }
 
-    try {
-      const destSt = await lstat(destPath);
-      if (destSt.isSymbolicLink() || !destSt.isFile()) {
-        result.warnings.push(`${relDesc}: archive copy is ${destSt.isSymbolicLink() ? "a symlink" : "not a regular file"}, skipped`);
-        return false;
-      }
-      // Logs are append-only: a larger archived copy is never replaced by a truncated or older source
-      if (destSt.size > srcSt.size) {
-        result.warnings.push(`${relDesc}: archive copy is larger than the source, kept`);
-        return true;
-      }
-      // Skip when dest exists with the same size and dest mtime is at least src mtime - 1000ms
-      if (destSt.size === srcSt.size && destSt.mtimeMs >= srcSt.mtimeMs - 1000) {
-        result.unchanged++;
-        return true;
-      }
-    } catch {
-      // Dest does not exist or cannot be stated; proceed with copying
-    }
-
     if (!(await ensureDestDir(dirname(destPath), relDesc))) return false;
 
     const tmpPath = `${destPath}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    const lockPath = `${destPath}.publish-lock`;
+    let temporaryCreated = false;
+
+    // Compare under the same lock as publication. The optimistic check avoids copying unchanged logs.
+    async function compareDestination(size: number, mtimeMs: number): Promise<"write" | "keep" | "refuse"> {
+      let destSt;
+      try {
+        destSt = await lstat(destPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return "write";
+        throw err;
+      }
+      if (!destSt.isFile()) {
+        result.warnings.push(`${relDesc}: archive copy is ${destSt.isSymbolicLink() ? "a symlink" : "not a regular file"}, skipped`);
+        return "refuse";
+      }
+      if (destSt.size > size) {
+        result.warnings.push(`${relDesc}: archive copy is larger than the source, kept`);
+        return "keep";
+      }
+      if (destSt.size === size && destSt.mtimeMs >= mtimeMs - 1000) {
+        result.unchanged++;
+        return "keep";
+      }
+      return "write";
+    }
+
     try {
+      const current = await compareDestination(srcSt.size, srcSt.mtimeMs);
+      if (current !== "write") return current === "keep";
+
       const fh = await open(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-      await pipeline(createReadStream(srcPath), fh.createWriteStream());
-      await rename(tmpPath, destPath);
-      await utimes(destPath, new Date(srcSt.atimeMs), new Date(srcSt.mtimeMs));
-      result.copied++;
-      result.bytes += srcSt.size;
-      return true;
+      temporaryCreated = true;
+      await pipeline(createReadStream(srcPath, { end: srcSt.size - 1 }), fh.createWriteStream());
+      const copy = await lstat(tmpPath);
+      if (copy.size < srcSt.size) {
+        throw new Error(`source shortened during copy (copied ${copy.size} of ${srcSt.size} bytes)`);
+      }
+      await utimes(tmpPath, new Date(srcSt.atimeMs), new Date(srcSt.mtimeMs));
+
+      await acquireDestinationLock(lockPath);
+      try {
+        const latest = await compareDestination(copy.size, srcSt.mtimeMs);
+        if (latest !== "write") return latest === "keep";
+        await rename(tmpPath, destPath);
+        temporaryCreated = false;
+        result.copied++;
+        result.bytes += copy.size;
+        return true;
+      } finally {
+        await rmdir(lockPath).catch((err: Error) => {
+          result.warnings.push(`${relDesc}: cannot release archive publication lock (${err.message})`);
+        });
+      }
     } catch (err) {
       result.warnings.push(`failed to archive ${relDesc}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     } finally {
-      await unlink(tmpPath).catch(() => undefined);
+      if (temporaryCreated) await unlink(tmpPath).catch(() => undefined);
     }
   }
 

@@ -1,7 +1,7 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingHttpHeaders, type ServerResponse } from "node:http";
+import { createServer, get, type IncomingHttpHeaders, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ import {
   type TitleSource,
   type Titler,
 } from "./llm.js";
+import * as paths from "./paths.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "../dist/cli.js");
@@ -32,6 +33,57 @@ function run(args: string[], env: Record<string, string> = {}) {
     timeout: 8000,
     env: { ...process.env, CI: "1", ...env },
   });
+}
+
+async function runTitleServer(args: string[], home: string, env: Record<string, string> = {}) {
+  const child = spawn("node", [cli, "--no-open", "--port", "0", ...args], { env: { ...process.env, CI: "1", HOME: home, ...env } });
+  let stdout = "";
+  let stderr = "";
+  const exited = new Promise<number | null>((resolve) => child.once("close", resolve));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let checking = false;
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`no startup line\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 8000);
+      const onError = (error: Error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      const ready = () => {
+        if (!/LLM titles:.*\n/.test(stderr) || !/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/m.test(stdout)) return;
+        if (checking) return;
+        checking = true;
+        // The server installs its shutdown handlers between announcing the URL and handling requests.
+        const request = get(new URL(stdout.trim()), (response) => {
+          response.resume();
+          response.once("error", onError);
+          response.once("end", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        request.once("error", onError);
+      };
+      child.stdout.on("data", (d) => {
+        stdout += d;
+        ready();
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d;
+        ready();
+      });
+      void exited.then((code) => {
+        clearTimeout(timer);
+        reject(new Error(`exited ${code}\nstdout=${stdout}\nstderr=${stderr}`));
+      });
+    });
+  } finally {
+    child.kill("SIGINT");
+    await exited;
+  }
+  return { stdout, stderr, status: await exited };
 }
 
 describe("parseLlmUrl", () => {
@@ -170,10 +222,10 @@ describe("CLI llm flags", () => {
     for (const t of temps.splice(0)) rmSync(t, { recursive: true, force: true });
   });
 
-  function layout(): { repo: string; projects: string; archive: string; cache: string; home: string } {
+  function layout(repoName = "repo"): { repo: string; projects: string; archive: string; cache: string; home: string } {
     const tmp = mkdtempSync(join(tmpdir(), "lgtm-llm-cli-"));
     temps.push(tmp);
-    const repo = join(tmp, "repo");
+    const repo = join(tmp, repoName);
     const projects = join(tmp, "projects");
     const archive = join(tmp, "archive");
     const home = join(tmp, "home");
@@ -263,49 +315,103 @@ describe("CLI llm flags", () => {
     expect(r.stdout).toBe("");
   });
 
-  test("cache dir inside the repo, projects dir, archive dir, or a symlink exits 1 and is not created", () => {
+  test("cache dir inside the repo, projects dir, archive dir, or a symlink is refused with a warning and server startup continues", async () => {
     const { repo, projects, archive, home } = layout();
-    const base = ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-open", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive];
+    const base = ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive];
 
     const insideRepo = join(repo, "nested", "titles");
-    let r = run([...base, "--llm-cache-dir", insideRepo], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("inside the repository");
-    expect(existsSync(join(repo, "nested"))).toBe(false);
-
-    r = run([...base, "--llm-cache-dir", join(projects, "titles")], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("projects dir");
-
-    r = run([...base, "--llm-cache-dir", join(archive, "titles")], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("archive dir");
-
+    const insideProjects = join(projects, "titles");
+    const insideArchive = join(archive, "titles");
     const outside = join(home, "outside");
     mkdirSync(outside);
     const link = join(home, "link");
     symlinkSync(outside, link);
-    r = run([...base, "--llm-cache-dir", link], { HOME: home });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toContain("symlink");
+
+    for (const [cache, reason] of [[insideRepo, "inside the repository"], [insideProjects, "projects dir"], [insideArchive, "archive dir"], [link, "symlink"]] as const) {
+      const r = await runTitleServer([...base, "--llm-cache-dir", cache], home);
+      expect(r.status).toBe(0);
+      expect(r.stderr).toMatch(/^warning: .*title cache disabled$/m);
+      expect(r.stderr).toContain(reason);
+      expect(r.stderr).toMatch(/^LLM titles: .*; cache disabled$/m);
+    }
+    expect(existsSync(join(repo, "nested"))).toBe(false);
+    expect(existsSync(insideProjects)).toBe(false);
+    expect(existsSync(insideArchive)).toBe(false);
+    expect(readdirSync(outside)).toEqual([]);
     expect(existsSync(join(home, ".lgtm-review", "cache", "titles"))).toBe(false);
+  });
+
+  test("cache in the checkout is refused when --dir is a subdirectory", async () => {
+    const { repo, projects, archive, home } = layout();
+    const subdir = join(repo, "sub");
+    const cache = join(repo, "cache");
+    mkdirSync(subdir);
+    execFileSync("git", ["init", "-q", repo]);
+    const result = await runTitleServer(
+      ["--llm-url", "http://127.0.0.1:9", "--llm-model", "test", "--no-worktrees", "--dir", subdir, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", cache],
+      home,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stderr).toMatch(/^warning: .*inside the repository.*title cache disabled$/m);
+    expect(existsSync(cache)).toBe(false);
+  });
+
+  test.each([
+    { checkoutName: "repo ", redirected: false, isCheckout: true },
+    { checkoutName: "repo", redirected: true, isCheckout: true },
+    { checkoutName: "repo", redirected: true, isCheckout: false },
+  ].filter(({ redirected }) => redirected || process.platform !== "win32"))(
+    "cache is refused with selected root $checkoutName, Git redirect $redirected and checkout $isCheckout",
+    async ({ checkoutName, redirected, isCheckout }) => {
+      const { repo, projects, archive, home } = layout(checkoutName);
+      const selected = isCheckout ? join(repo, "sub") : repo;
+      const cache = join(repo, "cache");
+      if (isCheckout) {
+        mkdirSync(selected);
+        execFileSync("git", ["init", "-q", repo]);
+      }
+
+      const env: Record<string, string> = {};
+      if (redirected) {
+        const other = join(dirname(repo), "other");
+        execFileSync("git", ["init", "-q", other]);
+        env.GIT_DIR = join(other, ".git");
+        env.GIT_WORK_TREE = other;
+      }
+      const result = await runTitleServer(
+        ["--llm-url", "http://127.0.0.1:9", "--llm-model", "test", "--no-worktrees", "--dir", selected, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", cache],
+        home,
+        env,
+      );
+      expect(result.status).toBe(0);
+      expect(result.stderr).toMatch(/^warning: .*inside the repository.*title cache disabled$/m);
+      expect(existsSync(cache)).toBe(false);
+    },
+  );
+
+  test("cache is disabled when checkout marker inspection fails", async () => {
+    const { repo, projects, archive, cache, home } = layout();
+    const selected = join(repo, "file");
+    writeFileSync(selected, "");
+    const result = await runTitleServer(
+      ["--llm-url", "http://127.0.0.1:9", "--llm-model", "test", "--no-worktrees", "--dir", selected, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", cache],
+      home,
+    );
+    expect(result.status).toBe(0);
+    expect(result.stderr).toMatch(/^warning: .*cannot check checkout boundary.*title cache disabled$/m);
+    expect(existsSync(cache)).toBe(false);
   });
 
   test("server mode prints one startup line with the canonical endpoint and does not create the cache", async () => {
     const { repo, projects, archive, cache, home } = layout();
-    const child = spawn(
-      "node",
+    const { stdout, stderr } = await runTitleServer(
       [
-        cli,
         "--llm-url",
         "http://localhost:11434/v1",
         "--llm-model",
         "qwen3:4b",
         "--llm-cache-dir",
         cache,
-        "--no-open",
-        "--port",
-        "0",
         "--no-worktrees",
         "--dir",
         repo,
@@ -314,54 +420,15 @@ describe("CLI llm flags", () => {
         "--archive-dir",
         archive,
       ],
-      { env: { ...process.env, CI: "1", HOME: home } },
+      home,
     );
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const exited = new Promise<number | null>((r) => child.on("exit", (c) => r(c)));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          child.kill("SIGKILL");
-          reject(new Error(`no startup line\nstdout=${stdout}\nstderr=${stderr}`));
-        }, 8000);
-        const ready = () => {
-          if (settled) return;
-          if (!/LLM titles:/.test(stderr)) return;
-          if (!/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/m.test(stdout)) return;
-          settled = true;
-          clearTimeout(timer);
-          resolve();
-        };
-        child.stdout.on("data", (d) => {
-          stdout += d;
-          ready();
-        });
-        child.stderr.on("data", (d) => {
-          stderr += d;
-          ready();
-        });
-        child.on("exit", (code) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`exited ${code}\nstdout=${stdout}\nstderr=${stderr}`));
-        });
-      });
-      const line = stderr.split("\n").find((l) => l.startsWith("LLM titles:"));
-      expect(line).toBe(
-        `LLM titles: condensed, redacted prompt actions go to http://127.0.0.1:11434/v1/chat/completions (model qwen3:4b); cache ${join(realpathSync(dirname(cache)), "titles")}`,
-      );
-      expect(stdout.trim().split("\n")).toHaveLength(1);
-      expect(existsSync(cache)).toBe(false);
-      expect(existsSync(join(home, ".lgtm-review", "cache", "titles"))).toBe(false);
-    } finally {
-      child.kill("SIGINT");
-      await exited;
-    }
+    const line = stderr.split("\n").find((l) => l.startsWith("LLM titles:"));
+    expect(line).toBe(
+      `LLM titles: condensed, redacted prompt actions go to http://127.0.0.1:11434/v1/chat/completions (model qwen3:4b); cache ${join(realpathSync(dirname(cache)), "titles")}`,
+    );
+    expect(stdout.trim().split("\n")).toHaveLength(1);
+    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(join(home, ".lgtm-review", "cache", "titles"))).toBe(false);
   });
 
   test("without the flags, list mode does not create the cache dir or print the startup line", () => {
@@ -495,6 +562,20 @@ describe("createTitler", () => {
     expect(TITLE_TIMEOUT_MS).toBe(60_000);
     expect(TITLE_BODY_CAP).toBe(64 * 1024);
     expect(TITLE_FAILURE_LIMIT).toBe(3);
+  });
+
+  test("disabled disk caching still generates and reuses a title in memory", async () => {
+    const model = await fake();
+    const t = createTitler({ endpoint: mustUrl(`http://127.0.0.1:${model.port}/v1`), model: "qwen3:4b", cacheDir: null, timeoutMs: 2000 });
+    const source = load("Fix the add function");
+    t.enqueue("first", "1", [0], source);
+    await t.settled();
+    t.enqueue("second", "1", [0], source);
+    await t.settled();
+
+    expect(t.view("first").titles["0"]).toBe("Shipped the parser");
+    expect(t.view("second").titles["0"]).toBe("Shipped the parser");
+    expect(model.hits).toHaveLength(1);
   });
 
   test("posts titleRequestBody, sanitises the title, and reuses a 0600 cache file", async () => {
@@ -1097,5 +1178,125 @@ describe("createTitler", () => {
     expect(t.view("s").titles["0"]).toBe("Shipped the parser");
     expect(readdirSync(real)).toEqual([]);
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+});
+
+describe("title cache dir inside forbidden roots", () => {
+  const temps: string[] = [];
+  const closers: Array<() => Promise<void>> = [];
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const c of closers.splice(0)) await c();
+    for (const t of temps.splice(0)) rmSync(t, { recursive: true, force: true });
+  });
+  function scratch(): string {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-cache-forbid-")));
+    temps.push(d);
+    return d;
+  }
+
+  test("resolveTitleCacheDir refuses <repo>/..cache", () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    mkdirSync(repo);
+    const got = resolveTitleCacheDir(join(repo, "..cache"), join(tmp, "p"), join(tmp, "a"), [repo]);
+    expect(got).toEqual({ error: expect.stringContaining("inside the repository") });
+  });
+
+  test("resolveTitleCacheDir refuses (does not throw) when the path cannot be resolved", () => {
+    const tmp = scratch();
+    symlinkSync(join(tmp, "b"), join(tmp, "a"));
+    symlinkSync(join(tmp, "a"), join(tmp, "b"));
+    const got = resolveTitleCacheDir(join(tmp, "a", "c"), join(tmp, "p"), join(tmp, "a2"), [join(tmp, "repo")]);
+    expect("error" in got).toBe(true);
+  });
+
+  test("CLI: --llm-cache-dir <repo>/..cache warns and starts without creating the cache", async () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    const projects = join(tmp, "projects");
+    const archive = join(tmp, "archive");
+    const home = join(tmp, "home");
+    for (const d of [repo, projects, archive, home]) mkdirSync(d);
+    const r = await runTitleServer(
+      ["--llm-url", "http://127.0.0.1:9", "--llm-model", "qwen3:4b", "--no-worktrees", "--dir", repo, "--projects-dir", projects, "--archive-dir", archive, "--llm-cache-dir", join(repo, "..cache")],
+      home,
+    );
+    expect(r.status).toBe(0);
+    expect(r.stderr).toMatch(/^warning: .*title cache disabled$/m);
+    expect(r.stderr).toContain("inside the repository");
+    expect(existsSync(join(repo, "..cache"))).toBe(false);
+  });
+
+  async function runTitler(cacheDir: string, forbiddenDirs: string[]): Promise<{ warnings: string }> {
+    const f = await startFake("127.0.0.1", (_hit, res) => ok(res));
+    closers.push(() => f.close());
+    const warns: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => void warns.push(a.map(String).join(" ")));
+    const t = createTitler({ endpoint: mustUrl(`http://127.0.0.1:${f.port}/v1`), model: "qwen3:4b", cacheDir, timeoutMs: 2000, forbiddenDirs });
+    t.enqueue("s", "1", [0], async () => ({ input: "Fix the add function", redact: {} }));
+    await t.settled();
+    expect(t.view("s").titles["0"]).toBe("Shipped the parser");
+    return { warnings: warns.join("\n") };
+  }
+
+  test("a cache dir reached through a symlink into the repo is not created; a warning, titles still work", async () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, "inner"), { recursive: true });
+    symlinkSync(join(repo, "inner"), join(tmp, "link"));
+    const { warnings } = await runTitler(join(tmp, "link", "cache"), [repo]);
+    expect(readdirSync(join(repo, "inner"))).toEqual([]);
+    expect(warnings).toContain("cache");
+  });
+
+  test("an existing cache dir that really sits in the repo, projects dir or archive root is not written", async () => {
+    const tmp = scratch();
+    const repo = join(tmp, "repo");
+    const projects = join(tmp, "projects");
+    const archive = join(tmp, "archive");
+    for (const base of [repo, projects, archive]) {
+      mkdirSync(join(base, "inner", "cache"), { recursive: true });
+      symlinkSync(join(base, "inner"), join(tmp, `link-${base.slice(tmp.length + 1)}`));
+      await runTitler(join(tmp, `link-${base.slice(tmp.length + 1)}`, "cache"), [repo, projects, archive]);
+      expect(readdirSync(join(base, "inner", "cache"))).toEqual([]);
+    }
+  });
+
+  test("a cache dir outside every forbidden root still works", async () => {
+    const tmp = scratch();
+    const cache = join(tmp, "titles");
+    await runTitler(cache, [join(tmp, "repo")]);
+    expect(readdirSync(cache).length).toBe(1);
+  });
+
+  test("a refused path re-check prevents creation of the cache directory", async () => {
+    const tmp = scratch();
+    const cache = join(tmp, "titles");
+    const realResolve = paths.realResolve;
+    let checks = 0;
+    vi.spyOn(paths, "realResolve").mockImplementation((path) => {
+      // The first checks precede the read and the write. Permission is lost at the next check.
+      if (path === cache && ++checks === 3) throw Object.assign(new Error("cannot resolve cache"), { code: "EACCES" });
+      return realResolve(path);
+    });
+
+    const { warnings } = await runTitler(cache, []);
+    expect(warnings).toContain("cannot be checked");
+    expect(existsSync(cache)).toBe(false);
+  });
+
+  test("a refused path check after directory creation leaves the cache empty", async () => {
+    const tmp = scratch();
+    const cache = join(tmp, "titles");
+    const realResolve = paths.realResolve;
+    vi.spyOn(paths, "realResolve").mockImplementation((path) => {
+      if (path === cache && existsSync(cache)) throw Object.assign(new Error("cannot resolve cache"), { code: "EACCES" });
+      return realResolve(path);
+    });
+
+    const { warnings } = await runTitler(cache, []);
+    expect(warnings).toContain("cannot be checked");
+    expect(readdirSync(cache)).toEqual([]);
   });
 });

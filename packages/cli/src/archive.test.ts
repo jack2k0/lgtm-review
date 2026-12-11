@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { symlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -275,4 +276,185 @@ describe("--archive refuses unsafe archive dirs", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+});
+
+describe("--archive refuses archive dirs inside the repository, '..' names included", () => {
+  test("--archive-dir <repo>/..arch exits 1 and is not created", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-dots-")));
+    try {
+      const repo = join(tmp, "repo");
+      const projectsDir = join(tmp, "projects");
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(projectDirFor(repo, projectsDir), { recursive: true });
+      const r = run(["--archive", "--no-worktrees", "--dir", repo, "--projects-dir", projectsDir, "--archive-dir", join(repo, "..arch")]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("inside the repository");
+      expect(existsSync(join(repo, "..arch"))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("a refusal for one worktree means no worktree is archived", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-wt-")));
+    try {
+      const repo = join(tmp, "repo");
+      const wt = join(tmp, "wt");
+      const projectsDir = join(tmp, "projects");
+      mkdirSync(repo, { recursive: true });
+      const git = (...a: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "init");
+      git("worktree", "add", "-q", wt, "-b", "side");
+      for (const d of [repo, wt]) {
+        mkdirSync(projectDirFor(d, projectsDir), { recursive: true });
+        writeFileSync(join(projectDirFor(d, projectsDir), "11111111-1111-4111-8111-111111111111.jsonl"), "{}\n");
+      }
+      // the archive root sits inside the second worktree only (as a '..' name)
+      const root = join(wt, "..arch");
+      const r = run(["--archive", "--dir", repo, "--projects-dir", projectsDir, "--archive-dir", root]);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("inside the repository");
+      expect(existsSync(root)).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+
+test("archive refuses a checkout sibling when --dir is a subdirectory", () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-subdir-")));
+  try {
+    const repo = join(tmp, "repo");
+    const subdir = join(repo, "sub");
+    const projectsDir = join(tmp, "projects");
+    const destination = join(repo, "archive");
+    mkdirSync(subdir, { recursive: true });
+    execFileSync("git", ["init", "-q", repo]);
+    const project = projectDirFor(subdir, projectsDir);
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "session.jsonl"), "{}\n");
+
+    const result = run(["--archive", "--no-worktrees", "--dir", subdir, "--projects-dir", projectsDir, "--archive-dir", destination]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("inside the repository");
+    expect(existsSync(destination)).toBe(false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { checkoutName: "checkout ", redirected: false },
+  { checkoutName: "checkout", redirected: true },
+].filter(({ redirected }) => redirected || process.platform !== "win32"))(
+  "archive refuses a checkout sibling with checkout name $checkoutName and Git redirect $redirected",
+  ({ checkoutName, redirected }) => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-checkout-")));
+    try {
+      const repo = join(tmp, checkoutName);
+      const subdir = join(repo, "sub");
+      const projectsDir = join(tmp, "projects");
+      const destination = join(repo, "archive");
+      mkdirSync(subdir, { recursive: true });
+      execFileSync("git", ["init", "-q", repo]);
+      const project = projectDirFor(subdir, projectsDir);
+      mkdirSync(project, { recursive: true });
+      writeFileSync(join(project, "session.jsonl"), "{}\n");
+
+      const env: Record<string, string> = {};
+      if (redirected) {
+        const other = join(tmp, "other");
+        execFileSync("git", ["init", "-q", other]);
+        env.GIT_DIR = join(other, ".git");
+        env.GIT_WORK_TREE = other;
+      }
+      const result = run(["--archive", "--no-worktrees", "--dir", subdir, "--projects-dir", projectsDir, "--archive-dir", destination], env);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("inside the repository");
+      expect(existsSync(destination)).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")("archive follows a symlinked --dir to the nearest worktree Git file", () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-worktree-")));
+  try {
+    const outer = join(tmp, "outer");
+    const worktree = join(outer, "linked");
+    const subdir = join(worktree, "sub");
+    const alias = join(tmp, "alias");
+    const projectsDir = join(tmp, "projects");
+    const gitDir = join(outer, ".git", "worktrees", "linked");
+    mkdirSync(subdir, { recursive: true });
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(worktree, ".git"), `gitdir: ${gitDir}\n`);
+    symlinkSync(subdir, alias);
+    const project = projectDirFor(subdir, projectsDir);
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "session.jsonl"), "{}\n");
+    const args = ["--archive", "--no-worktrees", "--dir", alias, "--projects-dir", projectsDir, "--archive-dir"];
+
+    const forbidden = join(worktree, "archive");
+    const denied = run([...args, forbidden]);
+    expect(denied.status).toBe(1);
+    expect(denied.stderr).toContain("inside the repository");
+    expect(existsSync(forbidden)).toBe(false);
+
+    const allowed = join(outer, "archive");
+    expect(run([...args, allowed]).status).toBe(0);
+    expect(readFileSync(join(archiveDirFor(project, allowed), "session.jsonl"), "utf8")).toBe("{}\n");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("archive protects a non-checkout --dir despite redirected Git lookup", () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-redirect-")));
+  try {
+    const selected = join(tmp, "selected");
+    const projectsDir = join(tmp, "projects");
+    const other = join(tmp, "other");
+    const forbidden = join(selected, "archive");
+    const allowed = join(other, "archive");
+    mkdirSync(selected);
+    execFileSync("git", ["init", "-q", other]);
+    const project = projectDirFor(selected, projectsDir);
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "session.jsonl"), "{}\n");
+
+    const args = ["--archive", "--no-worktrees", "--dir", selected, "--projects-dir", projectsDir, "--archive-dir"];
+    const env = { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other };
+    const denied = run([...args, forbidden], env);
+    expect(denied.status).toBe(1);
+    expect(denied.stderr).toContain("inside the repository");
+    expect(existsSync(forbidden)).toBe(false);
+
+    expect(run([...args, allowed], env).status).toBe(0);
+    expect(readFileSync(join(archiveDirFor(project, allowed), "session.jsonl"), "utf8")).toBe("{}\n");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("archive refuses to write when checkout marker inspection fails", () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-guard-error-")));
+  try {
+    const selected = join(tmp, "file");
+    const projectsDir = join(tmp, "projects");
+    const destination = join(tmp, "archive");
+    writeFileSync(selected, "");
+    const project = projectDirFor(selected, projectsDir);
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "session.jsonl"), "{}\n");
+    const result = run(["--archive", "--no-worktrees", "--dir", selected, "--projects-dir", projectsDir, "--archive-dir", destination]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("cannot check checkout boundary");
+    expect(existsSync(destination)).toBe(false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
