@@ -7,4 +7,4 @@ updated: 2026-12-11
 archived_at: null
 ---
 
-[Implementation brief](plan.md) · [Beta roadmap](../../foundation/roadmap.md#beta-priorities--2026-12-11)
+[Implementation brief](plan.md) · [Beta roadmap](../../foundation/roadmap.md)
