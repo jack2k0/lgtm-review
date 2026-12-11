@@ -264,6 +264,16 @@ describe("multi-line secret in the first prompt (S-46)", () => {
     expect(JSON.stringify(out)).not.toContain(v);
   });
 
+  test("a bare CR before a key in a --json field does not hide it", () => {
+    const key = "AK" + "IAIOSFODNN7EXAMPLE";
+    const out = redactAnalysis(
+      { dir: "/r", sessions: [session("abcdef123456", "2026-01-01T00:00:00Z", { title: "t", prompts: [{ ...s.prompts[0]!, text: `ok\r${key}` }] })] },
+      { usernames: [], repoDir: "/r" },
+    );
+    expect(JSON.stringify(out)).not.toContain(key);
+    expect(JSON.stringify(out)).toContain("[redacted");
+  });
+
   test(`pretty JSON "password":\\n"V" in a --json field is still redacted`, () => {
     const v = "Hunter2" + "Xyz9Qk";
     const text = `"password":\n"${v}"`;

@@ -1,4 +1,4 @@
-import { cutForDisplay, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
+import { cutForDisplay, dropControlsKeepEscapes, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
 import { osUsernames } from "./export.js";
 import { repoDirOpts } from "./paths.js";
@@ -61,7 +61,7 @@ export function redactAnalysis(
         return val;
       }
       if (val === "") return "";
-      return redactKeepBreaks(val, currentOpts).text;
+      return stripDroppedControls(redactKeepBreaks(dropControlsKeepEscapes(val.replace(/\r\n?/g, "\n")), currentOpts).text);
     }
     if (Array.isArray(val)) {
       return val.map((item) => redactValue(item, key, currentOpts));
@@ -115,10 +115,10 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
     usernames: opts.redact?.usernames ?? osUsernames(),
     ...repoDirOpts(opts.redact?.repoDir, opts.dir, ...(opts.redact?.repoDirs ?? [])),
   };
-  // Control characters are stripped BEFORE redaction (a token split by one must not escape it) and before colouring.
+  // Redaction sees the raw text (it handles ANSI and controls itself, fail closed); controls are stripped from the result.
   const clean = opts.raw ? (s: string) => s : stripDroppedControls;
-  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactKeepBreaks(stripDroppedControls(s), redactOpts).text);
-  const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : redactThenFlat(stripDroppedControls(s), redactOpts).text);
+  const red = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : stripDroppedControls(redactKeepBreaks(dropControlsKeepEscapes(s), redactOpts).text));
+  const redFlat = opts.raw ? (s: string) => s : (s: string) => (s === "" ? "" : stripDroppedControls(redactThenFlat(dropControlsKeepEscapes(s), redactOpts).text));
   const out: string[] = [];
   const warnings: string[] = [];
   for (const s of sortSessions(sessions)) {

@@ -323,3 +323,34 @@ describe("condenseForTitle repoDirs (S-47 review round 1)", () => {
     expect(out.split("\n")).toEqual(["x", "src/c.ts"]);
   });
 });
+
+describe("buildLlmInput strips terminal escapes before redaction (S-56)", () => {
+  test("ANSI and control characters around a token do not hide it", () => {
+    const E = String.fromCharCode(27);
+    const tok = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    const text = `use ${E}[31m${tok.slice(0, 10)}${E}[0m${tok.slice(10)}\u0000 and ${E}]8;;http://x\u0007${tok}${E}]8;;\u0007 now`;
+    const out = condenseForTitle(analysis({ text, files: [] }), null, { repoDir: "/work/app" });
+    expect(out).not.toContain(tok.slice(4, 16));
+    expect(out).not.toContain(tok.slice(12, 24));
+    expect(out).not.toContain(E);
+  });
+});
+
+describe("buildLlmInput redacts the raw text before stripping controls (S-56 round 2)", () => {
+  const E = String.fromCharCode(27);
+  const AWS = "AKIA" + "IOSFODNN7EXAMPLE";
+  const GH = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+  const run8 = (out: string, secret: string): boolean => {
+    for (let i = 0; i + 8 <= secret.length; i++) if (out.includes(secret.slice(i, i + 8))) return true;
+    return false;
+  };
+  test.each([
+    [`${E}[${AWS}`, AWS],
+    [`${E}(${AWS}`, AWS],
+    [`${E}[1;1; ${GH}`, GH],
+  ])("truncated escape before a secret: %#", (text, secret) => {
+    const out = condenseForTitle(analysis({ text, files: [] }), null, { repoDir: "/work/app" });
+    expect(run8(out, secret)).toBe(false);
+    expect(out).not.toContain(E);
+  });
+});

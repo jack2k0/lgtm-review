@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { redact } from "./redact.js";
+import { dropControlsKeepEscapes, stripAnsi, stripDroppedControls } from "./redact.js";
 
 // Table of contexts x secret shapes. Every secret is assembled at test time from fragments and a deterministic
 // body, so that no file of the repository contains a complete realistic secret (fixture secret scan).
@@ -306,5 +307,180 @@ describe("redact corpus: S-47 review round 1", () => {
     expect(r.count).toBe(1);
     const t2 = redact(`pass: |-2\n  ${pw}\n`);
     expect(t2.count).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------- ANSI wrappers (S-56, R8)
+
+const E = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const MIN_BODY = 8;
+
+/** True when a run of `MIN_BODY` characters of the secret's body survives in `text`. */
+function leaksBody(text: string, secret: string): boolean {
+  const core = secret.slice(-Math.min(secret.length, 24));
+  for (let i = 0; i + MIN_BODY <= core.length; i++) if (text.includes(core.slice(i, i + MIN_BODY))) return true;
+  return false;
+}
+
+const ANSI_WRAPPERS: Array<[string, (s: string) => string]> = [
+  ["csi colour", (s) => `${E}[31m${s}${E}[0m`],
+  ["nested csi", (s) => `${E}[1m${E}[31m${s}${E}[0m${E}[0m`],
+  ["csi split mid-token", (s) => `${s.slice(0, 10)}${E}[0m${s.slice(10)}`],
+  ["osc 8 link, BEL", (s) => `${E}]8;;http://example.test${BEL}${s}${E}]8;;${BEL}`],
+  ["osc 8 link, ST", (s) => `${E}]8;;http://example.test${E}\\${s}${E}]8;;${E}\\`],
+  ["charset designation", (s) => `${E}(B${s}${E}(B`],
+  ["dcs string", (s) => `${E}Pq1;2${E}\\${s}`],
+];
+
+const ANSI_SHAPES = SHAPES.filter(([n]) => n !== "password with dollar signs");
+
+describe("redact through ANSI wrappers", () => {
+  const rows = ANSI_WRAPPERS.flatMap(([wn, wrap]) => ANSI_SHAPES.map(([sn, secret]) => ({ name: `${wn} / ${sn}`, wrap, secret })));
+  test.each(rows)("$name", ({ wrap, secret }) => {
+    const text = `export API_TOKEN=${wrap(secret)} done`;
+    const r = redact(text);
+    expect(leaksBody(r.text, secret), r.text).toBe(false);
+    expect(redact(r.text).text).toBe(r.text);
+  });
+
+  test.each(ANSI_WRAPPERS)("password value, %s", (_n, wrap) => {
+    const pw = "hunter" + "2xyz9";
+    const r = redact(`password=${wrap(pw)}`);
+    expect(r.text).not.toContain(pw);
+    expect(r.text).toContain("[redacted:");
+  });
+
+  test("a secret inside an OSC 8 URL is not left behind", () => {
+    const tok = "gh" + "p_" + body(36, 21);
+    const r = redact(`${E}]8;;http://x/?t=${tok}${BEL}click${E}]8;;${BEL}`);
+    expect(r.text).not.toContain(tok.slice(4, 16));
+    expect(r.text).toBe("click");
+    const pw = "hunter" + "2xyz9";
+    expect(redact(`${E}]8;;http://x/?t=${pw}${BEL}click${E}]8;;${BEL}`).text).toBe("click");
+  });
+
+  const T = {
+    ghp: "gh" + "p_" + body(36, 41),
+    akia: "AK" + "IA" + body(16, 42, UPPER_DIGIT),
+    sk: "sk" + "-proj-" + body(40, 43, B64URL),
+  };
+  const NESTED: Array<[string, string, string]> = [
+    ["CSI with two semicolons and a space", `${E}[1;1; ${T.ghp}`, T.ghp],
+    ["CSI and a space", `${E}[ ${T.ghp}`, T.ghp],
+    ["CSI with params glued to a token", `${E}[1;1;${T.ghp}`, T.ghp],
+    ["charset designation glued to a token", `${E}(${T.ghp}`, T.ghp],
+    ["CSI final byte eats a key char", `${E}[${T.akia}`, T.akia],
+    ["charset designation eats a key char", `${E}(${T.akia}`, T.akia],
+    ["CSI glued to sk-proj", `${E}[${T.sk}`, T.sk],
+    ["CSI and a quoted value", `${E}[31 "${T.akia}"`, T.akia],
+    ["CSI and a flag", `deploy ${E}[31 --password hunter2xyz9`, "hunter2xyz9"],
+    ["nested CSI", `${E}[${E}[0m31m${T.akia}`, T.akia],
+    ["OSC with a CSI inside", `${E}]8;;http://x${E}[0m${BEL}${T.akia}`, T.akia],
+  ];
+  test.each(NESTED)("%s", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text, JSON.stringify(r.text)).not.toContain(secret.slice(2, 14));
+    expect(r.text).toContain("[redacted");
+    expect(redact(r.text).text).toBe(r.text);
+  });
+  test("stripAnsi removes nested sequences", () => {
+    expect(stripAnsi(`${E}[${E}[0m31mx`)).toBe("x");
+  });
+
+  test("deeply nested formatting is removed in one normalization", () => {
+    const nested = "left" + (E + "[").repeat(256) + "0m".repeat(256) + "right";
+    expect(stripAnsi(nested)).toBe("leftright");
+    const result = redact(nested).text;
+    expect(result).toBe("leftright");
+    expect(redact(result).text).toBe(result);
+  });
+
+  test.each([
+    ["cursor style with a space intermediate", E + "[2 q"],
+    ["CSI with several intermediate bytes", E + "[1 !$p"],
+    ["CSI with a long parameter list", E + "[" + "1;".repeat(40) + "0m"],
+    ["ST-terminated OSC", E + "]8;;https://example.test" + E + "\\"],
+    ["ST-terminated DCS", E + "Pdisplay metadata" + E + "\\"],
+    ["OSC with nested formatting", E + "]8;;link" + E + "[0m" + BEL],
+  ])("removes %s on display paths", (_name, sequence) => {
+    const input = sequence + "hello";
+    expect(stripAnsi(input)).toBe("hello");
+    expect(redact(dropControlsKeepEscapes(input)).text).toBe("hello");
+  });
+
+  test("a bare ESC plus a letter is not a sequence", () => {
+    expect(stripAnsi(`a${E}b${E}[31mc`)).toBe(`a${E}bc`);
+  });
+
+  test("text without ESC is returned as is", () => {
+    const s = "plain text (B [31m";
+    expect(stripAnsi(s)).toBe(s);
+  });
+
+  test("stripDroppedControls strips ANSI, then controls", () => {
+    expect(stripDroppedControls(`a${E}[31mb${E}c\u0000d\te\n`)).toBe("abcd\te\n");
+  });
+});
+
+// ---------------------------------------------------------------- quoted values with brackets (S-56, R9)
+
+describe("quoted secret values that contain ( [ {", () => {
+  const SECRET_ROWS: Array<[string, string, string]> = [
+    ["yaml, paren", `password: "abc(def1"`, "abc(def1"],
+    ["env, bracket", `PASSWORD='p[ss]w0rd'`, "p[ss]w0rd"],
+    ["json, mixed", `{"client_secret": "a[b(c9"}`, "a[b(c9"],
+    ["yaml, space", `password: "p(ss) w0rd"`, "p(ss) w0rd"],
+    ["yaml, brace", `password: "abc{def1"`, "abc{def1"],
+    ["leading paren", `password: "(abc12"`, "(abc12"],
+    ["whole bracket", `password: "[abc12]"`, "[abc12]"],
+    ["marker with trailing text", `password: "[redacted]draft"`, "draft"],
+    ["incomplete marker", `password: '[redacted:sample'`, "sample"],
+    ["unclosed template", `password: "{{abc123"`, "{{abc123"],
+    ["reference prefix", `password: "\${VAR}secret9"`, "secret9"],
+    ["placeholder prefix", `password: "<x>secret9"`, "secret9"],
+    ["command substitution", `password: "$(echo sample)"`, "sample"],
+    ["named percent format", `password: "%(sample)s"`, "sample"],
+    ["two templates", `password: "{{ a }} {{ b }}"`, "{{ a }}"],
+    ["nested braces", `password: "{{ {sample} }}"`, "sample"],
+    ["call-looking value", `password: "getPassword()"`, "getPassword()"],
+  ];
+  test.each(SECRET_ROWS)("%s is redacted", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text).not.toContain(secret);
+    expect(r.text).toContain("[redacted:");
+    expect(redact(r.text).text).toBe(r.text);
+  });
+
+  test.each([
+    ["placeholder", `password: "[redacted:secret]"`],
+    ["untyped marker", `password: "[redacted]"`],
+    ["typed marker", `password: '[redacted:sample-kind_2]'`],
+    ["angle placeholder", `password: "<your-password>"`],
+    ["env reference", `password: "\${VAR}"`],
+    ["template", `password: "{{ secrets.db }}"`],
+    ["dotted env", `password: "process.env.DB_PASSWORD"`],
+  ])("%s stays", (_n, text) => {
+    expect(redact(text).text).toBe(text);
+  });
+
+  test.each([
+    ["template sequence", `password: "{{a}}hunter2xyz9{{b}}"`, "hunter2xyz9"],
+    ["templates around a literal", `password: "{{ x }}hunter2{{ y }}"`, "hunter2"],
+    ["reference with a default", `password: "\${DB_PASS:-p(ss)w0rd9}"`, "p(ss)w0rd9"],
+  ])("%s is redacted", (_n, text, secret) => {
+    const r = redact(text);
+    expect(r.text).not.toContain(secret);
+    expect(r.text).toContain("[redacted:");
+  });
+  test.each([
+    ["{{ secrets.db }}", `password: "{{ secrets.db }}"`],
+    ["${DB_PASSWORD}", `password: "\${DB_PASSWORD}"`],
+  ])("%s stays", (_n, text) => {
+    expect(redact(text).text).toBe(text);
+  });
+
+  test("unquoted values with brackets are unchanged (known gap)", () => {
+    expect(redact("password=abc(def1").text).toBe("password=abc(def1");
   });
 });

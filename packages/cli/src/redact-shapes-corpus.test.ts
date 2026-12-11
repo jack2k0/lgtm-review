@@ -65,6 +65,21 @@ const CONTEXTS: Array<(s: string) => string> = [
 
 const LINES: Array<{ text: string; secret: string }> = CONTEXTS.flatMap((wrap) => SHAPES.map((secret) => ({ text: wrap(secret), secret })));
 
+// ANSI-wrapped secrets (S-56): colour, split by a CSI, and an OSC 8 link around the secret, in a few contexts.
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const ANSI_WRAPS: Array<(s: string) => string> = [
+  (s) => `${ESC}[31m${s}${ESC}[0m`,
+  (s) => `${s.slice(0, 10)}${ESC}[0m${s.slice(10)}`,
+  (s) => `${ESC}]8;;http://example.test${BEL}${s}${ESC}]8;;${BEL}`,
+];
+const ANSI_CONTEXTS: Array<(s: string) => string> = [(s) => `export API_TOKEN=${s}`, (s) => `password: ${s}`, (s) => `deploy --password ${s} --env prod`];
+// Quoted secrets with brackets (S-56, R9).
+for (const secret of ["p[ss]w0rd9(x", "abc(def1ghi", "a{b(c9]d8e"]) {
+  LINES.push({ text: `password: "${secret}"`, secret }, { text: `PASSWORD='${secret}'`, secret });
+}
+LINES.push(...ANSI_CONTEXTS.flatMap((ctx) => ANSI_WRAPS.flatMap((wrap) => SHAPES.slice(0, 6).map((secret) => ({ text: ctx(wrap(secret)), secret })))));
+
 const rec = (type: string, n: number, message: unknown) =>
   JSON.stringify({
     type,

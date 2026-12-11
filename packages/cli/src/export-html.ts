@@ -1,9 +1,10 @@
-import { isEnvFilePath, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
+import { dropControlsKeepEscapes, isEnvFilePath, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
 import type { FileChange, FileDiff, Hint, PromptAnalysis, PromptDetail, RedactOptions, Recommendation, SessionAnalysis, Severity, Status, Step, TimeSplit } from "@lgtm/core";
 import { inheritedInfo, inheritedOthers } from "./format.js";
 import { EXPORT_CSS } from "./export-css.js";
 
 export { EXPORT_CSS };
+export { DROPPED_CONTROL_CHARS_RE, stripDroppedControls } from "@lgtm/core";
 
 export interface ExportInput {
   analysis: SessionAnalysis;
@@ -38,16 +39,6 @@ export const EXPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-sr
 export const ACTIONS_PER_STEP_MAX = 200;
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" };
-
-/**
- * Control characters dropped by HTML export: other than `\n` and `\t` (including NUL, CR, DEL, C1)
- * and bidirectional overrides. Must be stripped BEFORE redaction so split tokens cannot bypass redaction.
- */
-export const DROPPED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
-
-export function stripDroppedControls(s: string): string {
-  return s.replace(DROPPED_CONTROL_CHARS_RE, "");
-}
 
 /**
  * Escapes text for an HTML text node or a quoted attribute value. Control characters other than `\n` and `\t`
@@ -111,8 +102,9 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
 
   /** Redacted (not yet escaped) text; the count is added by the caller that actually uses the result. */
   const red = (s: string, extra: RedactOptions = {}): { text: string; count: number } => {
-    const stripped = stripDroppedControls(s);
-    return stripped === "" ? { text: "", count: 0 } : redactKeepBreaks(stripped, { ...opts.redact, ...extra });
+    if (s === "") return { text: "", count: 0 };
+    const r = redactKeepBreaks(dropControlsKeepEscapes(s), { ...opts.redact, ...extra });
+    return { text: stripDroppedControls(r.text), count: r.count };
   };
   /** Redacted and escaped text for a text node. */
   const t = (s: string): string => {
@@ -129,8 +121,7 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
   const titles = opts.titles;
   const promptTitle = (p: { index: number; text: string }): string => {
     if (!titles || p.text.trim() === "") return "";
-    const stripped = stripDroppedControls(p.text);
-    const r = stripped === "" ? { text: "", count: 0 } : redactThenFlat(stripped, { ...opts.redact });
+    const r = p.text === "" ? { text: "", count: 0 } : redactThenFlat(dropControlsKeepEscapes(p.text), { ...opts.redact });
     redactions += r.count;
     return escapeHtml(r.text);
   };

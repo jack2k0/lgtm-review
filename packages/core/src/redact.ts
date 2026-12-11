@@ -106,6 +106,89 @@ function redactPem(text: string, st: State): string {
   return from === 0 ? text : out + text.slice(from);
 }
 
+// ---------------------------------------------------------------- terminal escapes and control characters
+
+/**
+ * The suffix following an ESC is already normalized and stored in reverse. Return the number of characters
+ * to retain after removing a complete sequence, or the original length when it is incomplete.
+ */
+function afterAnsi(suffix: string[]): number {
+  let i = suffix.length - 1;
+  const opener = suffix[i--];
+  if (opener === "[") {
+    let code = suffix[i]?.charCodeAt(0) ?? -1;
+    while (code >= 0x30 && code <= 0x3f) code = suffix[--i]?.charCodeAt(0) ?? -1;
+    while (code >= 0x20 && code <= 0x2f) code = suffix[--i]?.charCodeAt(0) ?? -1;
+    return code >= 0x40 && code <= 0x7e ? i : suffix.length;
+  }
+  if (opener === "]" || opener === "P" || opener === "X" || opener === "^" || opener === "_") {
+    for (; i >= 0; i--) {
+      if (suffix[i] === "\x07" && opener === "]") return i;
+      if (suffix[i] === "\x1b") return suffix[i - 1] === "\\" ? i - 1 : suffix.length;
+    }
+  } else if (opener && "()*+".includes(opener) && /^[0-9A-Za-z]$/.test(suffix[i] ?? "")) {
+    return i;
+  }
+  return suffix.length;
+}
+
+/**
+ * Remove complete terminal sequences, including nested formatting. Reading right to left resolves the inner
+ * sequence before parsing the outer one. A successful scan consumes the bytes it inspected. A failed scan
+ * leaves its ESC in place, which bounds the next scan. Total time and auxiliary space are linear.
+ */
+export function stripAnsi(s: string): string {
+  const first = s.indexOf("\x1b");
+  if (first === -1) return s;
+  const suffix: string[] = [];
+  let changed = false;
+  for (let i = s.length - 1; i >= first; i--) {
+    const ch = s.charAt(i);
+    if (ch === "\x1b") {
+      const remaining = afterAnsi(suffix);
+      if (remaining < suffix.length) {
+        suffix.length = remaining;
+        changed = true;
+        continue;
+      }
+    }
+    suffix.push(ch);
+  }
+  return changed ? s.slice(0, first) + suffix.reverse().join("") : s;
+}
+
+/**
+ * Control characters dropped by HTML export: other than `\n` and `\t` (including NUL, CR, DEL, C1)
+ * and bidirectional overrides. Must be stripped BEFORE redaction so split tokens cannot bypass redaction.
+ */
+export const DROPPED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Rejoin text split by display controls while preserving escape delimiters for the two redaction passes.
+ * An OSC may contain nested formatting, so remember its BEL or ST terminator across intervening escapes.
+ */
+export function dropControlsKeepEscapes(s: string): string {
+  if (!s.includes("\x1b")) return s.replace(DROPPED_CONTROL_CHARS_RE, "");
+  let inOsc = false;
+  return s.replace(DROPPED_CONTROL_CHARS_RE, (control, at: number) => {
+    if (control === "\x07") {
+      const terminator = inOsc;
+      inOsc = false;
+      return terminator ? control : "";
+    }
+    if (control !== "\x1b") return "";
+    const next = s.charAt(at + 1);
+    if (next === "]") inOsc = true;
+    if (next === "\\") inOsc = false;
+    return next && "[]()*+PX^_\\".includes(next) ? control : "";
+  });
+}
+
+/** Strips terminal escape sequences, then the dropped control characters. */
+export function stripDroppedControls(s: string): string {
+  return stripAnsi(s).replace(DROPPED_CONTROL_CHARS_RE, "");
+}
+
 // ---------------------------------------------------------------- token formats
 
 /** `[prefix pattern, kind, optional guard]`; all anchored by a lookbehind so a run is scanned once. */
@@ -697,6 +780,19 @@ function isNonLiteral(v: string, quoted: boolean, secretContext = false): boolea
 }
 
 /**
+ * Quoted value under a secret key (`redactAssign`). A value with `(`, `[` or `{` is code only when it is, as a whole,
+ * a redaction marker, a `<...>` placeholder, `${VAR}` or one `{{ }}` template with a brace-free body. Other values are
+ * redacted (`"{{abc"`, `"${VAR}secret"`). Values without brackets follow `isNonLiteral`.
+ */
+const WHOLE_REDACTION_MARKER = /^\[redacted(?::[A-Za-z0-9_-]+)?\]$/;
+const QUOTED_BRACKET_EXEMPT = /^(?:<[^<>]*>|\$\{[A-Za-z_][\w.-]*\}|\{\{[^{}]*\}\})$/;
+
+function isNonLiteralQuotedSecret(v: string): boolean {
+  if (!/[([{]/.test(v)) return isNonLiteral(v, true, true);
+  return WHOLE_REDACTION_MARKER.test(v) || QUOTED_BRACKET_EXEMPT.test(v);
+}
+
+/**
  * A value that belongs to a harmless key can itself hold an assignment (`cmd = "PASSWORD=..."`); the outer match has
  * consumed it, so the inner text is scanned again here (a quoted value is at most 4096 pieces, so this stays cheap).
  */
@@ -719,8 +815,8 @@ function redactAssign(g: Groups, st: State): string | null {
   if (k === "pwd" && /^[.~/]/.test(rawVal)) return null;
   const q = g[1] as string;
   const head = q + ident + q + (g[3] as string);
-  if (g[4] !== undefined) return isNonLiteral(g[4], true, true) || g[4].length < 3 ? null : `${head}"${ph("secret")}"`;
-  if (g[5] !== undefined) return isNonLiteral(g[5], true, true) || g[5].length < 3 ? null : `${head}'${ph("secret")}'`;
+  if (g[4] !== undefined) return isNonLiteralQuotedSecret(g[4]) || g[4].length < 3 ? null : `${head}"${ph("secret")}"`;
+  if (g[5] !== undefined) return isNonLiteralQuotedSecret(g[5]) || g[5].length < 3 ? null : `${head}'${ph("secret")}'`;
   const v = g[6] as string;
   const sep = g[3] as string;
   const kClean = k.replace(/-/g, "");
@@ -905,7 +1001,8 @@ function redactAssignRegions(text: string, st: State): string {
         continue;
       }
       const advance = Math.max(scanned.end, m.index + 1);
-      if (isPlaceholder(scanned.value)) {
+      const marker = secret && scanned.closed ? WHOLE_REDACTION_MARKER.test(scanned.value) : isPlaceholder(scanned.value);
+      if (marker) {
         const end = scanned.closed ? leakedTailEnd(text, scanned.end, quote) : scanned.end;
         if (end !== scanned.end) {
           out += text.slice(from, scanned.end);
@@ -1912,7 +2009,62 @@ function normalizeJsonEscapes(text: string): string {
   });
 }
 
+const PLACEHOLDER_RE = /\[redacted(?::[A-Za-z0-9_-]+)?\]/g;
+const UNION_MIN_VALUE = 4;
+const UNION_MAX_VALUES = 2_000;
+const UNION_MAX_EATEN = 3;
+
+/** The text of `before` that `after` (a redaction of it) replaced by placeholders, found by aligning the text between placeholders. */
+function redactedValues(before: string, after: string): string[] {
+  const pieces = after.split(PLACEHOLDER_RE);
+  const values = new Set<string>();
+  let pos = 0;
+  if (!before.startsWith(pieces[0] as string)) return [];
+  pos = (pieces[0] as string).length;
+  for (let i = 1; i < pieces.length; i++) {
+    const piece = pieces[i] as string;
+    const last = i === pieces.length - 1;
+    let at: number;
+    if (last) at = before.length - piece.length;
+    else at = piece === "" ? pos : before.indexOf(piece, pos);
+    if (at < pos || !before.startsWith(piece, at)) {
+      // Misaligned (a rule rewrote text beside a secret): give up on the rest; the primary result stands.
+      break;
+    }
+    const v = before.slice(pos, at);
+    if (v.length >= UNION_MIN_VALUE && values.size < UNION_MAX_VALUES) values.add(v);
+    pos = at + piece.length;
+  }
+  return [...values];
+}
+
 export function redact(input: string, opts: RedactOptions = {}): RedactResult {
+  if (!input.includes("\x1b")) return redactCore(input, opts);
+  // Terminal escape sequences are removed first: their residue (`[31m`, `]8;;url`) would break the word-boundary
+  // lookbehind of the token rules, and a CSI in the middle of a token would split it.
+  const primary = redactCore(stripAnsi(input), opts);
+  // Fail closed: stripping a truncated or ambiguous sequence can glue its tail to the following token and hide it
+  // (`ESC [ AKIA...` reads as CSI `A` plus `KIA...`). The text with only the controls removed (how the text was
+  // redacted before ANSI stripping existed) is redacted too, and every value it redacted is redacted in the primary result.
+  const legacyInput = input.replace(DROPPED_CONTROL_CHARS_RE, "");
+  const legacy = redactCore(legacyInput, opts);
+  if (legacy.count === 0) return primary;
+  let { text, count } = primary;
+  for (const value of redactedValues(legacyInput, legacy.text)) {
+    // Stripping may have eaten the first characters of the value (the "final byte" of the sequence), so shorter tails are looked up too.
+    for (let k = 0; k <= UNION_MAX_EATEN && value.length - k >= UNION_MIN_VALUE; k++) {
+      const v = value.slice(k);
+      if (!text.includes(v)) continue;
+      const parts = text.split(v);
+      count += parts.length - 1;
+      text = parts.join(ph("secret"));
+      break;
+    }
+  }
+  return { text, count };
+}
+
+function redactCore(input: string, opts: RedactOptions): RedactResult {
   // A later rule can create the context an earlier one needs (e.g. `<user>` becoming a flag value), so the
   // pipeline is repeated until the text is stable; this is what makes the function idempotent. The normal case is
   // one productive round plus one that finds nothing.
