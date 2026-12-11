@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
@@ -110,15 +110,51 @@ describe("scripts/gate.mjs", () => {
     expect(r.out).toMatch(/FAIL ground-truth: 1 new label file/);
   });
 
-  test("goldens: needs eyes without a gate block, passes when matching, fails otherwise", () => {
+  test("goldens: require approval and pass for matching paths", () => {
     const d = repo({}, { "packages/core/src/__golden__/scoped-checks.json": "1\n" });
     const none = gate(d);
-    expect(none.code).toBe(2);
-    expect(none.out).toMatch(/EYES goldens: 1 golden file\(s\) changed, no gate block/);
+    expect(none.code).toBe(1);
+    expect(none.out).toMatch(/FAIL goldens: 1 golden file\(s\) changed, no gate block/);
     expect(gate(d, ["--plan", plan(d, "goldens: scoped-checks\\.")]).code).toBe(0);
     const bad = gate(d, ["--plan", plan(d, "goldens: other\\.")]);
     expect(bad.code).toBe(1);
     expect(bad.out).toMatch(/FAIL goldens/);
+  });
+
+  test("goldens: a missing plan file or a plan with no gate block fails", () => {
+    const changed = "packages/core/src/__golden__/scoped-checks.json";
+    const d = repo({}, { [changed]: "1\n" });
+
+    const missing = gate(d, ["--plan", join(tmp, "missing-goldens-plan.md")]);
+    expect(missing.code).toBe(1);
+    expect(missing.err).toMatch(/^gate: ENOENT/);
+
+    const noBlock = join(tmp, "no-goldens-gate-block.md");
+    writeFileSync(noBlock, "# Plan without a gate block\n");
+    const result = gate(d, ["--plan", noBlock]);
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/FAIL goldens: 1 golden file\(s\) changed, no gate block/);
+    expect(result.out).toContain(changed);
+  });
+
+  test.each(["labels: none", "goldens:    "])("goldens: a gate block with %s has no usable pattern", (body) => {
+    const changed = "packages/core/src/__golden__/scoped-checks.json";
+    const d = repo({}, { [changed]: "1\n" });
+    const result = gate(d, ["--plan", plan(d, body)]);
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/FAIL goldens: 1 golden file\(s\) changed, no goldens pattern/);
+    expect(result.out).toContain(changed);
+  });
+
+  test("goldens: partial pattern approval lists the unmatched paths", () => {
+    const approved = "packages/core/src/__golden__/approved.json";
+    const unmatched = "packages/core/src/__golden__/other.json";
+    const d = repo({}, { [approved]: "1\n", [unmatched]: "2\n" });
+    const result = gate(d, ["--plan", plan(d, "goldens: approved\\.json$")]);
+    expect(result.code).toBe(1);
+    expect(result.out).toMatch(/FAIL goldens: 1 golden file\(s\) outside the goldens pattern/);
+    expect(result.out).toContain(unmatched);
+    expect(result.out).not.toContain(approved);
   });
 
   test("removed expectations are listed with the old file:line (needs eyes); added ones are not", () => {
@@ -189,14 +225,33 @@ describe("scripts/gate.mjs", () => {
     expect(tier({ "docs/REVIEW.md": "1\n" })).toBe("Low");
   });
 
-  test("--run-check runs GATE_CHECK_CMD, prints the last 5 lines, and a non-zero exit is a hard fail", () => {
+  test("--run-check runs uncached pnpm check, prints the last 5 lines, and a non-zero exit is a hard fail", () => {
     const d = repo({}, { "docs/a.md": "hi\n" });
-    const ok = gate(d, ["--run-check"], { GATE_CHECK_CMD: "seq 1 9" });
+    const bin = join(tmp, "gate-check-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), `#!/usr/bin/env node
+if (process.argv.length !== 3 || process.argv[2] !== "check" || process.env.TURBO_FORCE !== "true") {
+  process.exit(99);
+}
+if (process.env.GATE_TEST_CHECK_FAIL === "yes") {
+  console.error("boom");
+  process.exit(3);
+}
+for (let line = 1; line <= 9; line++) console.log(line);
+`, { mode: 0o755 });
+    const env = {
+      PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+      GATE_CHECK_CMD: "exit 9",
+      GATE_TEST_CHECK_FAIL: "no",
+      TURBO_FORCE: "false",
+    };
+    const ok = gate(d, ["--run-check"], env);
     expect(ok.code).toBe(0);
     expect(ok.out).toMatch(/PASS check/);
+    expect(ok.out).toContain("pnpm check, Turbo cache reads disabled");
     expect(ok.out).toMatch(/5\n6\n7\n8\n9\n```/);
     expect(ok.out).not.toMatch(/^4$/m);
-    const fail = gate(d, ["--run-check"], { GATE_CHECK_CMD: "echo boom; exit 3" });
+    const fail = gate(d, ["--run-check"], { ...env, GATE_TEST_CHECK_FAIL: "yes" });
     expect(fail.code).toBe(1);
     expect(fail.out).toMatch(/FAIL check: check exited 3/);
     expect(fail.out).toContain("boom");

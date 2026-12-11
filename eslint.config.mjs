@@ -99,6 +99,10 @@ export default tseslint.config(
           selector: `ImportExpression[source.value=/^(${bannedNodeBuiltins.map((m) => m.replace("/", ".")).join("|")})$/]`,
           message: "Dynamic import of Node builtins is forbidden in packages/core (outside src/node/ and src/testing/) and packages/web per AGENTS.md.",
         },
+        {
+          selector: "MemberExpression[object.name='process']:matches([computed=false][property.name='getBuiltinModule'], [computed=true][property.value='getBuiltinModule'])",
+          message: "process.getBuiltinModule is forbidden in browser-safe sources per AGENTS.md.",
+        },
       ],
     },
   },
@@ -129,6 +133,17 @@ export default tseslint.config(
               message: "Git and commands must only use execFile or spawn with fixed arguments per AGENTS.md.",
             },
           ],
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Property[key.name='shell'][computed=false][value.value=true], Property[key.value='shell'][value.value=true]",
+          message: "Use execFile or spawn with fixed arguments and no shell per AGENTS.md.",
+        },
+        {
+          selector: "ImportDeclaration[source.value=/^(node:)?child_process$/] > ImportNamespaceSpecifier",
+          message: "Use named imports from child_process because namespace imports defeat the named import rule.",
         },
       ],
     },

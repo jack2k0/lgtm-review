@@ -20,25 +20,27 @@
 // Verdict column is fixed | rejected | deferred for every row. A missing ledger, too few reviewers or an
 // unanswered finding is a hard fail.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, TextDecoder } from "node:util";
 
 /** Risk tier table. First match wins, High before Low before Medium; no match = Medium. Edit here only. */
 export const TIERS = {
   High: [
     /^packages\/core\/src\/(analyze|(check-patterns|shell-edits)(-[a-z-]+)?|parse|subagents|redact|schema|inherit|hints|scope)\.ts$/,
-    /^packages\/cli\/src\/(server|security|export|export-html|summary|api)\.ts$/,
+    /^packages\/cli\/src\/(server|security|export|export-html|summary|api|cli|http|open)\.ts$/,
     /^packages\/core\/src\/node\/(git|archive|read|subagents|worktrees|discover)\.ts$/,
-    /^packages\/core\/src\/(llm-input|steps)\.ts$/,
+    /^packages\/core\/src\/(llm-input|steps|diff)\.ts$/,
     /^packages\/cli\/src\/(format|map|llm|paths)\.ts$/,
     /^packages\/web\/src\/token\.ts$/,
     /\.labels\.json$/,
     /^\.github\//,
     /(^|\/)package\.json$/,
-    /^pnpm-lock\.yaml$/,
-    /^scripts\/(smoke-pack|build-demo|gate)(\.test)?\.mjs$/,
+    /^(pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|eslint\.config\.mjs)$/,
+    /^packages\/cli\/tsup\.config\.ts$/,
+    /^scripts\/(smoke-pack|build-demo|gate|gate-ci)(\.test)?\.mjs$/,
     /^(REVIEW|AGENTS|CLAUDE)\.md$/,
   ],
   Low: [/\.md$/, /^context\//, /^docs\//, /\.(test|spec)\.(mjs|cjs|js|tsx?)$/, /(^|\/)__golden__\//],
@@ -71,7 +73,7 @@ export function parseGateBlock(text) {
     if (!kv) continue;
     const [, k, v] = kv;
     if (k === "allow") g.allow.push(new RegExp(v));
-    else if (k === "goldens") g.goldens = new RegExp(v);
+    else if (k === "goldens") g.goldens = v === "" ? null : new RegExp(v);
     else if (k === "labels" || k === "deps" || k === "schema") g[k] = v;
   }
   return g;
@@ -172,7 +174,7 @@ export function parseLedger(text) {
 }
 
 // --no-optional-locks: the gate is read-only, so `git status` must not refresh (rewrite) .git/index.
-const git = (args) => execFileSync("git", ["--no-optional-locks", ...args], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+const git = (args, encoding = "utf8") => execFileSync("git", ["--no-optional-locks", ...args], { encoding, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
 const EACH_CALL_RE = /\b(test|it|describe)(?:\s*\.\s*[a-zA-Z0-9_$]+)*\s*\.\s*each(?:\s*<[^;{}()]*>)?\s*$/;
 const EACH_TAGGED_RE = /\b(test|it|describe)(?:\s*\.\s*[a-zA-Z0-9_$]+)*\s*\.\s*each\s*$/;
@@ -201,6 +203,36 @@ function peekNextNonWs(content, idx) {
     return { char: c, pos: p };
   }
   return { char: null, pos: p };
+}
+
+function nextMatcherOpen(content, pos) {
+  let next = peekNextNonWs(content, pos);
+  if (next.char !== ".") return null;
+  do {
+    const member = peekNextNonWs(content, next.pos + 1);
+    const name = /^[a-zA-Z_$][\w$]*/.exec(content.slice(member.pos));
+    if (!name) return null;
+    next = peekNextNonWs(content, member.pos + name[0].length);
+  } while (next.char === ".");
+  return next.char === "(" ? next.pos : null;
+}
+
+function assertionSignature(content, start, end, trivia, firstTrivia) {
+  let signature = "";
+  let from = start;
+  for (let i = firstTrivia; i < trivia.length; i++) {
+    const [left, right] = trivia[i];
+    signature += content.slice(from, left);
+    const before = content[left - 1];
+    const after = content[right];
+    // Preserve a separator when adjoining tokens could otherwise become one token.
+    if (/[\p{ID_Continue}$]/u.test(before) && /[\p{ID_Continue}$]/u.test(after)
+        || /^(?:\+\+|--|&&|\|\||\?\?|<<|>>|=>|\*\*|[=+\-*/%&|^<>!?]=|\?\.|\/[/*])$/.test(before + after)) {
+      signature += " ";
+    }
+    from = right;
+  }
+  return signature + content.slice(from, end);
 }
 
 function skipEscape(content, pos, curLine) {
@@ -329,6 +361,11 @@ function resolveArrayVar(content, varName) {
 export function findTableLines(content) {
   const lines = new Set();
   const units = new Map();
+  const assertions = [];
+  const assertionOpens = new Map();
+  const eachTestOpens = new Map();
+  const commentExpectations = new Set();
+  const trivia = [];
   let unsure = false;
 
   let pos = 0;
@@ -348,17 +385,40 @@ export function findTableLines(content) {
     return `${key}#${idx}`;
   }
 
+  function skipTrivia(from, to) {
+    const last = trivia.at(-1);
+    if (last?.[1] === from) last[1] = to;
+    else trivia.push([from, to]);
+  }
+
+  function skipComment(start, startLine) {
+    skipTrivia(start, pos);
+    content.slice(start, pos).split("\n").forEach((line, offset) => {
+      if (EXPECT_RE.test(line)) commentExpectations.add(startLine + offset);
+    });
+  }
+
+  function registerEachTest(pos) {
+    const next = peekNextNonWs(content, pos);
+    if (next.char !== "(") return;
+    const argument = peekNextNonWs(content, next.pos + 1);
+    const title = extractStringAt(content, argument.pos)?.text ?? "anon";
+    eachTestOpens.set(next.pos, title);
+  }
+
   while (pos < len) {
     const ch = content[pos];
+    const inTemplate = templateStack.length > 0 && bracketStack.length === templateStack.at(-1).braceDepth;
 
     if (ch === "\n") {
+      if (!inTemplate) skipTrivia(pos, pos + 1);
       curLine++;
       pos++;
       continue;
     }
 
     // Inside template literal (not inside an expression ${...})
-    if (templateStack.length > 0 && bracketStack.length === templateStack[templateStack.length - 1].braceDepth) {
+    if (inTemplate) {
       if (ch === "\\") {
         const esc = skipEscape(content, pos, curLine);
         pos = esc.pos;
@@ -381,13 +441,24 @@ export function findTableLines(content) {
       continue;
     }
 
+    if (/\s/.test(ch)) {
+      skipTrivia(pos, pos + 1);
+      codeBuffer += ch;
+      pos++;
+      continue;
+    }
+
     // Comments
     if (ch === "/" && content[pos + 1] === "/") {
+      const start = pos;
       pos += 2;
       while (pos < len && content[pos] !== "\n") pos++;
+      skipComment(start, curLine);
       continue;
     }
     if (ch === "/" && content[pos + 1] === "*") {
+      const start = pos;
+      const startLine = curLine;
       pos += 2;
       while (pos < len && !(content[pos] === "*" && content[pos + 1] === "/")) {
         if (content[pos] === "\n") curLine++;
@@ -398,6 +469,7 @@ export function findTableLines(content) {
         break;
       }
       pos += 2;
+      skipComment(start, startLine);
       continue;
     }
 
@@ -426,7 +498,8 @@ export function findTableLines(content) {
 
     // Tagged template or normal template literal
     if (ch === "`") {
-      if (EACH_TAGGED_RE.test(codeBuffer)) {
+      const tagged = EACH_TAGGED_RE.exec(codeBuffer);
+      if (tagged) {
         const tableStartLine = curLine;
         pos++;
         let tmplDepth = 0;
@@ -472,6 +545,7 @@ export function findTableLines(content) {
           lines.add(l);
           units.set(l, unitName);
         }
+        if (tagged[1] !== "describe") registerEachTest(pos);
         codeBuffer += "`";
         continue;
       }
@@ -515,10 +589,28 @@ export function findTableLines(content) {
       }
     }
 
+    if (ch === "e" && content.startsWith("expect", pos)
+        && !/[\p{ID_Continue}$#]/u.test(content[pos - 1] ?? "")
+        && !codeBuffer.trimEnd().endsWith(".")) {
+      const open = peekNextNonWs(content, pos + "expect".length);
+      if (open.char === "(") {
+        assertionOpens.set(open.pos, { start: pos, startLine: curLine, firstTrivia: trivia.length });
+      }
+    }
+
     // Brackets
     if (ch === "(" || ch === "[" || ch === "{") {
       if (ch === "(") {
-        if (EACH_CALL_RE.test(codeBuffer)) {
+        const assertion = assertionOpens.get(pos);
+        const eachTest = eachTestOpens.get(pos);
+        const each = EACH_CALL_RE.exec(codeBuffer);
+        if (assertion) {
+          assertionOpens.delete(pos);
+          bracketStack.push({ char: "(", assertion });
+        } else if (eachTest !== undefined) {
+          eachTestOpens.delete(pos);
+          bracketStack.push({ char: "(", line: curLine, isTest: true, title: eachTest });
+        } else if (each) {
           const next = peekNextNonWs(content, pos + 1);
           if (next.char === "[") {
             nextArrayIsTable = true;
@@ -557,7 +649,7 @@ export function findTableLines(content) {
               unsure = true;
             }
           }
-          bracketStack.push({ char: "(", line: curLine });
+          bracketStack.push({ char: "(", line: curLine, followsWithTest: each[1] !== "describe" });
         } else if (TEST_BLOCK_RE.test(codeBuffer)) {
           const next = peekNextNonWs(content, pos + 1);
           const str = extractStringAt(content, next.pos);
@@ -588,6 +680,22 @@ export function findTableLines(content) {
           // Exited template expression
         } else if (top.char !== expected) {
           unsure = true;
+        } else if (top.assertion) {
+          const assertion = top.assertion;
+          const nextOpen = nextMatcherOpen(content, pos + 1);
+          if (nextOpen !== null) {
+            assertionOpens.set(nextOpen, assertion);
+          } else {
+            const end = pos + 1;
+            const key = assertionSignature(content, assertion.start, end, trivia, assertion.firstTrivia);
+            const lineStart = content.lastIndexOf("\n", assertion.start - 1) + 1;
+            const lineEnd = content.indexOf("\n", end);
+            const prefix = content.slice(lineStart, assertion.start);
+            const suffix = content.slice(end, lineEnd < 0 ? content.length : lineEnd);
+            assertions.push({ startLine: assertion.startLine, endLine: curLine, key, prefix, suffix });
+          }
+        } else if (top.followsWithTest) {
+          registerEachTest(pos + 1);
         } else if (ch === "]" && top.isTable) {
           const peek = peekNextNonWs(content, pos + 1);
           let title = "table";
@@ -623,7 +731,7 @@ export function findTableLines(content) {
     unsure = true;
   }
 
-  return { lines, units, unsure };
+  return { lines, units, unsure, assertions, commentExpectations };
 }
 
 function applyDiff(oldText, hunks) {
@@ -634,6 +742,49 @@ function applyDiff(oldText, hunks) {
     lines.splice(idx, h.oldCount, ...h.added);
   }
   return lines.join("\n");
+}
+
+/** Compare complete assertions within a test so a repeated argument line cannot mask an edit. */
+function multilineChanges(oldScan, newScan, hunks) {
+  const available = new Map();
+  const newSignatures = new Set();
+  const keyFor = (scan, assertion) => `${scan.units.get(assertion.startLine) ?? ""}\0${assertion.key}`;
+  for (const assertion of newScan.assertions) {
+    const key = keyFor(newScan, assertion);
+    available.set(key, (available.get(key) ?? 0) + 1);
+    newSignatures.add(assertion.key);
+  }
+  const consume = (assertion) => {
+    const key = keyFor(oldScan, assertion);
+    const count = available.get(key) ?? 0;
+    if (count > 0) available.set(key, count - 1);
+    return count > 0;
+  };
+  const affected = [];
+  for (const assertion of oldScan.assertions) {
+    const { startLine, endLine } = assertion;
+    const touched = hunks.some(({ oldStart, oldCount }) => oldCount === 0
+      ? oldStart >= startLine && oldStart <= endLine
+      : oldStart <= endLine && oldStart + oldCount > startLine);
+    // A diff can align an unchanged expression while moving the tests around
+    // it. Compare its unit too when the same expression still exists.
+    if (touched || (!consume(assertion) && newSignatures.has(assertion.key))) affected.push(assertion);
+  }
+
+  const byLine = new Map();
+  const changed = [];
+  for (const assertion of affected) {
+    const kept = consume(assertion);
+    if (assertion.startLine === assertion.endLine) continue;
+    const state = { ...assertion, kept, reported: false };
+    if (!kept) changed.push(state);
+    for (let line = state.startLine; line <= state.endLine; line++) {
+      const states = byLine.get(line) ?? [];
+      states.push(state);
+      byLine.set(line, states);
+    }
+  }
+  return { byLine, changed };
 }
 
 /** Removed lines of test files as "file:oldLine: text" (old-side line numbers). */
@@ -721,19 +872,24 @@ export function removedLines(diff, getOldFile) {
 
     let tableLines = new Set();
     let oldUnits = new Map();
+    let oldScan;
     if (!unsure && oldContent != null) {
-      const res = findTableLines(oldContent);
-      tableLines = res.lines;
-      oldUnits = res.units;
-      if (res.unsure) unsure = true;
+      oldScan = findTableLines(oldContent);
+      tableLines = oldScan.lines;
+      oldUnits = oldScan.units;
+      if (oldScan.unsure) unsure = true;
     }
 
     let newUnits = new Map();
+    let multiline;
     if (!unsure && oldContent != null) {
       try {
         const newContent = applyDiff(oldContent, sec.hunks);
-        const newRes = findTableLines(newContent);
-        newUnits = newRes.units;
+        const newScan = findTableLines(newContent);
+        newUnits = newScan.units;
+        // The new scan may be incomplete. An affected old assertion without a
+        // complete new match still needs review.
+        multiline = multilineChanges(oldScan, newScan, sec.hunks);
       } catch {
         // diff apply error: newUnits stays empty
       }
@@ -761,6 +917,7 @@ export function removedLines(diff, getOldFile) {
     }
 
     // Second pass: scan removed lines in each hunk
+    const findings = new Map();
     for (const h of sec.hunks) {
       let curOld = h.oldStart;
       for (const line of h.lines) {
@@ -769,6 +926,19 @@ export function removedLines(diff, getOldFile) {
           const raw = line.slice(1);
           const t = raw.trim();
           if (t === "") continue;
+
+          const assertions = multiline?.byLine.get(oldLine);
+          if (assertions && !tableLines.has(oldLine)) {
+            for (const assertion of assertions) {
+              if (assertion.kept) continue;
+              findings.set(oldLine, t);
+              assertion.reported = true;
+            }
+            const outside = assertions.some(({ startLine, endLine, prefix, suffix }) =>
+              (startLine === oldLine && EXPECT_RE.test(prefix))
+              || (endLine === oldLine && EXPECT_RE.test(suffix)));
+            if (!outside && !oldScan.commentExpectations.has(oldLine)) continue;
+          }
 
           // E3 move check (F2: only within same enclosing unit)
           const oldUnit = oldUnits.get(oldLine);
@@ -782,20 +952,20 @@ export function removedLines(diff, getOldFile) {
 
           // F5: restore reporting a removed // expect(...) line
           if (EXPECT_RE.test(raw)) {
-            out.push(`${file}:${oldLine}: ${t.slice(0, 80)}`);
+            findings.set(oldLine, t);
             continue;
           }
 
           // In detected table: F3 never skips comments in table
           if (!unsure && tableLines.has(oldLine)) {
-            out.push(`${file}:${oldLine}: ${t.slice(0, 80)}`);
+            findings.set(oldLine, t);
             continue;
           }
 
           // E2 fail closed path: F3 comment skip applies only on E2 path
           if (unsure) {
             if (/^\s*(?:\/\/|\/\*|\*)/.test(raw)) continue;
-            out.push(`${file}:${oldLine}: ${t.slice(0, 80)}`);
+            findings.set(oldLine, t);
             continue;
           }
         } else if (line.startsWith(" ")) {
@@ -803,9 +973,205 @@ export function removedLines(diff, getOldFile) {
         }
       }
     }
+    if (multiline?.changed.some((assertion) => !assertion.reported)) {
+      const oldLines = oldContent.split("\n");
+      for (const { startLine, reported } of multiline.changed) {
+        if (!reported) findings.set(startLine, oldLines[startLine - 1].trim());
+      }
+    }
+    for (const [line, text] of [...findings].sort(([a], [b]) => a - b)) {
+      out.push(`${file}:${line}: ${text.slice(0, 80)}`);
+    }
   }
 
   return out;
+}
+
+const TEST_ROOTS = new Set(["test", "it", "describe"]);
+const SELECTION_MODIFIERS = new Set(["skip", "only"]);
+const SELECTION_FACTORIES = new Set(["each", "skipIf", "runIf"]);
+
+function declarationKey(ts, sourceFile, declaration) {
+  const parts = [];
+  function visit(node) {
+    parts.push(node.kind);
+    const children = node.getChildren(sourceFile);
+    if (children.length) children.forEach(visit);
+    else if (node.kind === ts.SyntaxKind.JsxText || node.kind === ts.SyntaxKind.JsxTextAllWhiteSpaces) {
+      parts.push(node.getFullText(sourceFile));
+    } else {
+      parts.push(node.getText(sourceFile));
+    }
+  }
+  visit(declaration);
+  return parts.join("\0");
+}
+
+function selectionDeclarations(ts, source, path) {
+  const kind = path.endsWith(".tsx") ? ts.ScriptKind.TSX : path.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sourceFile = ts.createSourceFile(path, source, {
+    languageVersion: ts.ScriptTarget.Latest,
+    jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+  }, true, kind);
+  const declarations = [];
+  const recoverable = new Set();
+  const hasClosingParen = (node) => node.getChildren(sourceFile).at(-1)?.kind === ts.SyntaxKind.CloseParenToken;
+  let gitLine = 1;
+  let offset = 0;
+
+  function chainFor(node) {
+    if (ts.isIdentifier(node) && TEST_ROOTS.has(node.text)) return { names: [node.text] };
+    if (ts.isPropertyAccessExpression(node) && !node.questionDotToken && ts.isIdentifier(node.name)) {
+      const chain = chainFor(node.expression);
+      if (chain) return { names: [...chain.names, node.name.text] };
+    } else if (ts.isCallExpression(node) && !node.questionDotToken || ts.isTaggedTemplateExpression(node)) {
+      const chain = chainFor(ts.isCallExpression(node) ? node.expression : node.tag);
+      const method = chain?.names.at(-1);
+      if (!chain || chain.factoryApplied || !SELECTION_FACTORIES.has(method)) return null;
+      if (ts.isTaggedTemplateExpression(node) && method !== "each") return null;
+      return { names: chain.names, factoryApplied: true };
+    }
+    return null;
+  }
+  function inspect(node) {
+    if (ts.isCallExpression(node)) {
+      const chain = !node.questionDotToken && chainFor(node.expression);
+      if (chain && chain.names.some((name) => SELECTION_MODIFIERS.has(name))) {
+        if (!hasClosingParen(node)) throw new Error("incomplete selection declaration");
+        if (chain.factoryApplied || !SELECTION_FACTORIES.has(chain.names.at(-1))) {
+          const start = node.getStart(sourceFile);
+          while (offset < start) if (source[offset++] === "\n") gitLine++;
+          const line = sourceFile.getLineAndCharacterOfPosition(start).line + 1;
+          declarations.push({ key: declarationKey(ts, sourceFile, node), line, gitLine, chain: chain.names.join(".") });
+        }
+      } else if (ts.isIdentifier(node.expression) && node.expression.text === "expect" && !hasClosingParen(node)) {
+        recoverable.add(node.end);
+      }
+    }
+    ts.forEachChild(node, inspect);
+  }
+  inspect(sourceFile);
+  const problem = sourceFile.parseDiagnostics.find((diagnostic) => !(
+    recoverable.has(diagnostic.start) && diagnostic.code === ts.Diagnostics._0_expected.code
+    && diagnostic.messageText === "')' expected."
+  ));
+  if (problem) throw new Error(`unsupported lexical region: ${ts.flattenDiagnosticMessageText(problem.messageText, " ")}`);
+  return declarations;
+}
+
+function readTestSnapshot(root, path, sha) {
+  let contents;
+  if (sha) {
+    const entry = git(["--literal-pathspecs", "ls-tree", "--full-tree", "-z", sha, "--", path]);
+    const header = /^(100644|100755) blob ([a-f0-9]+)\t/.exec(entry);
+    if (!entry) throw new Error("unreadable test source");
+    if (!header || entry.slice(header[0].length) !== `${path}\0`) throw new Error("non-regular test source");
+    contents = git(["cat-file", "blob", header[2]], null);
+  } else {
+    const parts = path.split("/");
+    let parent = root;
+    for (const part of parts.slice(0, -1)) {
+      parent = join(parent, part);
+      if (!lstatSync(parent).isDirectory()) throw new Error("non-regular test source ancestor");
+    }
+    const location = join(parent, parts.at(-1));
+    if (!lstatSync(location).isFile()) throw new Error("non-regular test source");
+    const fd = openSync(location, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error("non-regular test source");
+      contents = readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  let source;
+  try {
+    source = new TextDecoder("utf-8", { fatal: true }).decode(contents);
+  } catch {
+    throw new Error("invalid UTF-8 test source");
+  }
+  if (source.includes("\0")) throw new Error("unsupported lexical region");
+  return source;
+}
+
+function selectionIssues(files, base, head, target) {
+  const before = new Map();
+  const after = new Map();
+  const errors = [];
+  const snapshots = new Map();
+  for (const { path, status } of files) {
+    if (!TEST_RE.test(path)) continue;
+    const state = snapshots.get(path) ?? {};
+    state.before ||= status !== "A";
+    state.after ||= status !== "D";
+    snapshots.set(path, state);
+  }
+  if (!snapshots.size) return { introduced: [], errors };
+  let ts;
+  try {
+    ts = createRequire(import.meta.url)("typescript");
+  } catch {
+    return { introduced: [], errors: ["TypeScript parser unavailable. Run pnpm install --frozen-lockfile --ignore-scripts."] };
+  }
+  const worktree = head ? "" : git(["rev-parse", "--show-toplevel"]);
+  const root = worktree.endsWith("\n") ? worktree.slice(0, -1) : worktree;
+  function scan(path, side, sha, entries) {
+    try {
+      entries.set(path, selectionDeclarations(ts, readTestSnapshot(root, path, sha), path));
+    } catch (error) {
+      const reason = error.code ? `unreadable test source (${error.code})` : error.message.split("\n")[0];
+      errors.push(`${path} (${side}): ${reason}`);
+    }
+  }
+  for (const [path, state] of snapshots) {
+    if (state.before) scan(path, "before", base, before);
+    if (state.after) scan(path, "after", head, after);
+  }
+
+  // Pair the lines which Git kept unchanged before spending any occurrences on moves.
+  const matched = new Set();
+  for (const [path, entries] of after) {
+    const previous = before.get(path);
+    if (!entries.length || !previous?.length) continue;
+    const diff = git(["diff", "-U0", "--no-renames", "--no-ext-diff", "--no-textconv", ...target, "--", `:(top,literal)${path}`]);
+    const hunks = [...diff.matchAll(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)];
+    for (const entry of entries) {
+      let shift = 0;
+      let changed = false;
+      for (const [, oldCount, start, newCount] of hunks) {
+        const count = Number(newCount ?? 1);
+        if (entry.gitLine < Number(start) + Number(count === 0)) break;
+        if (entry.gitLine < Number(start) + count) {
+          changed = true;
+          break;
+        }
+        shift += Number(oldCount ?? 1) - count;
+      }
+      if (changed) continue;
+      const old = previous.find((item) => item.gitLine === entry.gitLine + shift && item.key === entry.key && !matched.has(item));
+      if (old) {
+        matched.add(old);
+        matched.add(entry);
+      }
+    }
+  }
+
+  const available = new Map();
+  for (const entries of before.values()) {
+    for (const entry of entries) {
+      if (!matched.has(entry)) available.set(entry.key, (available.get(entry.key) ?? 0) + 1);
+    }
+  }
+  const introduced = [];
+  for (const [path, entries] of after) {
+    for (const entry of entries) {
+      if (matched.has(entry)) continue;
+      const remaining = available.get(entry.key) ?? 0;
+      if (remaining > 0) available.set(entry.key, remaining - 1);
+      else introduced.push(`${path}:${entry.line}: ${entry.chain}`);
+    }
+  }
+  return { introduced, errors };
 }
 
 function parseStatus(text) {
@@ -889,27 +1255,38 @@ export function run(argv, env = process.env, out = (s) => process.stdout.write(s
   // 4. Goldens
   const goldens = paths.filter((p) => /(^|\/)__golden__\//.test(p));
   if (!goldens.length) add("goldens", "PASS", "no golden changes");
-  else if (!gate) add("goldens", "EYES", `${goldens.length} golden file(s) changed, no gate block`, goldens);
+  else if (!gate) add("goldens", "FAIL", `${goldens.length} golden file(s) changed, no gate block`, goldens);
+  else if (!gate.goldens) add("goldens", "FAIL", `${goldens.length} golden file(s) changed, no goldens pattern`, goldens);
   else {
-    const out = goldens.filter((p) => !(gate.goldens && gate.goldens.test(p)));
+    const out = goldens.filter((p) => !gate.goldens.test(p));
     if (!bad("goldens", out, "golden file(s) outside the goldens pattern")) add("goldens", "PASS", `${goldens.length} golden file(s), all match goldens`, goldens);
   }
 
   // 5. Removed expectations
   const testPaths = paths.filter((p) => TEST_RE.test(p));
-  const removed = testPaths.length
-    ? removedLines(
-        git(["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", ...target, "--", ...testPaths.map((p) => `:(literal)${p}`)]),
-        (p) => {
-          try {
-            return git(["show", `${mb}:${p}`]);
-          } catch {
-            return null;
+  const selection = selectionIssues(files, mb, values.head ? headSha : null, target);
+  try {
+    const removed = testPaths.length
+      ? removedLines(
+          git(["-c", "core.quotePath=false", "diff", "-U0", "--no-renames", ...target, "--", ...testPaths.map((p) => `:(literal)${p}`)]),
+          (p) => {
+            try {
+              return git(["show", `${mb}:${p}`]);
+            } catch {
+              return null;
+            }
           }
-        }
-      )
-    : [];
-  if (!bad("removed-expectations", removed, "removed test line(s) with expectations", "EYES")) add("removed-expectations", "PASS", "none removed");
+        )
+      : [];
+    if (!bad("removed-expectations", removed, "removed test line(s) with expectations", "EYES")) add("removed-expectations", "PASS", "none removed");
+  } catch (error) {
+    if (!selection.errors.length) throw error;
+    add("removed-expectations", "FAIL", "test source unavailable for comparison");
+  }
+  const selectionDetails = [...selection.errors, ...selection.introduced];
+  if (!bad("test-selection", selectionDetails, "selection declaration(s) introduced or test snapshot(s) unreadable")) {
+    add("test-selection", "PASS", "none introduced");
+  }
 
   // 6. Dependencies
   const deps = paths.filter((p) => DEP_RE.test(p));
@@ -929,11 +1306,14 @@ export function run(argv, env = process.env, out = (s) => process.stdout.write(s
   // 8. Check
   let tail = null;
   if (values["run-check"]) {
-    const cmd = env.GATE_CHECK_CMD;
-    const r = cmd ? spawnSync(cmd, { shell: true, encoding: "utf8", env }) : spawnSync("pnpm", ["check"], { encoding: "utf8", env });
+    const r = spawnSync("pnpm", ["check"], {
+      encoding: "utf8",
+      env: { ...env, TURBO_FORCE: "true" },
+    });
     const text = `${r.stdout ?? ""}${r.stderr ?? ""}`.trimEnd().split("\n");
     tail = text.slice(-5);
-    add("check", r.status === 0 ? "PASS" : "FAIL", r.status === 0 ? "check exited 0" : `check exited ${r.status ?? r.signal ?? "with an error"}`);
+    const status = r.status ?? r.signal ?? "with an error";
+    add("check", r.status === 0 ? "PASS" : "FAIL", `check exited ${status} (pnpm check, Turbo cache reads disabled)`);
   } else add("check", "SKIP", "not run (no --run-check)");
 
   // 9. Tier
