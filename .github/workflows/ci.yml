@@ -44,15 +44,23 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/coverage-floor.test.mjs
       - run: pnpm build
-      - run: pnpm --filter @lgtm/core test:coverage
-      - run: pnpm --filter lgtm-review test:coverage
+      - run: >-
+          pnpm --filter @lgtm/core test:coverage
+          --coverage.reporter=text --coverage.reporter=html --coverage.reporter=clover
+          --coverage.reporter=json --coverage.reporter=json-summary
+      - run: >-
+          pnpm --filter lgtm-review test:coverage
+          --coverage.reporter=text --coverage.reporter=html --coverage.reporter=clover
+          --coverage.reporter=json --coverage.reporter=json-summary
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-reports
           path: |
             packages/core/coverage
             packages/cli/coverage
+      - run: node scripts/coverage-floor.mjs
 
   e2e:
     runs-on: ubuntu-latest
