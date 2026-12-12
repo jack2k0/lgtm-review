@@ -4,9 +4,9 @@
  * Node-free: the caller supplies the OS user names and the repository directory.
  * `redact` is pure, deterministic, idempotent (`redact(redact(x).text).text === redact(x).text`) and linear in the
  * input size: every regular expression below is either anchored by a literal prefix plus a lookbehind that stops
- * restarts inside a character run, or uses bounded quantifiers; the PEM scan, the cookie-header scan and the
- * entropy scan are manual single-pass scanners. Placeholders are `[redacted:<kind>]`, `~`, `<user>` and `<repo>`; none of them can match a
- * rule again.
+ * restarts inside a character run, or uses bounded quantifiers. The PEM, cookie-header, unquoted secret and
+ * entropy scans advance in a single pass. Placeholders are `[redacted:<kind>]`, `~`,
+ * `<user>` and `<repo>`; none of them can match a rule again.
  *
  * `count` is the total number of replacements made (one per redacted secret, path prefix, user name or e-mail).
  *
@@ -533,11 +533,16 @@ function redactAuthHeader(g: Groups): string | null {
  * A harmless quoted value is at most 4096 pieces. A secret key's quoted value has no length cap within the
  * line. A backslash escapes the next character only inside a secret key's value (`password="abc\"def"`).
  * A harmless value closes on the next quote of its kind, as on main, so `cfg='x\' apikey='hunter2'` does not
- * swallow the secret. The unquoted alternative keeps its own cap.
+ * swallow the secret.
  */
 const QUOTED_CAP = 4096;
 const ASSIGN_HEAD_SRC = String.raw`(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]{0,3}(?::=|[:=])[ \t]{0,8})`;
-const UNQUOTED_VALUE = /^(?:[^\s"',;)}\]]|;(?=\S)){3,300}/;
+const UNQUOTED_STOP_CHARS = String.raw`\s"',;)}\]`;
+const UNQUOTED_DELIMITER = new RegExp(`[${UNQUOTED_STOP_CHARS}]`, "g");
+const UNQUOTED_CHAR_SRC = String.raw`(?:[^${UNQUOTED_STOP_CHARS}]|;(?=\S))`;
+// Ordinary values are recursively searched for nested assignments. Match only a complete bounded value so
+// the outer scan can find embedded assignments in a long value without redacting only their prefix.
+const UNQUOTED_ORDINARY = new RegExp(`${UNQUOTED_CHAR_SRC}{3,300}(?!${UNQUOTED_CHAR_SRC})`, "y");
 const SECRET_WORD =
   /token(?!s|iz)|secret|passw(?:or)?d|pass[_-]?phrase|access[_-]?key|auth[_-]?key|api[_-]?key|credential|private[_-]?key|sshpass|(?:stripe|webhook|signing)[_-]?(?:key|secret|token|signature)|(?:^|[_.-])(?:pass|pwd|passwd)(?=$|[_.-])/;
 const NOT_SECRET_SUFFIX = /[_.-](?:file|path|dir|name|url|uri|type|count|limit|length|len|id|ttl|usage|budget|expires?|expiry)$/;
@@ -974,6 +979,22 @@ function openQuotedSecret(ident: string, keyQ: string, sep: string, value: strin
   return `${keyQ}${ident}${keyQ}${sep}${quote}${ph("secret")}`;
 }
 
+/** Unquoted assignments share delimiters. A semicolon followed by a non-space character stays in the value. */
+function scanUnquotedValue(text: string, start: number, secret: boolean): string | undefined {
+  if (!secret) {
+    UNQUOTED_ORDINARY.lastIndex = start;
+    return UNQUOTED_ORDINARY.exec(text)?.[0];
+  }
+  UNQUOTED_DELIMITER.lastIndex = start;
+  let end = text.length;
+  for (let stop = UNQUOTED_DELIMITER.exec(text); stop !== null; stop = UNQUOTED_DELIMITER.exec(text)) {
+    if (stop[0] === ";" && /\S/.test(text.charAt(stop.index + 1))) continue;
+    end = stop.index;
+    break;
+  }
+  return end - start >= 3 ? text.slice(start, end) : undefined;
+}
+
 /**
  * One left-to-right pass over assignments. Escapes apply only when the key is secret; harmless values close on
  * the next quote and are scanned again for an assignment inside them.
@@ -1039,9 +1060,8 @@ function redactAssignRegions(text: string, st: State): string {
       head.lastIndex = advance;
       continue;
     }
-    const uq = UNQUOTED_VALUE.exec(text.slice(at));
-    if (uq === null) continue;
-    const value = uq[0];
+    const value = scanUnquotedValue(text, at, secret);
+    if (value === undefined) continue;
     if (BLOCK_INDICATOR.test(value)) {
       head.lastIndex = at + value.length;
       continue;

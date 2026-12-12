@@ -3,8 +3,11 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { createAnalyzer } from "@lgtm/core";
+import { condenseForTitle } from "@lgtm/core";
 import type { FileDiff, PromptDetail, SessionAnalysis } from "@lgtm/core";
 import { buildExportInput } from "./export.js";
+import { formatText, redactAnalysis } from "./format.js";
+import { formatSummary } from "./summary.js";
 import { EXPORT_CSP, EXPORT_CSS, escapeHtml, renderExport, stripDroppedControls, type ExportInput, type ExportOptions } from "./export-html.js";
 
 const fixturesRoot = join(dirname(fileURLToPath(import.meta.url)), "../../core/fixtures");
@@ -689,5 +692,69 @@ describe("export stylesheet contrast", () => {
     expect(Object.keys(darkOnly).sort()).toEqual(Object.keys(light).sort());
     expect(EXPORT_CSS).toContain("@media screen and (prefers-color-scheme: dark)");
     expect(EXPORT_CSS).toContain("@media print");
+  });
+});
+
+describe("long unquoted passwords in exports", () => {
+  const removed = "abcd0123".repeat(75);
+  const added = "efab4567".repeat(75);
+  const oldLine = "password=" + removed + "; label=previous";
+  const newLine = "password=" + added + "; label=ordinary";
+  const redact = { usernames: [] };
+  const expected = "password=[redacted:secret]; label=ordinary";
+
+  function analyzeEdit() {
+    const sessionId = "synthetic-edit";
+    const file = "/home/user/project/config.txt";
+    const analyzer = createAnalyzer({ detail: true, sessionId, file: sessionId + ".jsonl" });
+    const records = [
+      { type: "user", message: { role: "user", content: "Update config." } },
+      {
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "tool_use", id: "edit-1", name: "Edit", input: { file_path: file, old_string: oldLine, new_string: newLine } }] },
+      },
+      {
+        type: "user",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "edit-1", content: "File updated." }] },
+        toolUseResult: {
+          type: "update",
+          structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-" + oldLine, "+" + newLine] }],
+        },
+      },
+    ];
+    records.forEach((record, i) => analyzer.push(JSON.stringify({ sessionId, uuid: "record-" + i, cwd: "/home/user/project", ...record })));
+    return { analyzer, analysis: analyzer.finish() };
+  }
+
+  test("removes complete passwords from added and removed Edit lines in rendered HTML", () => {
+    const { analyzer, analysis } = analyzeEdit();
+    const { input } = buildExportInput(analysis, analyzer, { diffs: true });
+    const { html } = renderExport(input, BASE);
+    for (const value of [removed, added]) {
+      expect(html).not.toContain(value);
+      expect(html).not.toContain(value.slice(300));
+    }
+    expect(html).toContain('<span class="dl dl-del"><span class="dp">-</span>password=[redacted:secret]; label=previous</span>');
+    expect(html).toContain('<span class="dl dl-add"><span class="dp">+</span>' + expected + '</span>');
+  });
+
+  test("redacts long assignments before formatting JSON, list, summary and title inputs", () => {
+    const { analyzer, analysis: edit } = analyzeEdit();
+    // The parser caps prompt previews. Supply the complete text at the formatter boundary.
+    const prompt = { ...edit.prompts[0]!, text: newLine };
+    const analysis = { ...edit, prompts: [prompt] };
+    const dir = "/home/user/project";
+    const raw = { dir, sessions: [analysis] };
+    const outputs = {
+      json: JSON.stringify(redactAnalysis(raw, redact)),
+      list: formatText(raw.sessions, { color: false, dir, redact }),
+      summary: formatSummary(analysis, { titles: true, ...redact }).replaceAll("\\", ""),
+      title: condenseForTitle(prompt, analyzer.details()[0] ?? null, redact),
+    };
+    for (const [mode, output] of Object.entries(outputs)) {
+      expect(output, mode).not.toContain(added);
+      expect(output, mode).not.toContain(added.slice(300));
+      expect(output, mode).toContain(expected);
+    }
   });
 });

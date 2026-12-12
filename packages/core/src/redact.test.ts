@@ -1961,3 +1961,28 @@ describe("S-47 phase 4: repoDirs (physical and logical repository paths)", () =>
     expect(redact("/real/phys/proj2/a /real/phys/proj/a", { repoDirs: ["/real/phys/proj"] }).text).toBe("/real/phys/proj2/a <repo>/a");
   });
 });
+
+describe("long unquoted secret assignments", () => {
+  test.each([299, 300, 301, 600])("redacts all %i characters before each delimiter", (length) => {
+    const value = "0123456789abcdef".repeat(Math.ceil(length / 16)).slice(0, length);
+    for (const delimiter of ["", " ", ", label=ordinary", "; label=ordinary", "); label=ordinary", "]\nlabel=ordinary", "}"]) {
+      expect(redact("password=" + value + delimiter)).toEqual({ text: "password=[redacted:secret]" + delimiter, count: 1 });
+    }
+  });
+
+  test("consumes a 16 MiB value without exhausting the regex stack", () => {
+    const value = "0123456789abcdef".repeat(1 << 20);
+    const result = redact("password=" + value + "; label=ordinary");
+    const expected = "password=[redacted:secret]; label=ordinary";
+    expect(result.text.length).toBe(expected.length);
+    expect(result).toEqual({ text: expected, count: 1 });
+  });
+
+  test("finds a long password nested in an unquoted ordinary assignment", () => {
+    const value = "0123456789abcdef".repeat(40);
+    expect(redact("cmd=password=" + value + " label=ordinary")).toEqual({
+      text: "cmd=password=[redacted:secret] label=ordinary",
+      count: 1,
+    });
+  });
+});
