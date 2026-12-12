@@ -86,6 +86,7 @@ const hitLog = build('cli-hit');
 if (!hitLog.includes('@lgtm/core:build: cache hit')) failures.push('core-cache');
 console.log(`cli-hit cache: ${hitLog.split('\n').filter((line) => /cache (hit|miss|bypass)/.test(line)).join(' | ')}`);
 compare('cli-hit', baseline, pack('cli-hit'), hitMarkers);
+// With the fix web is never restored from cache, so this web-hit path only exercises a restore on the base b76f739.
 build('control-clean', ['--force']);
 build('control-seed');
 const controlMarkers = plant();
