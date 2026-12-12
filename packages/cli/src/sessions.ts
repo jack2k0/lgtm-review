@@ -26,8 +26,9 @@ export async function readSessionDetail(file: SessionFile, repo: RepoScripts) {
 type OnReadError = (file: SessionFile, error: unknown) => void;
 
 /** CLI list and export share repository scripts within a single invocation. */
-export function createSessionReader(dir: string) {
+export function createSessionReader(dir: string, reportSummaryFailure?: (error: unknown) => void) {
   const repos = new Map<string, Promise<RepoScripts>>();
+  const reportedRepoLoads = new WeakSet<Promise<RepoScripts>>();
   function repoFor(file: SessionFile): Promise<RepoScripts> {
     const root = file.root ?? dir;
     let pending = repos.get(root);
@@ -45,10 +46,18 @@ export function createSessionReader(dir: string) {
     async summaries(files: readonly SessionFile[], onError?: OnReadError): Promise<SessionAnalysis[]> {
       const sessions: SessionAnalysis[] = [];
       for (const file of files) {
+        let pendingRepo: Promise<RepoScripts> | undefined;
         try {
-          sessions.push(await readSession(file, await repoFor(file)));
+          pendingRepo = repoFor(file);
+          const repo = await pendingRepo;
+          pendingRepo = undefined; // Only the repository load is shared across files.
+          sessions.push(await readSession(file, repo));
         } catch (error) {
           onError?.(file, error);
+          if (reportSummaryFailure && (pendingRepo === undefined || !reportedRepoLoads.has(pendingRepo))) {
+            if (pendingRepo !== undefined) reportedRepoLoads.add(pendingRepo);
+            reportSummaryFailure(error);
+          }
         }
       }
       return sessions;

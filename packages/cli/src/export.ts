@@ -216,12 +216,10 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
 
   let result;
   try {
-    const reader = createSessionReader(cmd.dir);
+    const reader = createSessionReader(cmd.dir, (error) => debugSessionReadFailure("export-sibling-summary", error));
     const detail = await reader.detail(file);
     // Inheritance depends on the other sessions of the project; unreadable ones are skipped.
-    const siblings = await reader.summaries(files.filter((f) => f !== file), (_file, error) => {
-      debugSessionReadFailure("export-sibling-summary", error);
-    });
+    const siblings = await reader.summaries(files.filter((f) => f !== file));
     const analysis = markInherited([detail.analysis, ...siblings])[0]!;
     const { input, capped } = buildExportInput(analysis, detail.analyzer, { diffs: cmd.diffs });
     if (capped) console.error("warning: diffs omitted (size cap)");

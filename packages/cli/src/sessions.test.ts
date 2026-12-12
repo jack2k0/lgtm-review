@@ -122,6 +122,29 @@ test("CLI summaries preserve reader inputs, order, metadata and the error callba
   expect(repo.mock.calls).toEqual([[worktree], [dir], [worktree], [dir]]);
 });
 
+test("CLI reports a shared repository load failure to onError for every affected file", async () => {
+  const { dir, worktree, fork, owner, broken } = fixture();
+  const files: SessionFile[] = [
+    { path: fork, id: "fork", mtimeMs: 1, root: worktree },
+    { path: broken, id: "broken", mtimeMs: 2, root: worktree },
+    { path: owner, id: "owner", mtimeMs: 3 },
+  ];
+  const failure = new Error("synthetic repository read failure");
+  const errors = vi.fn();
+  repo.mockRejectedValueOnce(failure);
+
+  const result = await analyzeSessions(files, dir, errors);
+
+  expect(result.map((a) => a.sessionId)).toEqual(["owner"]);
+  expect(repo.mock.calls).toEqual([[worktree], [dir]]);
+  expect(summary.mock.calls).toEqual([[owner, expectedOptions("owner", "test")]]);
+  expect(errors.mock.calls.map(([file]) => file)).toEqual(files.slice(0, 2));
+  for (const [, error] of errors.mock.calls) expect(error).toBe(failure);
+
+  expect((await analyzeSessions(files, dir)).map((a) => a.sessionId)).toEqual(["fork", "broken", "owner"]);
+  expect(repo.mock.calls).toEqual([[worktree], [dir], [worktree], [dir]]);
+});
+
 test("detail reader keeps the analyzer and annotates only supplied metadata", async () => {
   const { dir, worktree, fork, owner } = fixture();
   const wtScripts = await loadRepoScripts(worktree);
@@ -245,6 +268,40 @@ describe("session diagnostic probe", () => {
   });
 });
 
+test("shared repository diagnostic probe", async () => {
+  const { dir, worktree, roots, projectsDir, owner, broken, out } = fixture();
+  const shared = join(dirname(owner), "synthetic-shared-repo.jsonl");
+  const independent = join(dirname(broken), "synthetic-independent-read.jsonl");
+  for (const path of [shared, independent]) {
+    copyFileSync(owner, path);
+    utimesSync(path, 1_700_000_003, 1_700_000_003);
+  }
+  const command = { dir, roots, projectsDir, out, prefix: "fork-resume-b", force: false, titles: false, diffs: true };
+  const error = Object.assign(new Error(messageCanary), { code: "EIO" });
+  repo.mockResolvedValueOnce(expectedOptions("fork-resume-b", "lint").repo).mockRejectedValueOnce(error);
+  summary.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  expect(await runExport(command)).toBe(0);
+  expect(errors).not.toHaveBeenCalled();
+  expect(repo.mock.calls).toEqual([[worktree], [dir]]);
+  expect(summary.mock.calls.map(([path]) => path)).toEqual([independent, broken]);
+  expect(readFileSync(out, "utf8")).toContain('class="diff"');
+
+  expect(await runExport({ ...command, force: true })).toBe(0);
+  expect(repo.mock.calls).toEqual([[worktree], [dir], [worktree], [dir]]);
+  expect(summary.mock.calls.map(([path]) => path)).toEqual([independent, broken, independent, shared, broken, owner]);
+  expect(readFileSync(out, "utf8")).toContain("3 prompts inherited from fork-res omitted.");
+});
+
+function diagnosticProbe(pattern: string, nodeDebug: string) {
+  // Node initializes debuglog at startup; changing process.env in a running worker is insufficient.
+  const cli = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
+  return exec(process.execPath, [cli, "run", "src/sessions.test.ts", "-t", pattern], {
+    env: { ...process.env, NODE_DEBUG: nodeDebug, NO_COLOR: "1", FORCE_COLOR: "0" },
+  });
+}
+
 test.each([
   { mode: "disabled", nodeDebug: "", expected: [] },
   {
@@ -253,17 +310,27 @@ test.each([
     expected: ["api-summary ENOENT", "api-detail UNKNOWN", "api-detail UNKNOWN", "api-detail UNKNOWN", "export-sibling-summary EACCES"],
   },
 ])("per-file diagnostic with NODE_DEBUG $mode", async ({ nodeDebug, expected }) => {
-  // Node initializes debuglog at startup; changing process.env in a running worker is insufficient.
-  const cli = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
-  const { stdout, stderr } = await exec(process.execPath, [cli, "run", "src/sessions.test.ts", "-t", "^session diagnostic probe"], {
-    env: { ...process.env, NODE_DEBUG: nodeDebug, NO_COLOR: "1", FORCE_COLOR: "0" },
-  });
+  const { stdout, stderr } = await diagnosticProbe("^session diagnostic probe", nodeDebug);
 
   expect(stdout).toMatch(/2 passed/);
   const debugLines = stderr.split("\n").filter((line) => line.startsWith("LGTM-SESSION "));
   expect(debugLines).toHaveLength(expected.length);
   expect(debugLines.map((line) => line.replace(/^LGTM-SESSION \d+: /, "")).sort()).toEqual([...expected].sort());
   for (const secret of [messageCanary, codeCanary, "MESSAGE-CANARY", "CODE-CANARY", "/synthetic/private-message", "/synthetic/private-code", "sk-test-message123", "sk-test-code456", folderCanary, brokenId, "fork-resume-b.jsonl"]) {
+    expect(stderr).not.toContain(secret);
+  }
+});
+
+test.each([
+  { mode: "disabled", nodeDebug: "", expected: [] },
+  { mode: "enabled", nodeDebug: "lgtm-session", expected: Array(3).fill("export-sibling-summary EIO") },
+])("shared repository diagnostic with NODE_DEBUG $mode", async ({ nodeDebug, expected }) => {
+  const { stdout, stderr } = await diagnosticProbe("^shared repository diagnostic probe$", nodeDebug);
+
+  expect(stdout).toMatch(/1 passed/);
+  const debugLines = stderr.split("\n").filter((line) => line.startsWith("LGTM-SESSION "));
+  expect(debugLines.map((line) => line.replace(/^LGTM-SESSION \d+: /, ""))).toEqual(expected);
+  for (const secret of [messageCanary, "MESSAGE-CANARY", "/synthetic/private-message", "sk-test-message123", folderCanary]) {
     expect(stderr).not.toContain(secret);
   }
 });
