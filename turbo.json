@@ -3,7 +3,8 @@
   "globalDependencies": ["tsconfig.base.json", "scripts/**"],
   "tasks": {
     "build": { "dependsOn": ["^build"], "outputs": ["dist/**"] },
-    "lgtm-review#build": { "dependsOn": ["^build", "@lgtm/web#build"], "outputs": ["dist/**"] },
+    "@lgtm/web#build": { "dependsOn": ["^build"], "outputs": ["dist/**"], "cache": false },
+    "lgtm-review#build": { "dependsOn": ["^build", "@lgtm/web#build"], "outputs": ["dist/**"], "cache": false },
     "typecheck": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build", "build"] },
     "test:perf": { "dependsOn": ["^build", "build"], "cache": false },
