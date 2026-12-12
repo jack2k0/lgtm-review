@@ -43,8 +43,8 @@ function analyzeEdit(prompt: string, patches: string[][]) {
   }
   const analysis = analyzer.finish();
   const { input } = buildExportInput(analysis, analyzer, { diffs: true });
-  const { html } = renderExport(input, { titles: true, diffs: true, exportedAt: "2026-01-01", redact: options });
-  return { analysis, input, html };
+  const { html, redactions } = renderExport(input, { titles: true, diffs: true, exportedAt: "2026-01-01", redact: options });
+  return { analysis, input, html, redactions };
 }
 
 function expectHidden(out: string, secret: string) {
@@ -100,4 +100,50 @@ test("an ambiguous row suppresses its projection and keeps the other side aligne
   expect(html).toContain("display: enabled");
   expect(html).toContain("retries: 3");
   expect(html.match(/class="dl dl-(?:add|del|ctx)"/g)).toHaveLength(5);
+});
+
+test.each([
+  ["continued scalar", ["+password:", `+  ${OLD}`, `+    ${NEW}`]],
+  ["after a blank row", ["+password:", "+", `+  ${NEW}`]],
+  ["after a comment", ["+password:", "+  # hint", `+  ${NEW}`]],
+  ["after an inline comment", ["+password: # hint", `+  ${NEW}`]],
+])("Edit export redacts a short YAML value %s", (_, patch) => {
+  const { html } = analyzeEdit("Update credentials.", [[...patch, " mode: safe"], ["+  ordinary"]]);
+  expectHidden(html, NEW);
+  expectHidden(html, OLD);
+  expect(html).toContain("mode: safe");
+  expect(html).toContain("  ordinary");
+  expect(html.match(/class="dl dl-(?:add|del|ctx)"/g)).toHaveLength(patch.length + 2);
+});
+
+test("Edit export counts a redaction in context once, with an unrelated edit in the same hunk", () => {
+  const patches = [[" password:", `   ${SHARED}`, "-mode: strict", "+mode: safe"]];
+  const visible = analyzeEdit("Update credentials.", patches);
+  const control = analyzeEdit("Update credentials.", [[" display:", "   ordinary", "-mode: strict", "+mode: safe"]]);
+  expectHidden(visible.html, SHARED);
+  expect(visible.redactions - control.redactions).toBe(1);
+});
+
+test("Edit export preserves whole-hunk protection for a credential shape split across sides", () => {
+  const { html } = analyzeEdit("Update credentials.", [[
+    "-machine example.test", " login deploy", `+password ${NEW}`,
+  ]]);
+  expectHidden(html, NEW);
+  expect(html).toContain("password [redacted:secret]");
+});
+
+test("added ordinary YAML text does not inherit a removed password key", () => {
+  const { html } = analyzeEdit("Move credential settings.", [[
+    "-password:", "+  ordinary", `-  ${OLD}`, " mode: safe",
+  ]]);
+  expectHidden(html, OLD);
+  expect(html).toContain("  ordinary");
+  expect(html).toContain("mode: safe");
+});
+
+test("literal tildes inside secrets do not cancel displayed redactions", () => {
+  const hidden = analyzeEdit("Update credentials.", [["+password=hunt~er", " mode: safe"]]);
+  const control = analyzeEdit("Update credentials.", [["+display=public", " mode: safe"]]);
+  expect(hidden.html).toContain("password=[redacted:secret]");
+  expect(hidden.redactions - control.redactions).toBe(1);
 });

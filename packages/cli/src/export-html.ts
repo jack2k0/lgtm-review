@@ -28,7 +28,7 @@ export interface ExportOptions {
 
 export interface ExportResult {
   html: string;
-  /** Total number of redaction replacements made while rendering (see `redact`). */
+  /** Total redactions in rendered content. Diff rows count their displayed replacements. */
   redactions: number;
 }
 
@@ -200,38 +200,47 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
         if (l.t === "+") hunkAdded++;
         else if (l.t === "-") hunkRemoved++;
       }
-      // Removed and added rows can interrupt each other's YAML, PEM and other multiline values.
-      // Project each side independently, then reassemble the original row order.
+      const source = h.lines.map((l) => l.s);
+      const diffOptions = { ...opts.redact, envFile: env };
       const project = (excluded: "+" | "-"): string[] => {
-        const source = h.lines.filter((l) => l.t !== excluded).map((l) => l.s);
-        if (source.length === 0) return [];
-        // Flattening invents new adjacency between unrelated YAML fields and loses row boundaries.
-        const body = redact(dropControlsKeepEscapes(source.join("\n")), { ...opts.redact, envFile: env });
+        const side = h.lines.filter((l) => l.t !== excluded).map((l) => l.s);
+        if (side.length === 0) return [];
+        const body = redact(dropControlsKeepEscapes(side.join("\n")), diffOptions);
         const rows = stripDroppedControls(body.text).split("\n");
-        if (rows.length === source.length && source.every((line) => !line.includes("\n"))) {
-          redactions += body.count;
-          return rows;
-        }
-        // Decoding or malformed input can make the number of lines ambiguous. Preserve row positions and hide
-        // their contents when the redacted text can no longer be mapped back to the source rows.
-        redactions += source.length;
-        return source.map(() => "[redacted]");
+        if (rows.length === side.length && side.every((line) => !line.includes("\n"))) return rows;
+        // Decoding or malformed input can make alignment ambiguous. Hide the affected projection.
+        return side.map(() => "[redacted]");
       };
+      // The display order still matters for credential shapes that were protected before the sides split.
+      // Plain YAML scalar detection needs a single version's indentation and adjacency.
+      const legacyOpts = { envFile: env, yamlPlainScalars: false };
+      const mixed = red(source.join("\n"), legacyOpts).text.split("\n");
+      const original = source.map(stripDroppedControls);
+      const legacy = mixed.length === source.length && source.every((line) => !line.includes("\n"))
+        ? mixed
+        : source.map((line) => red(line, legacyOpts).text);
       const before = project("+");
       const after = h.lines.every((l) => l.t === " ") ? before : project("-");
+      const combine = (base: string, a: string, b: string): string => {
+        if (a === b || b === base) return a;
+        if (a === base) return b;
+        return "[redacted]";
+      };
       let oldIndex = 0;
       let newIndex = 0;
-      const lines = h.lines.map((l) => {
-        if (l.t === "-") return before[oldIndex++]!;
-        if (l.t === "+") return after[newIndex++]!;
-        const oldLine = before[oldIndex++]!;
-        const newLine = after[newIndex++]!;
-        if (oldLine === newLine) return oldLine;
-        const original = stripDroppedControls(l.s);
-        if (oldLine === original) return newLine;
-        if (newLine === original) return oldLine;
-        redactions++;
-        return "[redacted]";
+      const replacements = [/\[redacted(?::[a-z0-9-]+)?\]/g, /<repo>/g, /<user>/g, /~/g];
+      const lines = h.lines.map((l, i) => {
+        const base = original[i]!;
+        const oldLine = l.t === "+" ? base : before[oldIndex++]!;
+        const newLine = l.t === "-" ? base : after[newIndex++]!;
+        const visible = combine(base, combine(base, oldLine, newLine), legacy[i]!);
+        // Count replacements on rendered rows, so a shared row contributes only once.
+        if (visible !== base) {
+          const introduced = replacements.reduce((count, marker) =>
+            count + Math.max(0, (visible.match(marker)?.length ?? 0) - (base.match(marker)?.length ?? 0)), 0);
+          redactions += Math.max(1, introduced);
+        }
+        return visible;
       });
       const rows = h.lines.map((l, i) => `<span class="dl ${l.t === "+" ? "dl-add" : l.t === "-" ? "dl-del" : "dl-ctx"}"><span class="dp">${l.t}</span>${bodyText(lines[i]!)}</span>`);
       hunks.push(`<span class="dl dl-hunk">${t(h.header)}</span>${rows.join("")}`);

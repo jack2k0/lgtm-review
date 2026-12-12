@@ -22,6 +22,8 @@ export interface RedactOptions {
   repoDirs?: readonly string[];
   /** The text is the content of an `.env*` file: every `KEY=value` value is redacted. */
   envFile?: boolean;
+  /** Disable plain YAML scalar detection when adjacent rows may come from different files or file versions. */
+  yamlPlainScalars?: boolean;
 }
 
 export interface RedactResult {
@@ -1239,20 +1241,6 @@ function redactNextLine(text: string, st: State): string {
       continue;
     }
 
-    // A YAML scalar has stronger evidence than a free-form next-line value: the key occupies its own
-    // mapping entry and the value is deeper. Keep nested mapping entries, collections and comments intact.
-    if (isSec && m[3]!.includes(":") && !STRUCTURE_LINE.test(fullNextLine) && !/^[{\[]/.test(trimmed)) {
-      const keyPrefix = text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index);
-      if (/^[ \t]*(?:-[ \t]+)*$/.test(keyPrefix) && indentCols(fullNextLine) > indentCols(keyPrefix.replace(/-/g, " "))) {
-        const indent = fullNextLine.slice(0, fullNextLine.length - fullNextLine.trimStart().length);
-        out += text.slice(from, nextLineStart) + indent + ph("secret");
-        from = nextLineEnd;
-        st.count++;
-        re.lastIndex = nextLineEnd;
-        continue;
-      }
-    }
-
     let schemePrefix = "";
     let token = trimmed;
     const schemeMatch = /^(Basic|Bearer)[ \t]+(\S+)$/i.exec(trimmed);
@@ -1300,6 +1288,42 @@ function redactNextLine(text: string, st: State): string {
   return from === 0 ? text : out + text.slice(from);
 }
 
+const STRUCTURE_LINE = /^[ \t]*(?:#|```|~~~|---[ \t]*$|\.\.\.[ \t]*$|[}\]][ \t,]*$|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
+const PLAIN_SCALAR_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*(?:#[^\r\n]*)?\r?\n/gm;
+
+/** YAML folds deeper-indented plain scalar rows into the value of the preceding key. */
+function redactPlainScalars(text: string, st: State): string {
+  if (!text.includes("\n") || !text.includes(":")) return text;
+  PLAIN_SCALAR_KEY.lastIndex = 0;
+  let out = "";
+  let from = 0;
+  let m: RegExpExecArray | null;
+  while ((m = PLAIN_SCALAR_KEY.exec(text)) !== null) {
+    if (!isSecretKey(m[3]!)) continue;
+    const keyIndent = indentCols(m[1]!.replace(/-/g, " "));
+    let pos = PLAIN_SCALAR_KEY.lastIndex;
+    while (pos < text.length) {
+      let end = pos;
+      while (end < text.length && text[end] !== "\r" && text[end] !== "\n") end++;
+      const line = text.slice(pos, end);
+      const trimmed = line.trim();
+      if (trimmed !== "" && !trimmed.startsWith("#")) {
+        const marker = WHOLE_REDACTION_MARKER.test(trimmed);
+        if (indentCols(line) <= keyIndent || STRUCTURE_LINE.test(line) || (!marker && /^[{\[]/.test(trimmed))) break;
+        if (!marker) {
+          const indent = line.slice(0, line.length - line.trimStart().length);
+          out += text.slice(from, pos) + indent + ph("secret");
+          from = end;
+          st.count++;
+        }
+      }
+      pos = end + (text[end] === "\r" && text[end + 1] === "\n" ? 2 : 1);
+    }
+    PLAIN_SCALAR_KEY.lastIndex = pos;
+  }
+  return from === 0 ? text : out + text.slice(from);
+}
+
 /**
  * A secret key with a YAML block scalar (`password: |`, `>-`, `|2+`, optional comment): every following line that is
  * indented deeper than the key is secret text. The key starts its line (optional `- `); blank lines stay as they are
@@ -1309,7 +1333,6 @@ function redactNextLine(text: string, st: State): string {
  * following line is content until a blank line, a `key:` line, a list item, a comment, a code fence, `---`, `...`
  * or a line that is only `}` or `]`.
  */
-const STRUCTURE_LINE = /^[ \t]*(?:#|```|~~~|---[ \t]*$|\.\.\.[ \t]*$|[}\]][ \t,]*$|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
 const BLOCK_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*(?:[!&]\S*[ \t]+){0,2}[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*(?:#[^\r\n]*)?(?=\r?\n)/gm;
 
 function redactBlockScalars(text: string, st: State): string {
@@ -2248,6 +2271,7 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
   }
 
   t = redactBlockScalars(t, st);
+  if (opts.yamlPlainScalars !== false) t = redactPlainScalars(t, st);
   t = redactAssignRegions(t, st);
   t = redactNextLine(t, st);
   t = redactSecretTableCells(t, st);
