@@ -3,13 +3,14 @@ import { constants, realpathSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
-import { analyzeFile, analyzeFileDetail, discoverRootSessions, gitCrosscheck, loadRepoScripts, projectDirFor, subagentStamp, type SessionFile, type SessionRoot } from "@lgtm/core/node";
+import { discoverRootSessions, gitCrosscheck, loadRepoScripts, projectDirFor, subagentStamp, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { buildBeats, condenseForTitle, inheritedSource, markInherited, needsAttention, ownershipRanks } from "@lgtm/core";
 import type { Analyzer, GitCrosscheckResponse, ImportMapResponse, PlayResponse, PromptDetail, RedactOptions, SessionAnalysis, SessionSummary, Status } from "@lgtm/core";
 import { planImportMap, toRepoRelative } from "./map.js";
 import { osUsernames } from "./export.js";
 import { repoDirOpts } from "./paths.js";
 import { sortSessions } from "./format.js";
+import { debugSessionReadFailure, readSession, readSessionDetail } from "./sessions.js";
 import { etagFor, ifNoneMatch, sendJson, sendNotModified, type ApiHandler } from "./http.js";
 import type { ServerOptions } from "./server.js";
 
@@ -169,9 +170,7 @@ export function createApi(opts: ServerOptions): ApiHandler {
       detailCache.set(f.path, hit);
     } else {
       const entry = loadRepoScripts(f.root ?? opts.dir).then(async (repo): Promise<DetailEntry> => {
-        const { analysis, analyzer } = await analyzeFileDetail(f.path, { repo, sessionId: f.id, file: `${f.id}.jsonl` });
-        if (f.archived) analysis.archived = true;
-        if (f.worktree !== undefined) analysis.worktree = f.worktree;
+        const { analysis, analyzer } = await readSessionDetail(f, repo);
         const details = analyzer.details();
         return { analysis, analyzer, details, bytes: analyzer.detailBytes() };
       });
@@ -183,8 +182,9 @@ export function createApi(opts: ServerOptions): ApiHandler {
           slot.bytes = e.bytes;
           if (detailCache.get(f.path) === slot) trimDetailCache(f.path);
         },
-        () => {
+        (error) => {
           if (detailCache.get(f.path) === slot) detailCache.delete(f.path);
+          debugSessionReadFailure("api-detail", error);
         },
       );
     }
@@ -200,20 +200,14 @@ export function createApi(opts: ServerOptions): ApiHandler {
     const current = pollGeneration === generation;
     let entry = current ? summaryCache.get(f.path) : undefined;
     if (!entry || entry.key !== key) {
-      const analysis = loadRepoScripts(f.root ?? opts.dir).then(async (repo) => {
-        const a = await analyzeFile(f.path, { repo, sessionId: f.id, file: `${f.id}.jsonl` });
-        if (f.archived) a.archived = true;
-        if (f.worktree !== undefined) a.worktree = f.worktree;
-        return a;
-      });
+      const analysis = loadRepoScripts(f.root ?? opts.dir).then((repo) => readSession(f, repo));
       const slot = { key, analysis };
       entry = slot;
-      if (current) {
-        summaryCache.set(f.path, slot);
-        analysis.catch(() => {
-          if (summaryCache.get(f.path) === slot) summaryCache.delete(f.path);
-        });
-      }
+      if (current) summaryCache.set(f.path, slot);
+      analysis.catch((error) => {
+        if (current && summaryCache.get(f.path) === slot) summaryCache.delete(f.path);
+        debugSessionReadFailure("api-summary", error);
+      });
     }
     try {
       return await entry.analysis;
