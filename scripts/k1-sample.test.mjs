@@ -84,3 +84,19 @@ test('late writes and new forks exclude only their own families at capture', () 
   assert.throws(() => draw({ asOf, capturedAt: capturedAt - 1, sessions }))
   assert.throws(() => draw({ asOf, capturedAt: asOf - 1, sessions: [] }))
 })
+
+test('seeded ranks select the ordered whole-family prefixes in both layers', () => {
+  const sessions = ['A', 'C'].flatMap(layer => ['a', 'b', 'c'].map(suffix => {
+    const id = layer + suffix
+    return row(id, { tools: layer === 'C' ? ['Agent'] : [],
+      prompts: Array.from({ length: 400 }, (_, i) => `${id}-${i}`) })
+  }))
+  // Independently computed SHA-256 of JSON.stringify([589395467, layer, JSON.stringify(['p', id])]).
+  const ids = groups => groups.map(group => group.members[0])
+  const targeted = draw({ asOf, sessions, cTarget: 750 })
+  assert.deepEqual(ids(targeted.selected.A), ['Ac', 'Ab'])
+  assert.deepEqual(ids(targeted.selected.C), ['Cc', 'Cb'])
+  assert.equal(targeted.aggregate.counts.A.sampledPrompts, 800)
+  assert.equal(targeted.aggregate.counts.C.sampledPrompts, 800)
+  assert.deepEqual(ids(draw({ asOf, sessions }).selected.C), ['Cc', 'Cb', 'Ca'])
+})
