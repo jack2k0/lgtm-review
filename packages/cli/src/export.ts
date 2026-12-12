@@ -5,10 +5,11 @@ import { userInfo } from "node:os";
 import { promisify } from "node:util";
 import { basename, dirname, join, resolve } from "node:path";
 import { markInherited } from "@lgtm/core";
-import type { Analyzer, FileDiff, RepoScripts, SessionAnalysis } from "@lgtm/core";
-import { analyzeFile, analyzeFileDetail, discoverRootSessions, loadRepoScripts, projectDirFor, type SessionFile, type SessionRoot } from "@lgtm/core/node";
+import type { Analyzer, FileDiff, SessionAnalysis } from "@lgtm/core";
+import { discoverRootSessions, projectDirFor, type SessionFile, type SessionRoot } from "@lgtm/core/node";
 import { renderExport, type ExportInput } from "./export-html.js";
 import { isInside, repoDirOpts } from "./paths.js";
+import { createSessionReader, debugSessionReadFailure } from "./sessions.js";
 
 /** Native realpath: a case-different spelling on a case-insensitive filesystem resolves to the canonical one. */
 const realpath = promisify(realpathCb.native);
@@ -215,36 +216,14 @@ export async function runExport(cmd: ExportCommand): Promise<number> {
 
   let result;
   try {
-    const repos = new Map<string, Promise<RepoScripts>>();
-    const repoFor = (d: string) => {
-      let p = repos.get(d);
-      if (!p) repos.set(d, (p = loadRepoScripts(d)));
-      return p;
-    };
-    const repo = await repoFor(file.root ?? cmd.dir);
-    const detail = await analyzeFileDetail(file.path, { repo, sessionId: file.id, file: `${file.id}.jsonl` });
-    if (file.archived) detail.analysis.archived = true;
-    if (file.worktree !== undefined) detail.analysis.worktree = file.worktree;
-    const { analyzer } = detail;
+    const reader = createSessionReader(cmd.dir);
+    const detail = await reader.detail(file);
     // Inheritance depends on the other sessions of the project; unreadable ones are skipped.
-    const all: SessionAnalysis[] = [detail.analysis];
-    for (const f of files) {
-      if (f === file) continue;
-      try {
-        const a = await analyzeFile(f.path, {
-          repo: await repoFor(f.root ?? cmd.dir),
-          sessionId: f.id,
-          file: `${f.id}.jsonl`,
-        });
-        if (f.archived) a.archived = true;
-        if (f.worktree !== undefined) a.worktree = f.worktree;
-        all.push(a);
-      } catch {
-        // skipped, like the list does
-      }
-    }
-    const analysis = markInherited(all)[0]!;
-    const { input, capped } = buildExportInput(analysis, analyzer, { diffs: cmd.diffs });
+    const siblings = await reader.summaries(files.filter((f) => f !== file), (_file, error) => {
+      debugSessionReadFailure("export-sibling-summary", error);
+    });
+    const analysis = markInherited([detail.analysis, ...siblings])[0]!;
+    const { input, capped } = buildExportInput(analysis, detail.analyzer, { diffs: cmd.diffs });
     if (capped) console.error("warning: diffs omitted (size cap)");
     result = renderExport(input, {
       titles: cmd.titles,
