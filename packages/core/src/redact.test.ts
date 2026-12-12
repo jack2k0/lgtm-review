@@ -1978,6 +1978,22 @@ describe("long unquoted secret assignments", () => {
     expect(result).toEqual({ text: expected, count: 1 });
   });
 
+  test.each([
+    "pQ7k".repeat(150) + "[suffix",
+    "pQ7k".repeat(150) + "(suffix",
+    "pQ7k".repeat(150) + "${suffix",
+    "aa!".repeat(200) + "[suffix",
+    "${" + "abcd".repeat(150) + "_value}",
+    "a.b.".repeat(150) + "value",
+    "[redacted:" + "abcd".repeat(150) + "]",
+  ])("redacts a long value that resembles code or a placeholder", (value) => {
+    const delimiter = /[}\]]$/.exec(value)?.[0] ?? "";
+    const expected = "password=[redacted:secret]" + delimiter + "; label=ordinary";
+    const result = redact("password=" + value + "; label=ordinary");
+    expect(result).toEqual({ text: expected, count: 1 });
+    expect(redact(result.text)).toEqual({ text: expected, count: 0 });
+  });
+
   test("finds a long password nested in an unquoted ordinary assignment", () => {
     const value = "0123456789abcdef".repeat(40);
     expect(redact("cmd=password=" + value + " label=ordinary")).toEqual({

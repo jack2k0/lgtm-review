@@ -703,7 +703,7 @@ describe("long unquoted passwords in exports", () => {
   const redact = { usernames: [] };
   const expected = "password=[redacted:secret]; label=ordinary";
 
-  function analyzeEdit() {
+  function analyzeEdit(oldText = oldLine, newText = newLine) {
     const sessionId = "synthetic-edit";
     const file = "/home/user/project/config.txt";
     const analyzer = createAnalyzer({ detail: true, sessionId, file: sessionId + ".jsonl" });
@@ -711,14 +711,14 @@ describe("long unquoted passwords in exports", () => {
       { type: "user", message: { role: "user", content: "Update config." } },
       {
         type: "assistant",
-        message: { role: "assistant", content: [{ type: "tool_use", id: "edit-1", name: "Edit", input: { file_path: file, old_string: oldLine, new_string: newLine } }] },
+        message: { role: "assistant", content: [{ type: "tool_use", id: "edit-1", name: "Edit", input: { file_path: file, old_string: oldText, new_string: newText } }] },
       },
       {
         type: "user",
         message: { role: "user", content: [{ type: "tool_result", tool_use_id: "edit-1", content: "File updated." }] },
         toolUseResult: {
           type: "update",
-          structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-" + oldLine, "+" + newLine] }],
+          structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-" + oldText, "+" + newText] }],
         },
       },
     ];
@@ -731,6 +731,23 @@ describe("long unquoted passwords in exports", () => {
     const { input } = buildExportInput(analysis, analyzer, { diffs: true });
     const { html } = renderExport(input, BASE);
     for (const value of [removed, added]) {
+      expect(html).not.toContain(value);
+      expect(html).not.toContain(value.slice(300));
+    }
+    expect(html).toContain('<span class="dl dl-del"><span class="dp">-</span>password=[redacted:secret]; label=previous</span>');
+    expect(html).toContain('<span class="dl dl-add"><span class="dp">+</span>' + expected + '</span>');
+  });
+
+  test("redacts long Edit values with embedded opening brackets in HTML", () => {
+    const oldValue = "aa!".repeat(200) + "[oldsuffix";
+    const newValue = "pQ7k".repeat(150) + "(newsuffix";
+    const { analyzer, analysis } = analyzeEdit(
+      "password=" + oldValue + "; label=previous",
+      "password=" + newValue + "; label=ordinary",
+    );
+    const { input } = buildExportInput(analysis, analyzer, { diffs: true });
+    const { html } = renderExport(input, BASE);
+    for (const value of [oldValue, newValue]) {
       expect(html).not.toContain(value);
       expect(html).not.toContain(value.slice(300));
     }

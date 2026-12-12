@@ -537,12 +537,13 @@ function redactAuthHeader(g: Groups): string | null {
  */
 const QUOTED_CAP = 4096;
 const ASSIGN_HEAD_SRC = String.raw`(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]{0,3}(?::=|[:=])[ \t]{0,8})`;
+const UNQUOTED_VALUE_CAP = 300;
 const UNQUOTED_STOP_CHARS = String.raw`\s"',;)}\]`;
 const UNQUOTED_DELIMITER = new RegExp(`[${UNQUOTED_STOP_CHARS}]`, "g");
 const UNQUOTED_CHAR_SRC = String.raw`(?:[^${UNQUOTED_STOP_CHARS}]|;(?=\S))`;
 // Ordinary values are recursively searched for nested assignments. Match only a complete bounded value so
 // the outer scan can find embedded assignments in a long value without redacting only their prefix.
-const UNQUOTED_ORDINARY = new RegExp(`${UNQUOTED_CHAR_SRC}{3,300}(?!${UNQUOTED_CHAR_SRC})`, "y");
+const UNQUOTED_ORDINARY = new RegExp(`${UNQUOTED_CHAR_SRC}{3,${UNQUOTED_VALUE_CAP}}(?!${UNQUOTED_CHAR_SRC})`, "y");
 const SECRET_WORD =
   /token(?!s|iz)|secret|passw(?:or)?d|pass[_-]?phrase|access[_-]?key|auth[_-]?key|api[_-]?key|credential|private[_-]?key|sshpass|(?:stripe|webhook|signing)[_-]?(?:key|secret|token|signature)|(?:^|[_.-])(?:pass|pwd|passwd)(?=$|[_.-])/;
 const NOT_SECRET_SUFFIX = /[_.-](?:file|path|dir|name|url|uri|type|count|limit|length|len|id|ttl|usage|budget|expires?|expiry)$/;
@@ -833,7 +834,8 @@ function redactAssign(g: Groups, st: State): string | null {
     kClean === "pwd" ||
     kClean === "secret";
   const minLen = sep.includes("=") ? 3 : isPassLike ? 3 : 4;
-  if (v.length < minLen || isNonLiteral(v, false, true)) return null;
+  // Beyond the former scan cap, the heuristic exemptions can expose an entire long literal.
+  if (v.length < minLen || (v.length <= UNQUOTED_VALUE_CAP && isNonLiteral(v, false, true))) return null;
   return head + ph("secret");
 }
 
