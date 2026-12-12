@@ -106,12 +106,16 @@ function SessionView({ token, id, show, onReturn }: { token: string | null; id: 
 }
 
 function StepsRoute({ token, id, index, onReturn }: { token: string | null; id: string; index: number; onReturn: ReturnTo }) {
-  useEscapeTo(onReturn, routeHref({ kind: "session", id }), routeHref({ kind: "steps", id, index }));
+  const sessionHref = routeHref({ kind: "session", id });
+  useEscapeTo(onReturn, sessionHref, routeHref({ kind: "steps", id, index }));
   const res = useLive<PromptDetail>((e, s) => fetchPromptDetail(token, id, index, e, s), `p:${id}:${index}`);
   return (
-    <Status res={res} back={routeHref({ kind: "session", id })} backLabel="← Back to session">
-      {(d) => <StepsView sessionId={id} detail={d} onOpenFile={(path) => { window.location.hash = routeHref({ kind: "diff", id, index, path }); }} />}
-    </Status>
+    <>
+      <p><a href={sessionHref}>&larr; Back to session</a></p>
+      <Status res={res}>
+        {(d) => <StepsView sessionId={id} detail={d} showBackLink={false} onOpenFile={(path) => { window.location.hash = routeHref({ kind: "diff", id, index, path }); }} />}
+      </Status>
+    </>
   );
 }
 
