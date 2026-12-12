@@ -74,7 +74,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @lgtm/web exec playwright install --with-deps chromium
       - run: pnpm build
-      - run: pnpm --filter @lgtm/web test:e2e
+      - id: browser
+        run: pnpm --filter @lgtm/web test:e2e
+      - name: Upload failed synthetic walkthrough traces
+        if: failure() && steps.browser.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: synthetic-chromium-failure-traces
+          path: packages/web/test-results/walk-E2E-browser-*-chromium/trace.zip
+          retention-days: 7
 
   other-os:
     strategy:
