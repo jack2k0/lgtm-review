@@ -217,6 +217,11 @@ const TOKEN_PATTERNS: { re: RegExp; gate: string[]; kind: string; guard?: (m: st
   { re: /(?:https?:\/\/)?hooks\.slack\.com\/services\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+/g, gate: ["hooks.slack.com/services/"], kind: "slack-webhook" },
 ];
 
+// Without any literal gate the entire token loop would leave the text untouched.
+const ANY_TOKEN_GATE = new RegExp(
+  TOKEN_PATTERNS.flatMap((pattern) => pattern.gate.map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("|"),
+);
+
 const TOKEN_PREFIXES: readonly string[] = Array.from(
   new Set(
     TOKEN_PATTERNS.flatMap((p) =>
@@ -1157,7 +1162,8 @@ function isTokenListValue(v: string): boolean {
 }
 
 function redactNextLine(text: string, st: State): string {
-  if (!text.includes("\n") || (!text.includes("=") && !text.includes(":"))) return text;
+  // Every eligible line ends in its separator or a closing empty quote, plus optional horizontal whitespace.
+  if (!text.includes("\n") || !/[:="'][ \t]*\r?\n/.test(text)) return text;
   const re = /(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1([ \t]*[:=][ \t]*)(?:(""|'')[ \t]*)?(?=\r?\n)/gi;
   let out = "";
   let from = 0;
@@ -2282,8 +2288,10 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
 
   t = pass(t, st, URL_CREDS, ["://"], false, (g) => (isPlaceholder(g[2] as string) || isUrlTemplate(g[3] as string) ? null : `${g[1]}${ph("url-credentials")}@`));
 
-  for (const p of TOKEN_PATTERNS) {
-    t = pass(t, st, p.re, p.gate, false, (g) => (p.guard && !p.guard(g[0] as string) ? null : ph(p.kind)));
+  if (ANY_TOKEN_GATE.test(t)) {
+    for (const p of TOKEN_PATTERNS) {
+      t = pass(t, st, p.re, p.gate, false, (g) => (p.guard && !p.guard(g[0] as string) ? null : ph(p.kind)));
+    }
   }
 
   t = redactUrlKey(t, st);
