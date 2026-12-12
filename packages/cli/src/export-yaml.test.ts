@@ -147,3 +147,35 @@ test("literal tildes inside secrets do not cancel displayed redactions", () => {
   expect(hidden.html).toContain("password=[redacted:secret]");
   expect(hidden.redactions - control.redactions).toBe(1);
 });
+
+test("YAML punctuation stays private in each version and in text outputs", () => {
+  const oldSuffix = "w3hD6r";
+  const newSuffix = "y4jF9n";
+  const prompt = ["Update credentials.", "password:", "  ---", "  ...", "  ~~~" + NEW, "  " + newSuffix, "mode: safe"].join("\r\n");
+  const { analysis, input, html } = analyzeEdit(prompt, [
+    [
+      " password:", "-  ---", "+  ...", "-  # before the old suffix", "+", `-  ~~~${OLD}`, `+  ~~~${NEW}`,
+      `-  [${oldSuffix}`, `+  key: ${newSuffix}`, " mode: safe", " ...", " ---",
+    ],
+    ["+  display: next-hunk"],
+  ]);
+  const outputs = [
+    html,
+    formatSummary(analysis, { titles: true, root: CWD, usernames: [] }),
+    formatText([analysis], { color: false, dir: CWD, redact: options }),
+    JSON.stringify(redactAnalysis({ dir: CWD, sessions: [analysis] }, options)),
+    JSON.stringify(condenseForTitle(analysis.prompts[0]!, input.details[0] ?? null, options)),
+  ];
+  for (const output of outputs) {
+    for (const secret of [OLD, NEW, oldSuffix, newSuffix]) expectHidden(output, secret);
+    expect(output).toContain("Update credentials.");
+  }
+  expect(html.match(/class="dl dl-del"><span class="dp">-<\/span>  \[redacted:secret\]/g)).toHaveLength(3);
+  expect(html.match(/class="dl dl-add"><span class="dp">\+<\/span>  \[redacted:secret\]/g)).toHaveLength(3);
+  expect(html.match(/class="dl dl-(?:add|del|ctx)"/g)).toHaveLength(13);
+  for (const ordinary of ["  # before the old suffix", "mode: safe", "display: next-hunk"]) {
+    expect(html).toContain(ordinary);
+  }
+  expect(html).toContain('class="dl dl-ctx"><span class="dp"> </span>...');
+  expect(html).toContain('class="dl dl-ctx"><span class="dp"> </span>---');
+});

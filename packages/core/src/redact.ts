@@ -1289,6 +1289,7 @@ function redactNextLine(text: string, st: State): string {
 }
 
 const STRUCTURE_LINE = /^[ \t]*(?:#|```|~~~|---[ \t]*$|\.\.\.[ \t]*$|[}\]][ \t,]*$|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
+const YAML_COLLECTION_START = /^(?:[\[{]|-(?:[ \t]|$)|["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
 const PLAIN_SCALAR_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*(?:#[^\r\n]*)?\r?\n/gm;
 
 /** YAML folds deeper-indented plain scalar rows into the value of the preceding key. */
@@ -1302,6 +1303,7 @@ function redactPlainScalars(text: string, st: State): string {
     if (!isSecretKey(m[3]!)) continue;
     const keyIndent = indentCols(m[1]!.replace(/-/g, " "));
     let pos = PLAIN_SCALAR_KEY.lastIndex;
+    let scalarStarted = false;
     while (pos < text.length) {
       let end = pos;
       while (end < text.length && text[end] !== "\r" && text[end] !== "\n") end++;
@@ -1309,7 +1311,11 @@ function redactPlainScalars(text: string, st: State): string {
       const trimmed = line.trim();
       if (trimmed !== "" && !trimmed.startsWith("#")) {
         const marker = WHOLE_REDACTION_MARKER.test(trimmed);
-        if (indentCols(line) <= keyIndent || STRUCTURE_LINE.test(line) || (!marker && /^[{\[]/.test(trimmed))) break;
+        if (indentCols(line) <= keyIndent) break;
+        // The first value row can introduce a collection. Once a scalar starts, deeper rows
+        // may resemble YAML structure or display fences and still contain parts of the value.
+        if (!scalarStarted && !marker && YAML_COLLECTION_START.test(trimmed)) break;
+        scalarStarted = true;
         if (!marker) {
           const indent = line.slice(0, line.length - line.trimStart().length);
           out += text.slice(from, pos) + indent + ph("secret");
