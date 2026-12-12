@@ -511,4 +511,44 @@ test.describe("E2E browser walkthrough", () => {
     expect(JSON.stringify(await Promise.all(consoleArgs))).not.toContain(canary);
     expect(pageErrors).toEqual([]);
   });
+
+  test("keeps the focused Steps back link when the diff return finishes loading", async ({ page }) => {
+    await page.goto(serverUrl);
+    await activate(page, sessionLink(page));
+    await activate(page, stepsLink(page));
+    await activate(page, page.getByRole("button", { name: /add\.js/ }).first());
+    await expect(page.locator(".diff, .diff-body").first()).toBeVisible();
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/\/api\/sessions\/[^/]+\/prompts\/\d+$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+
+    try {
+      await page.keyboard.press("Escape");
+      await expect(page.locator("main [data-route-loading]")).toBeVisible();
+      const back = page.getByRole("link", { name: /Back to session/ });
+      await expect(back).toHaveCount(1);
+      await checkFocus(back);
+      const initialFocus = await back.evaluateHandle((node) => {
+        const state = { node, blurred: false };
+        node.addEventListener("blur", () => { state.blurred = true; }, { once: true });
+        return state;
+      });
+
+      release();
+      await expect(page.locator(".step, .steps").first()).toBeVisible();
+      await expect(back).toHaveCount(1);
+      await checkFocus(back);
+      const retained = await back.evaluate((node, initial) => ({
+        sameNode: node === initial.node,
+        blurred: initial.blurred,
+      }), initialFocus);
+      expect(retained).toEqual({ sameNode: true, blurred: false });
+    } finally {
+      release();
+    }
+  });
 });

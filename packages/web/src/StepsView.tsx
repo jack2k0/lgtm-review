@@ -6,7 +6,12 @@ import { StatusTag } from "./StatusDot";
 import { formatDuration, formatStarted, plural, promptHeading, retainKeys, routeHref, shortPath, toggleKey } from "./viewmodel";
 
 /** Steps of one prompt. The header comes from the same response, so a deep link needs no other request. */
-export function StepsView({ sessionId, detail, onOpenFile }: { sessionId: string; detail: PromptDetail; onOpenFile?: (path: string) => void }) {
+export function StepsView({ sessionId, detail, showBackLink = true, onOpenFile }: {
+  sessionId: string;
+  detail: PromptDetail;
+  showBackLink?: boolean;
+  onOpenFile?: (path: string) => void;
+}) {
   // Expanded action lists are keyed by step number, which is stable across live refreshes.
   const [openState, setOpen] = useState<ReadonlySet<number>>(new Set());
   const openSteps = retainKeys(openState, detail.steps.map((s) => s.n));
@@ -14,7 +19,7 @@ export function StepsView({ sessionId, detail, onOpenFile }: { sessionId: string
   const pathLabel = (p: string): string => shortPath(p, allFiles);
   return (
     <>
-      <p><a href={routeHref({ kind: "session", id: sessionId })}>&larr; Back to session</a></p>
+      {showBackLink && <p><a href={routeHref({ kind: "session", id: sessionId })}>&larr; Back to session</a></p>}
       <div className="session-head">
         <h2 className="prompt-title">{promptHeading(detail.index, detail.text)}</h2>
         <p className="prompt-meta">
