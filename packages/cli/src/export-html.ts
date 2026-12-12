@@ -1,4 +1,4 @@
-import { dropControlsKeepEscapes, isEnvFilePath, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
+import { dropControlsKeepEscapes, isEnvFilePath, redact, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
 import type { FileChange, FileDiff, Hint, PromptAnalysis, PromptDetail, RedactOptions, Recommendation, SessionAnalysis, Severity, Status, Step, TimeSplit } from "@lgtm/core";
 import { inheritedInfo, inheritedOthers } from "./format.js";
 import { EXPORT_CSS } from "./export-css.js";
@@ -28,7 +28,7 @@ export interface ExportOptions {
 
 export interface ExportResult {
   html: string;
-  /** Total number of redaction replacements made while rendering (see `redact`). */
+  /** Total redactions in rendered content. Diff rows count their displayed replacements. */
   redactions: number;
 }
 
@@ -200,19 +200,48 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
         if (l.t === "+") hunkAdded++;
         else if (l.t === "-") hunkRemoved++;
       }
-      // Redact the hunk as one text so multi-line constructs (private key blocks) are caught; the line count is preserved.
-      const body = red(h.lines.map((l) => l.s).join("\n"), { envFile: env });
-      let lines = body.text.split("\n");
-      let count = body.count;
-      if (lines.length !== h.lines.length) {
-        count = 0;
-        lines = h.lines.map((l) => {
-          const r = red(l.s, { envFile: env });
-          count += r.count;
-          return r.text;
-        });
-      }
-      redactions += count;
+      const source = h.lines.map((l) => l.s);
+      const diffOptions = { ...opts.redact, envFile: env };
+      const project = (excluded: "+" | "-"): string[] => {
+        const side = h.lines.filter((l) => l.t !== excluded).map((l) => l.s);
+        if (side.length === 0) return [];
+        const body = redact(dropControlsKeepEscapes(side.join("\n")), diffOptions);
+        const rows = stripDroppedControls(body.text).split("\n");
+        if (rows.length === side.length && side.every((line) => !line.includes("\n"))) return rows;
+        // Decoding or malformed input can make alignment ambiguous. Hide the affected projection.
+        return side.map(() => "[redacted]");
+      };
+      // The display order still matters for credential shapes that were protected before the sides split.
+      // Plain YAML scalar detection needs a single version's indentation and adjacency.
+      const legacyOpts = { envFile: env, yamlPlainScalars: false };
+      const mixed = red(source.join("\n"), legacyOpts).text.split("\n");
+      const original = source.map(stripDroppedControls);
+      const legacy = mixed.length === source.length && source.every((line) => !line.includes("\n"))
+        ? mixed
+        : source.map((line) => red(line, legacyOpts).text);
+      const before = project("+");
+      const after = h.lines.every((l) => l.t === " ") ? before : project("-");
+      const combine = (base: string, a: string, b: string): string => {
+        if (a === b || b === base) return a;
+        if (a === base) return b;
+        return "[redacted]";
+      };
+      let oldIndex = 0;
+      let newIndex = 0;
+      const replacements = [/\[redacted(?::[a-z0-9-]+)?\]/g, /<repo>/g, /<user>/g, /~/g];
+      const lines = h.lines.map((l, i) => {
+        const base = original[i]!;
+        const oldLine = l.t === "+" ? base : before[oldIndex++]!;
+        const newLine = l.t === "-" ? base : after[newIndex++]!;
+        const visible = combine(base, combine(base, oldLine, newLine), legacy[i]!);
+        // Count replacements on rendered rows, so a shared row contributes only once.
+        if (visible !== base) {
+          const introduced = replacements.reduce((count, marker) =>
+            count + Math.max(0, (visible.match(marker)?.length ?? 0) - (base.match(marker)?.length ?? 0)), 0);
+          redactions += Math.max(1, introduced);
+        }
+        return visible;
+      });
       const rows = h.lines.map((l, i) => `<span class="dl ${l.t === "+" ? "dl-add" : l.t === "-" ? "dl-del" : "dl-ctx"}"><span class="dp">${l.t}</span>${bodyText(lines[i]!)}</span>`);
       hunks.push(`<span class="dl dl-hunk">${t(h.header)}</span>${rows.join("")}`);
     }
