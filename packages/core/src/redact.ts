@@ -1239,6 +1239,20 @@ function redactNextLine(text: string, st: State): string {
       continue;
     }
 
+    // A YAML scalar has stronger evidence than a free-form next-line value: the key occupies its own
+    // mapping entry and the value is deeper. Keep nested mapping entries, collections and comments intact.
+    if (isSec && m[3]!.includes(":") && !STRUCTURE_LINE.test(fullNextLine) && !/^[{\[]/.test(trimmed)) {
+      const keyPrefix = text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index);
+      if (/^[ \t]*(?:-[ \t]+)*$/.test(keyPrefix) && indentCols(fullNextLine) > indentCols(keyPrefix.replace(/-/g, " "))) {
+        const indent = fullNextLine.slice(0, fullNextLine.length - fullNextLine.trimStart().length);
+        out += text.slice(from, nextLineStart) + indent + ph("secret");
+        from = nextLineEnd;
+        st.count++;
+        re.lastIndex = nextLineEnd;
+        continue;
+      }
+    }
+
     let schemePrefix = "";
     let token = trimmed;
     const schemeMatch = /^(Basic|Bearer)[ \t]+(\S+)$/i.exec(trimmed);

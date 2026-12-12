@@ -1,4 +1,4 @@
-import { dropControlsKeepEscapes, isEnvFilePath, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
+import { dropControlsKeepEscapes, isEnvFilePath, redact, redactKeepBreaks, redactThenFlat, stripDroppedControls } from "@lgtm/core";
 import type { FileChange, FileDiff, Hint, PromptAnalysis, PromptDetail, RedactOptions, Recommendation, SessionAnalysis, Severity, Status, Step, TimeSplit } from "@lgtm/core";
 import { inheritedInfo, inheritedOthers } from "./format.js";
 import { EXPORT_CSS } from "./export-css.js";
@@ -200,19 +200,39 @@ export function renderExport(input: ExportInput, opts: ExportOptions): ExportRes
         if (l.t === "+") hunkAdded++;
         else if (l.t === "-") hunkRemoved++;
       }
-      // Redact the hunk as one text so multi-line constructs (private key blocks) are caught; the line count is preserved.
-      const body = red(h.lines.map((l) => l.s).join("\n"), { envFile: env });
-      let lines = body.text.split("\n");
-      let count = body.count;
-      if (lines.length !== h.lines.length) {
-        count = 0;
-        lines = h.lines.map((l) => {
-          const r = red(l.s, { envFile: env });
-          count += r.count;
-          return r.text;
-        });
-      }
-      redactions += count;
+      // Removed and added rows can interrupt each other's YAML, PEM and other multiline values.
+      // Project each side independently, then reassemble the original row order.
+      const project = (excluded: "+" | "-"): string[] => {
+        const source = h.lines.filter((l) => l.t !== excluded).map((l) => l.s);
+        if (source.length === 0) return [];
+        // Flattening invents new adjacency between unrelated YAML fields and loses row boundaries.
+        const body = redact(dropControlsKeepEscapes(source.join("\n")), { ...opts.redact, envFile: env });
+        const rows = stripDroppedControls(body.text).split("\n");
+        if (rows.length === source.length && source.every((line) => !line.includes("\n"))) {
+          redactions += body.count;
+          return rows;
+        }
+        // Decoding or malformed input can make the number of lines ambiguous. Preserve row positions and hide
+        // their contents when the redacted text can no longer be mapped back to the source rows.
+        redactions += source.length;
+        return source.map(() => "[redacted]");
+      };
+      const before = project("+");
+      const after = h.lines.every((l) => l.t === " ") ? before : project("-");
+      let oldIndex = 0;
+      let newIndex = 0;
+      const lines = h.lines.map((l) => {
+        if (l.t === "-") return before[oldIndex++]!;
+        if (l.t === "+") return after[newIndex++]!;
+        const oldLine = before[oldIndex++]!;
+        const newLine = after[newIndex++]!;
+        if (oldLine === newLine) return oldLine;
+        const original = stripDroppedControls(l.s);
+        if (oldLine === original) return newLine;
+        if (newLine === original) return oldLine;
+        redactions++;
+        return "[redacted]";
+      });
       const rows = h.lines.map((l, i) => `<span class="dl ${l.t === "+" ? "dl-add" : l.t === "-" ? "dl-del" : "dl-ctx"}"><span class="dp">${l.t}</span>${bodyText(lines[i]!)}</span>`);
       hunks.push(`<span class="dl dl-hunk">${t(h.header)}</span>${rows.join("")}`);
     }
