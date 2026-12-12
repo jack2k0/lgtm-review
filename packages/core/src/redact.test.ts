@@ -167,6 +167,30 @@ const POSITIVES: Sample[] = [
   sample("sshpass flag after verbose", "hun" + "ter2xyz", (s) => `sshpass -v -p ${s} ssh x`, "secret"),
 ];
 
+describe("redact: token and next-line scans", () => {
+  test.each([
+    ["SendGrid", "S" + "G." + b(22, 111) + "." + b(32, 112), "sendgrid-key"],
+    ["Google OAuth", "ya" + "29." + b(32, 113), "google-oauth"],
+  ])("redacts a %s token among escaped and unescaped lines", (_family, token, kind) => {
+    const ordinary = String.raw`label \"still quoted\"`;
+    const nearMiss = "SGx and ya29x are ordinary text";
+    const input = [ordinary, String.raw`{\"password\": \"hunter2 words\"}`, token, nearMiss].join("\n");
+    const result = redact(input);
+    expect(result).toEqual({
+      text: [ordinary, '{"password": "[redacted:secret]"}', `[redacted:${kind}]`, nearMiss].join("\n"),
+      count: 2,
+    });
+    expect(redact(result.text)).toEqual({ text: result.text, count: 0 });
+  });
+
+  test.each([":\n", "=\t\n", ": ''\t\r\n", '= "" \t\r\n'])("redacts a next-line value after %j", (suffix) => {
+    const head = "password" + suffix;
+    const result = redact(head + b(12, 114));
+    expect(result).toEqual({ text: head + "[redacted:secret]", count: 1 });
+    expect(redact(result.text)).toEqual({ text: result.text, count: 0 });
+  });
+});
+
 describe("redact: positive samples", () => {
   test("corpus size", () => {
     expect(POSITIVES.length).toBeGreaterThanOrEqual(50);
