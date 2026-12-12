@@ -1,0 +1,3 @@
+# K6 shared session analysis — phase brief
+
+On reviewed K5 `feb22ec461bb8d1d2d29d9a14c500eb6615ad7c7`, consolidate the CLI summary/detail reader and archived/worktree annotations in `sessions.ts`. Reuse a per-root reader only for bounded export/CLI runs, while API cache ownership, request-local versioning and repository invalidation remain unchanged. Add opt-in fixed-operation, allowlisted-errno-only diagnostics for verified swallowed API/export per-file errors. Preserve existing behavior and output; prove synthetic failure diagnostics, parity and K5 regressions, then run full check and both gates. No schema, dependencies, fixtures, goldens or CI changes.

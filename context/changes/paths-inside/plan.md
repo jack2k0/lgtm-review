@@ -49,6 +49,8 @@ schema: no
 4. The archive guard checks every worktree root before any `archiveSessions` call (no partial archive on refusal). Exports: write with `wx`, `chmod 0o600`, then `rename`/`link`; the final file is 0600 under `umask(0)` for both the `--force` and the normal path; re-check the resolved target after any `mkdir`.
 5. Tests also: `realResolve` ELOOP/ENOTDIR; 0600 under umask(0) for both export paths; `isInside` equal path, drive, symlink, case; `cacheRoot` existing-dir, projects-dir and archive-root refusals; multi-worktree archive refusal. (The export `..foo` case already works; dedupe only.)
 
+The owner approved both remaining plan-review requirements and authorized replacing the existing assertions for `0644` exports and exit `1` on cache refusal. Exports use `0600`. The CLI warns and continues with LLM titles enabled and disk caching disabled when it refuses a cache path. Findings 4–5 in the [review ledger](reviews/findings.md) record the evidence.
+
 ## Progress
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles. See `references/progress-format.md`.
@@ -57,5 +59,5 @@ schema: no
 
 #### Automated
 
-- [ ] 1.1 New tests fail on the old code and pass
-- [ ] 1.2 pnpm check and gate
+- [x] 1.1 New tests fail on the old code and pass — 1d79887
+- [x] 1.2 pnpm check and gate — 1d79887
