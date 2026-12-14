@@ -12,6 +12,7 @@ import { repoDirOpts } from "./paths.js";
 import { sortSessions } from "./format.js";
 import { debugSessionReadFailure, readSession, readSessionDetail } from "./sessions.js";
 import { etagFor, ifNoneMatch, sendJson, sendNotModified, type ApiHandler } from "./http.js";
+import { logInternalError } from "./log.js";
 import type { ServerOptions } from "./server.js";
 
 /**
@@ -95,6 +96,18 @@ function pathParam(rawUrl: string): PathParam {
   }
   if (found === undefined || found === "" || found.includes("\0")) return { ok: false };
   return { ok: true, value: found.replaceAll("\\", "/") };
+}
+
+/** Route template of a matched API path: placeholders only, so the session id and the prompt index are never logged. */
+function routeTemplate(m: RegExpExecArray): string {
+  if (m[1] === undefined) return "/api/sessions";
+  if (m[4] !== undefined) return "/api/sessions/:id/map";
+  if (m[5] !== undefined) return "/api/sessions/:id/git";
+  if (m[6] !== undefined) return "/api/sessions/:id/titles";
+  if (m[3] === "/diff") return "/api/sessions/:id/prompts/:n/diff";
+  if (m[3] === "/play") return "/api/sessions/:id/prompts/:n/play";
+  if (m[2] !== undefined) return "/api/sessions/:id/prompts/:n";
+  return "/api/sessions/:id";
 }
 
 /** JSON API over the analysis of the repo's sessions. Analysis is cached per `path + mtime + size` of the session file and of its subagent files. */
@@ -622,7 +635,8 @@ export function createApi(opts: ServerOptions): ApiHandler {
       if (match[4] !== undefined) return await mapRoute(req, res, file, poll);
       if (match[5] !== undefined) return await gitRoute(req, res, file, poll);
       if (match[6] !== undefined) return await titlesRoute(req, res, file, poll);
-      if (match[3] === "/play") return await playRoute(req, res, file, poll, match[2]);
+      // Group 3 only ever participates together with group 2, the prompt index.
+      if (match[3] === "/play") return await playRoute(req, res, file, poll, match[2]!);
       if (match[2] !== undefined) {
         return await promptRoute(req, res, file, stamp, match[2], match[3] === "/diff");
       }
@@ -633,7 +647,8 @@ export function createApi(opts: ServerOptions): ApiHandler {
       if (!analysis) return false;
       reply(req, res, etag, analysis);
       return true;
-    } catch {
+    } catch (error) {
+      logInternalError(routeTemplate(match), error);
       sendJson(req, res, 500, { error: "internal error" });
       return true;
     }

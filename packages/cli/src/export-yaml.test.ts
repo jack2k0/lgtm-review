@@ -170,8 +170,8 @@ test("YAML punctuation stays private in each version and in text outputs", () =>
     for (const secret of [OLD, NEW, oldSuffix, newSuffix]) expectHidden(output, secret);
     expect(output).toContain("Update credentials.");
   }
-  expect(html.match(/class="dl dl-del"><span class="dp">-<\/span>  \[redacted:secret\]/g)).toHaveLength(3);
-  expect(html.match(/class="dl dl-add"><span class="dp">\+<\/span>  \[redacted:secret\]/g)).toHaveLength(3);
+  expect(html.match(/class="dl dl-del"><span class="dp">-<\/span> {2}\[redacted:secret\]/g)).toHaveLength(3);
+  expect(html.match(/class="dl dl-add"><span class="dp">\+<\/span> {2}\[redacted:secret\]/g)).toHaveLength(3);
   expect(html.match(/class="dl dl-(?:add|del|ctx)"/g)).toHaveLength(13);
   for (const ordinary of ["  # before the old suffix", "mode: safe", "display: next-hunk"]) {
     expect(html).toContain(ordinary);

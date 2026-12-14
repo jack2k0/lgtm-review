@@ -114,7 +114,8 @@ function outsideLabel(root: string): string {
 
 /** Stem of a file name: up to the first dot, lower-cased, without a `test_` prefix or `_test`/`_spec` suffix. */
 function stemOf(name: string): string {
-  let stem = name.split(".")[0].toLowerCase();
+  // A split always has a first piece.
+  let stem = name.split(".")[0]!.toLowerCase();
   if (stem.startsWith("test_")) stem = stem.slice("test_".length);
   stem = stem.replace(/_(test|spec)$/, "");
   return stem;

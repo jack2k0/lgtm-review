@@ -147,7 +147,7 @@ function reviewedAdvisory(base, head, parents, message, current) {
       || (record.match(/^## Merge gate$/gm) ?? []).length !== 1) return false;
   const items = advisory(current);
   if (items.length === 0 || !explains(afterRecord, items)
-      || items.some(({ evidence }) => evidence.some((line) => /^    … \d+ more$/.test(line)))) return false;
+      || items.some(({ evidence }) => evidence.some((line) => /^ {4}… \d+ more$/.test(line)))) return false;
   if (JSON.stringify(advisory(record)) !== JSON.stringify(items)) return false;
   const tree = (revision) => git(["rev-parse", "--verify", `${revision}^{tree}`]).trim();
   return tree(head) === tree(parents[1]);

@@ -4,27 +4,28 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { PlayResponse } from "@lgtm/core";
+import { ImportMapResponse, PlayResponse } from "@lgtm/core";
 import { startServer, type RunningServer } from "./server.js";
 
 let tmp: string;
 let repo: string;
 let srv: RunningServer;
 
-interface Res {
+interface Res<T = PlayResponse> {
   status: number;
   headers: Record<string, string | string[] | undefined>;
-  json: any;
+  /** The parsed body, taken to be the response type the caller names. */
+  json: T;
 }
 
-function get(s: RunningServer, path: string, token: string | null = s.token, extra: Record<string, string> = {}): Promise<Res> {
+function get<T = PlayResponse>(s: RunningServer, path: string, token: string | null = s.token, extra: Record<string, string> = {}): Promise<Res<T>> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { Host: `127.0.0.1:${s.port}`, ...extra };
     if (token !== null) headers["X-Lgtm-Token"] = token;
     request({ host: "127.0.0.1", port: s.port, path, headers }, (res) => {
       let b = "";
       res.on("data", (c) => (b += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: b ? JSON.parse(b) : null }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: (b ? JSON.parse(b) : null) as T }));
     })
       .on("error", reject)
       .end();
@@ -216,7 +217,7 @@ describe("GET /api/sessions/:id/prompts/:n/play", () => {
   });
 
   test("404 on inherited prompt for map route", async () => {
-    const r = await get(srv, "/api/sessions/fork-b/map?prompt=0");
+    const r = await get<ImportMapResponse>(srv, "/api/sessions/fork-b/map?prompt=0");
     expect(r.status).toBe(404);
   });
 
@@ -235,26 +236,26 @@ describe("GET /api/sessions/:id/prompts/:n/play", () => {
     // 4. check beat pnpm test -> passed
     expect(play.beats).toHaveLength(4);
 
-    const b1 = play.beats[0];
+    const b1 = play.beats[0]!;
     expect(b1.kind).toBe("file-changed");
     expect(b1.text).toBe("Edited a.ts (+2 -1)");
     expect(b1.path).toBe("src/a.ts");
     expect(b1.focus.nodes).toContain("src/a.ts");
     expect(b1.focus.edges).toContainEqual({ from: "src/a.ts", to: "src/c.ts" });
 
-    const b2 = play.beats[1];
+    const b2 = play.beats[1]!;
     expect(b2.kind).toBe("import-added");
     expect(b2.text).toBe("a.ts now imports c.ts");
     expect(b2.focus.nodes).toEqual(["src/a.ts", "src/c.ts"]);
     expect(b2.focus.edges).toEqual([{ from: "src/a.ts", to: "src/c.ts" }]);
 
-    const b3 = play.beats[2];
+    const b3 = play.beats[2]!;
     expect(b3.kind).toBe("file-changed");
     expect(b3.text).toBe("Edited b.ts (+1 -1)");
     expect(b3.path).toBe("src/b.ts");
     expect(b3.focus.nodes).toContain("src/b.ts");
 
-    const b4 = play.beats[3];
+    const b4 = play.beats[3]!;
     expect(b4.kind).toBe("check-passed");
     expect(b4.text).toBe("pnpm test -> passed");
     expect(b4.focus.nodes).toEqual(expect.arrayContaining(["src/a.ts", "src/b.ts"]));
@@ -271,7 +272,7 @@ describe("GET /api/sessions/:id/prompts/:n/play", () => {
     expect(b.status).toBe(304);
 
     // Map route shares same cache without collision
-    const mapRes = await get(srv, "/api/sessions/play-session/map?prompt=0");
+    const mapRes = await get<ImportMapResponse>(srv, "/api/sessions/play-session/map?prompt=0");
     expect(mapRes.status).toBe(200);
     expect(mapRes.json.playable).toBe(true);
   });

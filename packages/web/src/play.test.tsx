@@ -147,7 +147,7 @@ describe("handlePlayKey keyboard handler", () => {
     expect(actions).toEqual([{ type: "toggle_play" }]);
 
     // Space with target = BUTTON (native button click handles it)
-    expect(handlePlayKey({ key: " ", target: { tagName: "BUTTON" } as any }, dispatch, onDone)).toBe(false);
+    expect(handlePlayKey({ key: " ", target: { tagName: "BUTTON" } as unknown as EventTarget }, dispatch, onDone)).toBe(false);
     expect(actions).toHaveLength(1);
   });
 

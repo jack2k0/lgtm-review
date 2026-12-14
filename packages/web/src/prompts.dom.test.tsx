@@ -31,7 +31,8 @@ describe("prompt table triage", () => {
 
   test("P2 filter links", async () => {
     const c = await mount(<PromptTable session={session()} />);
-    const [all, att] = Array.from(c.querySelectorAll<HTMLAnchorElement>("nav.filters a"));
+    // The header renders exactly two filter links: all prompts, and those that need attention.
+    const [all, att] = Array.from(c.querySelectorAll<HTMLAnchorElement>("nav.filters a")) as [HTMLAnchorElement, HTMLAnchorElement];
     expect(all.getAttribute("href")).toBe("#/session/sess-own");
     expect(att.getAttribute("href")).toBe("#/session/sess-own?show=attention");
     expect(all.textContent).toBe("All (5)");
@@ -44,7 +45,7 @@ describe("prompt table triage", () => {
     const c = await mount(<PromptTable session={session()} show="attention" />);
     expect(rowButtons(c).map((b) => b.dataset.index)).toEqual(["1", "2", "3"]);
     expect(c.textContent).toContain("Showing 3 of 5 prompts.");
-    const att = c.querySelectorAll("nav.filters a")[1];
+    const att = c.querySelectorAll("nav.filters a")[1]!;
     expect(att.getAttribute("aria-current")).toBe("page");
     expect(c.querySelector("button.inherited-toggle")).not.toBeNull();
   });

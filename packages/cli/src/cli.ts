@@ -93,10 +93,12 @@ async function serve(
   const titler = llm === undefined ? undefined : createTitler(llm);
   let running;
   try {
+    // Without a local archive (null) the option is left out instead of being set to `undefined`.
+    const archiveDir = roots[0]!.archiveDir;
     running = await startServer({
       dir,
       projectsDir,
-      archiveDir: roots[0]!.archiveDir ?? undefined,
+      ...(archiveDir !== null ? { archiveDir } : {}),
       roots,
       webRoot,
       port,
@@ -348,7 +350,7 @@ export function parseCli(argv: string[] = process.argv.slice(2)): ParsedCli {
     llmEndpoint = parsed;
   }
 
-  return { values, port, llmEndpoint };
+  return llmEndpoint === undefined ? { values, port } : { values, port, llmEndpoint };
 }
 
 function protectedRepoDirs(roots: readonly SessionRoot[]): { dirs: string[]; error?: string } {
@@ -421,7 +423,7 @@ export async function runListOrJson(
   dir: string,
   files: SessionFile[],
   json: boolean,
-  raw?: boolean,
+  raw: boolean,
 ): Promise<number> {
   const analysed = await analyzeSessions(files, dir, (f, err) => {
     console.error(`warning: ${f.id}.jsonl: unreadable (${err instanceof Error ? err.message : "error"})`);

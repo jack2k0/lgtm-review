@@ -70,9 +70,15 @@ function relPath(path: string, root: string | undefined): string {
   return path.startsWith(base) && path.length > base.length ? path.slice(base.length) : path;
 }
 
+/** Redaction options for the summary: the spellings of the repository directory, and the user names when there are any. */
+function redactOptsFor(root: string | undefined, usernames: readonly string[] | undefined): RedactOptions {
+  const dirs = repoDirOpts(root);
+  return usernames === undefined ? dirs : { ...dirs, usernames };
+}
+
 /** Prompt title for the summary: one line, redacted, at most 80 characters, escaped; "Prompt N" without titles or text. */
 export function summaryTitle(text: string, index: number, titles: boolean, opts?: SummaryOptions): string {
-  const t = titles ? shorten(redFlat(text, { ...repoDirOpts(opts?.root), usernames: opts?.usernames }), TITLE_MAX) : "";
+  const t = titles ? shorten(redFlat(text, redactOptsFor(opts?.root, opts?.usernames)), TITLE_MAX) : "";
   return t === "" ? `Prompt ${index + 1}` : mdText(t);
 }
 
@@ -84,7 +90,7 @@ function promptHeading(p: PromptAnalysis, titles: boolean, opts?: SummaryOptions
 
 /** Why a prompt is not "checked", without any command output: a failing check keeps only `<command> failed`. */
 export function summaryReason(p: Pick<PromptAnalysis, "status" | "reason">, opts?: SummaryOptions): string {
-  const optsRedact = { ...repoDirOpts(opts?.root), usernames: opts?.usernames };
+  const optsRedact = redactOptsFor(opts?.root, opts?.usernames);
   if (p.status === "failing") {
     const m = /^([\s\S]*?) failed(?:: |\s*\(exit|$)/.exec(p.reason);
     const label = m ? shorten(redFlat(m[1]!, optsRedact), 60) : "";
@@ -146,10 +152,9 @@ const FOOTER =
  * Contains no command output, file content or full prompt text; titles are redacted and cut to 80 characters.
  */
 export function formatSummary(s: SessionAnalysis, opts: SummaryOptions): string {
-  const red = (text: string): string =>
-    redact(text, { ...repoDirOpts(opts.root), usernames: opts.usernames });
+  const red = (text: string): string => redact(text, redactOptsFor(opts.root, opts.usernames));
   const out: string[] = [];
-  const title = opts.titles ? shorten(redFlat(s.title, { ...repoDirOpts(opts.root), usernames: opts.usernames }), TITLE_MAX) : "";
+  const title = opts.titles ? shorten(redFlat(s.title, redactOptsFor(opts.root, opts.usernames)), TITLE_MAX) : "";
   out.push(title === "" ? "# Review summary" : `# Review summary: ${mdText(title)}`, "");
   const date = s.startedAt && /^\d{4}-\d{2}-\d{2}/.test(s.startedAt) ? s.startedAt.slice(0, 10) : "unknown date";
   out.push(`Branch: ${mdCode(red(s.branch))} · Date: ${date} · Session: ${mdCode(red(s.sessionId.slice(0, 8)))}`, "");

@@ -47,15 +47,118 @@ export function archiveDirFor(projectDir: string, archiveRoot: string): string {
   return join(archiveRoot, base);
 }
 
-/** Hold the cross-process lock only while comparing and publishing an already complete copy. */
-async function acquireDestinationLock(lockPath: string): Promise<void> {
+/**
+ * The legacy empty lock may move during stale recovery. Serialize the final comparison
+ * and rename independently. A nonempty directory cannot be replaced by rename.
+ * Only remove an exact, unique owner marker after the local OS confirms its PID is gone.
+ * A suspended process or a reused PID keeps the archive locked. All publishers
+ * must use this protocol on the same host and in the same PID namespace.
+ */
+async function claimPublication(path: string): Promise<() => Promise<void>> {
+  const owner = process.pid + "-" + randomBytes(12).toString("hex");
+  const pending = path + "-" + owner;
   const end = performance.now() + 2000;
+  await mkdir(pending, { mode: 0o700 });
+  try {
+    await mkdir(join(pending, owner), { mode: 0o700 });
+    for (;;) {
+      try {
+        await rename(pending, path);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "EPERM" && code !== "EACCES") throw error;
+        if (performance.now() >= end) throw new Error("archive publication lock is busy", { cause: error });
+        const st = await lstat(path).catch(() => null);
+        if (st?.isDirectory()) {
+          const entries = await readdir(path).catch(() => null);
+          if (!entries) {
+            await delay(20);
+            continue;
+          }
+          // On Windows rename cannot replace even an empty directory.
+          if (entries.length === 0) await rmdir(path).catch(() => undefined);
+          const marker = entries.length === 1 ? entries[0] : undefined;
+          const pid = marker && /^([1-9][0-9]{0,9})-[a-f0-9]{24}$/.exec(marker)?.[1];
+          if (pid) {
+            try {
+              process.kill(Number(pid), 0);
+            } catch (probe) {
+              if ((probe as NodeJS.ErrnoException).code === "ESRCH" && marker) {
+                await rmdir(join(path, marker)).catch(() => undefined);
+                await rmdir(path).catch(() => undefined);
+              }
+            }
+          }
+        }
+        await delay(20);
+      }
+    }
+  } catch (error) {
+    await rmdir(join(pending, owner)).catch(() => undefined);
+    await rmdir(pending).catch(() => undefined);
+    throw error;
+  }
+  return async () => {
+    await rmdir(join(path, owner));
+    await rmdir(path).catch((err: NodeJS.ErrnoException) => {
+      // A successor can atomically replace the empty directory before rmdir.
+      if (err.code !== "ENOTEMPTY" && err.code !== "ENOENT") throw err;
+    });
+  };
+}
+
+export const STALE_LOCK_MS = 60_000;
+
+/**
+ * Removes a publication lock directory older than `STALE_LOCK_MS`. True when this call removed it.
+ * The lock is first moved to a name of its own and removed there, so that of two processes which both judge it
+ * stale only one gets on. A lock path that is not a directory (a file, a symlink, which is never followed) is left
+ * alone.
+ */
+async function removeStaleLock(lockPath: string): Promise<boolean> {
+  let stale;
+  try {
+    stale = await lstat(lockPath);
+  } catch {
+    return false; // gone: the caller's next mkdir wins
+  }
+  if (!stale.isDirectory() || Date.now() - stale.mtimeMs < STALE_LOCK_MS) return false;
+  // Legacy publication locks are always empty. Leave unexpected contents intact.
+  const entries = await readdir(lockPath).catch(() => null);
+  if (!entries || entries.length !== 0) return false;
+  const moved = `${lockPath}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
+  try {
+    await rename(lockPath, moved);
+  } catch {
+    return false; // another process took the stale lock first
+  }
+  // Between the two steps above another process can have taken the stale lock and created its own. What was moved
+  // is then a live lock (its mtime differs from the stale one): it is put back, not removed.
+  const movedSt = await lstat(moved).catch(() => null);
+  if (movedSt === null || movedSt.mtimeMs !== stale.mtimeMs) {
+    if (!existsSync(lockPath)) await rename(moved, lockPath).catch(() => undefined);
+    await rmdir(moved).catch(() => undefined);
+    return false;
+  }
+  await rmdir(moved);
+  return true;
+}
+
+/** Hold the cross-process lock only while comparing and publishing an already complete copy. True when a stale lock was removed to get in. */
+async function acquireDestinationLock(lockPath: string): Promise<boolean> {
+  const end = performance.now() + 2000;
+  let recovered = false;
   for (;;) {
     try {
       await mkdir(lockPath, { mode: 0o700 });
-      return;
+      return recovered;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (await removeStaleLock(lockPath)) {
+        recovered = true;
+        continue;
+      }
       if (performance.now() >= end) throw new Error(`archive publication lock is busy: ${lockPath}`, { cause: error });
       await delay(20);
     }
@@ -201,15 +304,21 @@ export async function archiveSessions(projectDir: string, archiveDir: string): P
       }
       await utimes(tmpPath, new Date(srcSt.atimeMs), new Date(srcSt.mtimeMs));
 
-      await acquireDestinationLock(lockPath);
+      const recovered = await acquireDestinationLock(lockPath);
+      if (recovered) result.warnings.push(`${relDesc}: removed the stale publication lock ${basename(lockPath)} (older than ${STALE_LOCK_MS / 1000} s)`);
       try {
-        const latest = await compareDestination(copy.size, srcSt.mtimeMs);
-        if (latest !== "write") return latest === "keep";
-        await rename(tmpPath, destPath);
-        temporaryCreated = false;
-        result.copied++;
-        result.bytes += copy.size;
-        return true;
+        const release = await claimPublication(lockPath + ".owner");
+        try {
+          const latest = await compareDestination(copy.size, srcSt.mtimeMs);
+          if (latest !== "write") return latest === "keep";
+          await rename(tmpPath, destPath);
+          temporaryCreated = false;
+          result.copied++;
+          result.bytes += copy.size;
+          return true;
+        } finally {
+          await release();
+        }
       } finally {
         await rmdir(lockPath).catch((err: Error) => {
           result.warnings.push(`${relDesc}: cannot release archive publication lock (${err.message})`);

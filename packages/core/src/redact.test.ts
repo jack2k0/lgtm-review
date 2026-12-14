@@ -35,7 +35,9 @@ interface Sample {
 }
 
 function sample(name: string, secret: string, wrap: (s: string) => string, kind?: string, extra: string[] = []): Sample {
-  return { name, text: wrap(secret), secrets: [secret, ...extra], kind };
+  const base = { name, text: wrap(secret), secrets: [secret, ...extra] };
+  // Without a kind the key is left out instead of being set to `undefined`.
+  return kind === undefined ? base : { ...base, kind };
 }
 
 const id = (s: string): string => s;
@@ -445,7 +447,7 @@ describe("redact: quoted cookie values", () => {
       [`cookie: "hello"`],
       [`the cookie: it's fine`],
       [`Cookie: session=[redacted:cookie]`],
-    ].map((t, i) => [`keep ${i + 1}`, t[0]] as const),
+    ].map((t, i) => [`keep ${i + 1}`, t[0]!] as const),
   )("%s stays byte for byte with count 0", (_name, input) => {
     expect(redact(input)).toEqual({ text: input, count: 0 });
   });
@@ -2033,6 +2035,7 @@ describe("redact: bare key and named key with the value on the next line (redact
   const rows: [string, string, string][] = [
     ["key is <token>", "key is S3cr3tVpnToken0123456789", "key is [redacted:secret]"],
     ["the key is <token>", "the key is S3cr3tVpnToken0123456789", "the key is [redacted:secret]"],
+    ["CR separator", "wireguard key\rS3cr3tVpnToken0123456789", "wireguard key\r[redacted:secret]"],
     ["<name> key\\n<token>", "wireguard key\nS3cr3tVpnToken0123456789", "wireguard key\n[redacted:secret]"],
     ["<name> key:\\n indented <token>", "wireguard key:\n  S3cr3tVpnToken0123456789", "wireguard key:\n  [redacted:secret]"],
   ];

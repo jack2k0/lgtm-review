@@ -332,7 +332,7 @@ export function PromptTable({ session, show = "all", token = null, onEscape = na
                 ) : null}
               </>
             )}
-            {inheritedCount > 0 ? <InheritedGroup sessionId={id} rows={inherited} from={from} others={others} openIdx={openIdx} onToggle={toggle} titles={titleMap} /> : null}
+            {inheritedCount > 0 ? <InheritedGroup sessionId={id} rows={inherited} from={from} others={others} openIdx={openIdx} onToggle={toggle} {...(titleMap !== undefined ? { titles: titleMap } : {})} /> : null}
           </div>
           {titlesError}
           {rows.length > 0 ? <p className="muted keys">Keys: Tab to a prompt, ↑/↓ move, Enter expands, s Steps, m Map, Esc back to sessions.</p> : null}

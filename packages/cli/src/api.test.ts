@@ -18,19 +18,20 @@ let pdir: string;
 let srv: RunningServer;
 let empty: RunningServer;
 
-function get(
+/** GET with the server token. `json` is taken to be `T`: one session's analysis unless the caller names another response type. */
+function get<T = SessionAnalysis>(
   s: RunningServer,
   path: string,
   token: string | null = s.token,
   extraHeaders?: Record<string, string>,
-): Promise<{ status: number; headers: Record<string, unknown>; json: any }> {
+): Promise<{ status: number; headers: Record<string, unknown>; json: T }> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { Host: `127.0.0.1:${s.port}`, ...(extraHeaders ?? {}) };
     if (token !== null) headers["X-Lgtm-Token"] = token;
     request({ host: "127.0.0.1", port: s.port, path, headers }, (res) => {
       let b = "";
       res.on("data", (c) => (b += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: b ? JSON.parse(b) : null }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: (b ? JSON.parse(b) : null) as T }));
     })
       .on("error", reject)
       .end();
@@ -59,7 +60,7 @@ describe("GET /api/sessions", () => {
   });
 
   test("summaries for every fixture session, no prompts", async () => {
-    const r = await get(srv, "/api/sessions");
+    const r = await get<SessionsResponse>(srv, "/api/sessions");
     expect(r.status).toBe(200);
     expect(r.headers["cache-control"]).toBe("no-cache, private");
     expect(r.headers["content-type"]).toBe("application/json; charset=utf-8");
@@ -76,7 +77,7 @@ describe("GET /api/sessions", () => {
   });
 
   test("summary matches the full analysis; newest first", async () => {
-    const list = (await get(srv, "/api/sessions")).json.sessions as { id: string; startedAt: string | null }[];
+    const list = (await get<SessionsResponse>(srv, "/api/sessions")).json.sessions as { id: string; startedAt: string | null }[];
     const fulls = [];
     for (const s of list) fulls.push(SessionAnalysis.parse((await get(srv, `/api/sessions/${s.id}`)).json));
     for (const s of list) expect(summarize(fulls.find((f) => f.sessionId === s.id)!, fulls)).toEqual(s);
@@ -85,7 +86,7 @@ describe("GET /api/sessions", () => {
   });
 
   test("attentionCount counts own prompts that need attention", async () => {
-    const list = (await get(srv, "/api/sessions")).json.sessions as { id: string; attentionCount: number }[];
+    const list = (await get<SessionsResponse>(srv, "/api/sessions")).json.sessions as { id: string; attentionCount: number }[];
     for (const s of list) {
       const full = SessionAnalysis.parse((await get(srv, `/api/sessions/${s.id}`)).json);
       const expected = full.prompts.filter(
@@ -151,12 +152,18 @@ describe("GET /api/sessions", () => {
 
 describe("fork/resume dedupe", () => {
   test("list: counts are not doubled, the later session is marked as a fork of the earlier one", async () => {
-    const list = (await get(srv, "/api/sessions")).json.sessions as { id: string; promptCount: number; inheritedCount: number; forkOf?: string }[];
+    const list = (await get<SessionsResponse>(srv, "/api/sessions")).json.sessions as {
+      id: string;
+      promptCount: number;
+      inheritedCount: number;
+      forkOf?: string;
+      statusCounts: Record<string, number>;
+    }[];
     const a = list.find((s) => s.id === "fork-resume-a")!;
     const b = list.find((s) => s.id === "fork-resume-b")!;
     expect([a.promptCount, a.inheritedCount, a.forkOf]).toEqual([3, 0, undefined]);
     expect([b.promptCount, b.inheritedCount, b.forkOf]).toEqual([2, 3, "fork-resume-a"]);
-    expect(Object.values((list.find((s) => s.id === "fork-resume-b") as any).statusCounts).reduce((x: any, y: any) => x + y, 0)).toBe(2);
+    expect(Object.values(list.find((s) => s.id === "fork-resume-b")!.statusCounts).reduce((x, y) => x + y, 0)).toBe(2);
   });
 
   test("detail keeps the inherited prompts, marked with inheritedFrom", async () => {
@@ -167,8 +174,9 @@ describe("fork/resume dedupe", () => {
   });
 
   test("summarize breaks forkOf ties by ownership order, not by prompt order", () => {
+    // Only the fields that `summarize` reads are filled in.
     const mk = (sessionId: string, startedAt: string | null, uuids: string[], from: string[]) =>
-      ({ sessionId, startedAt, title: "", branch: "", warnings: [], prompts: uuids.map((uuid, i) => ({ uuid, index: i, status: "checked", hints: [], ...(from[i] ? { inheritedFrom: from[i] } : {}) })) }) as any;
+      ({ sessionId, startedAt, title: "", branch: "", warnings: [], prompts: uuids.map((uuid, i) => ({ uuid, index: i, status: "checked", hints: [], ...(from[i] ? { inheritedFrom: from[i] } : {}) })) }) as unknown as SessionAnalysis;
     const early = mk("zzz", "2026-01-01T00:00:00Z", [], []);
     const late = mk("aaa", "2026-01-02T00:00:00Z", [], []);
     const child = mk("child", "2026-01-03T00:00:00Z", ["1", "2"], ["aaa", "zzz"]);
@@ -414,7 +422,7 @@ describe("cache", () => {
 
   test("unreadable garbage session is skipped from the list, not fatal", async () => {
     writeFileSync(join(pdir, "garbage.jsonl"), "\u0000\u0001 not json\n{{{\n");
-    const r = await get(srv, "/api/sessions");
+    const r = await get<SessionsResponse>(srv, "/api/sessions");
     expect(r.status).toBe(200);
     expect(r.json.sessions.length).toBeGreaterThanOrEqual(ids.length);
     expect((await get(srv, "/api/sessions/garbage")).status).toBeLessThan(500);
@@ -448,7 +456,7 @@ describe("cache", () => {
       expect(r1.status).toBe(200);
       const etag1 = r1.headers.etag as string;
       expect(etag1).toBeDefined();
-      expect(r1.json.prompts[0].status).toBe("checked");
+      expect(r1.json.prompts[0]!.status).toBe("checked");
 
       // Unchanged repo gives 304
       const r2 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": etag1 });
@@ -461,7 +469,7 @@ describe("cache", () => {
       const r3 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": etag1 });
       expect(r3.status).toBe(200);
       expect(r3.headers.etag).not.toBe(etag1);
-      expect(r3.json.prompts[0].status).toBe("checked");
+      expect(r3.json.prompts[0]!.status).toBe("checked");
 
       // Unchanged after edit gives 304
       const r4 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": r3.headers.etag as string });
@@ -473,7 +481,9 @@ describe("cache", () => {
       const sameSizeContent = JSON.stringify({ name: "test-repo", scripts: { check: "exit 1" } });
       expect(Buffer.byteLength(sameSizeContent)).toBe(stBefore.size);
       const spinUntil = Date.now() + 10;
-      while (Date.now() < spinUntil) {}
+      while (Date.now() < spinUntil) {
+        // Let the clock move on: ctime has a resolution of one millisecond.
+      }
       writeFileSync(pkgPath, sameSizeContent);
       utimesSync(pkgPath, stBefore.atime, stBefore.mtime);
       const stAfter = statSync(pkgPath);
@@ -483,7 +493,7 @@ describe("cache", () => {
       const r5 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": r3.headers.etag as string });
       expect(r5.status).toBe(200);
       expect(r5.headers.etag).not.toBe(r3.headers.etag);
-      expect(r5.json.prompts[0].status).toBe("checked");
+      expect(r5.json.prompts[0]!.status).toBe("checked");
 
       // Unchanged after same-size rewrite gives 304
       const r6 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": r5.headers.etag as string });
@@ -540,7 +550,7 @@ test("summary cache only retains selected paths through rotation, archive and wo
     return path;
   };
   const assertSelected = async (id: string, paths: string[]) => {
-    const response = await get(server, "/api/sessions");
+    const response = await get<SessionsResponse>(server, "/api/sessions");
     expect(response.status).toBe(200);
     expect(response.json.sessions.map((session: { id: string }) => session.id)).toContain(id);
     expect(retainedPaths().sort()).toEqual(paths.sort());
@@ -565,7 +575,7 @@ test("summary cache only retains selected paths through rotation, archive and wo
     expect(fromWorktree.json.sessions.find((session: { id: string }) => session.id === id)).toMatchObject({ worktree: "other" });
     const tag = fromWorktree.headers.etag as string;
     rmSync(mainOnly);
-    const onlyWorktree = await get(server, "/api/sessions", server.token, { "If-None-Match": tag });
+    const onlyWorktree = await get<SessionsResponse>(server, "/api/sessions", server.token, { "If-None-Match": tag });
     expect(onlyWorktree.status).toBe(200);
     expect(onlyWorktree.headers.etag).not.toBe(tag);
     expect(onlyWorktree.json.sessions[0]).not.toHaveProperty("worktree");
@@ -575,4 +585,50 @@ test("summary cache only retains selected paths through rotation, archive and wo
     await server.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("internal error log", () => {
+  // The project dir is a file, so every route throws while discovering the sessions (ENOTDIR). Its name travels
+  // into the error message the way a real path would.
+  let notADir: string;
+  let broken: RunningServer;
+
+  beforeAll(async () => {
+    notADir = join(tmp, "sk-live-CANARY0123456789-not-a-directory");
+    writeFileSync(notADir, "x");
+    broken = await startServer({
+      dir: PROJECT,
+      projectsDir: join(tmp, "projects"),
+      roots: [{ dir: PROJECT, worktree: ".", projectDir: notADir, archiveDir: null }],
+      webRoot: join(tmp, "no-web"),
+    });
+  });
+
+  afterAll(async () => {
+    await broken.close();
+    rmSync(notADir);
+  });
+
+  test.each([
+    ["/api/sessions", "/api/sessions"],
+    ["/api/sessions/abc123", "/api/sessions/:id"],
+    ["/api/sessions/abc123/prompts/7", "/api/sessions/:id/prompts/:n"],
+    ["/api/sessions/abc123/prompts/7/diff?path=src/a.ts", "/api/sessions/:id/prompts/:n/diff"],
+    ["/api/sessions/abc123/prompts/7/play", "/api/sessions/:id/prompts/:n/play"],
+    ["/api/sessions/abc123/map", "/api/sessions/:id/map"],
+    ["/api/sessions/abc123/git", "/api/sessions/:id/git"],
+    ["/api/sessions/abc123/titles", "/api/sessions/:id/titles"],
+  ])("GET %s answers 500 and logs one line with the route template %s", async (path, template) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await get(broken, path);
+      expect(r.status).toBe(500);
+      expect(r.json).toEqual({ error: "internal error" });
+      expect(errors.mock.calls).toEqual([[`lgtm-review: internal error on ${template}: Error ENOTDIR`]]);
+      const stderr = JSON.stringify(errors.mock.calls);
+      for (const secret of ["CANARY", notADir, broken.token, "abc123", "src/a.ts"]) expect(stderr).not.toContain(secret);
+    } finally {
+      errors.mockRestore();
+    }
+  });
 });

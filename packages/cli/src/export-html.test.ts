@@ -325,6 +325,7 @@ describe("hostile and secret-bearing content", () => {
 
   test("entity-looking input is escaped once more, control and bidi characters are dropped", () => {
     expect(html).toContain("&amp;lt;b&amp;gt; &amp;amp; &amp;#60;");
+    // eslint-disable-next-line no-control-regex -- the characters that must be dropped are the ones looked for
     expect(html).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/);
     expect(html).toContain(" nul");
   });

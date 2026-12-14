@@ -163,6 +163,7 @@ export function stripAnsi(s: string): string {
  * Control characters dropped by HTML export: other than `\n` and `\t` (including NUL, CR, DEL, C1)
  * and bidirectional overrides. Must be stripped BEFORE redaction so split tokens cannot bypass redaction.
  */
+// eslint-disable-next-line no-control-regex -- these are exactly the characters that have to be dropped
 export const DROPPED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g;
 
 /**
@@ -569,7 +570,7 @@ const SPECIAL_PREV_WORDS = new Set(["bearer", "basic", "-p", "-u", "--user"]);
 const SEPARATOR_WORDS = new Set([":", "=", ":="]);
 
 const RUN_DELIMS = "=:,{[(\"'`;|&?#";
-const URL_CREDS_AT = /["']?[a-z][a-z0-9+.-]{1,20}:\/\/[^\s\/@:]*:/iy;
+const URL_CREDS_AT = /["']?[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/@:]*:/iy;
 const SECRET_ASSIGN_AT = /(?:\\?["'`])?(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})(?:\\?["'`])?(?::=|[:=])./y;
 
 function isRunDelim(c: string): boolean {
@@ -610,6 +611,7 @@ function trailingRunLooksSecret(run: string): boolean {
 
 function wordLooksSecret(word: string): boolean {
   if (word === "") return false;
+  // eslint-disable-next-line no-useless-escape -- `\[` stays escaped so the class is also correct with the `v` flag
   const noBracket = word.replace(/^[{\[(]+/, "").replace(/[}\])]+$/, "");
   const colonStripped = noBracket.replace(/[:=]+$/, "");
   const quoteStripped = colonStripped.replace(/^["'`\\]+|["'`\\]+$/g, "");
@@ -1280,6 +1282,7 @@ function redactNextLine(text: string, st: State): string {
       continue;
     }
 
+    // eslint-disable-next-line no-useless-escape -- `\[` and `\(` stay escaped so the classes are also correct with the `v` flag
     if (/^[=:{}\[\(<"'`]/.test(trimmed) || /^[=:{}\[\(<"'`]/.test(token)) {
       re.lastIndex = nextLineStart;
       continue;
@@ -1317,6 +1320,7 @@ function redactNextLine(text: string, st: State): string {
 }
 
 const STRUCTURE_LINE = /^[ \t]*(?:#|```|~~~|---[ \t]*$|\.\.\.[ \t]*$|[}\]][ \t,]*$|-(?:[ \t]|$)|(?:-[ \t]+)*["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
+// eslint-disable-next-line no-useless-escape -- `\[` stays escaped so the class is also correct with the `v` flag
 const YAML_COLLECTION_START = /^(?:[\[{]|-(?:[ \t]|$)|["']?[A-Za-z_][A-Za-z0-9_.-]*["']?[ \t]*:(?:[ \t]|$))/;
 const PLAIN_SCALAR_KEY = /^([ \t]*(?:-[ \t]+)*)(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\2[ \t]*:[ \t]*(?:#[^\r\n]*)?\r?\n/gm;
 
@@ -1426,9 +1430,9 @@ function redactSecretTableCells(text: string, st: State): string {
 
   const lines = text.split("\n");
   let tableActive = false;
-  let secretColumns = new Set<number>();
+  const secretColumns = new Set<number>();
   /** Columns whose key is a password word; their short one-case values are also hidden (A7). */
-  let passwordColumns = new Set<number>();
+  const passwordColumns = new Set<number>();
   let expectingSeparator = false;
   let changed = false;
 
@@ -1454,7 +1458,6 @@ function redactSecretTableCells(text: string, st: State): string {
       tableActive = true;
       secretColumns.clear();
       passwordColumns.clear();
-      expectingSeparator = false;
 
       const parts = line.split("|");
       for (let c = 1; c < parts.length - 1; c++) {
@@ -1536,6 +1539,7 @@ function redactSecretTableCells(text: string, st: State): string {
 }
 
 /** `--password hunter2xyz` style flags (space separated). */
+// eslint-disable-next-line no-useless-escape -- `\[` stays escaped so the class is also correct with the `v` flag
 const CLI_FLAG = /(?<![A-Za-z0-9-])(--?[A-Za-z][A-Za-z-]{0,30}[ \t]+)(?:"([^"\r\n]{4,300})"|'([^'\r\n]{4,300})'|([^\s"'\-/.~<(\[{][^\s"']{3,200}))/g;
 
 function redactFlag(g: Groups): string | null {
@@ -1549,7 +1553,7 @@ function redactFlag(g: Groups): string | null {
 
 /** `mysql -u root -phunter2xyz` style attached password flag (case-sensitive flag `-p`). */
 const MYSQL_ATTACHED_P =
-  /(?<![A-Za-z0-9_.-])([mM][yY][sS][qQ][lL](?:[dD][uU][mM][pP])?|[mM][aA][rR][iI][aA][dD][bB])(?:\.exe)?\b([^\r\n;|&]{0,500}?[ \t]+-p)(?:\\"([^"\r\n]{1,300})\\"|\\'([^'\r\n]{1,300})\\'|"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'\-][^\s"';&|]{0,300}))/g;
+  /(?<![A-Za-z0-9_.-])([mM][yY][sS][qQ][lL](?:[dD][uU][mM][pP])?|[mM][aA][rR][iI][aA][dD][bB])(?:\.exe)?\b([^\r\n;|&]{0,500}?[ \t]+-p)(?:\\"([^"\r\n]{1,300})\\"|\\'([^'\r\n]{1,300})\\'|"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'-][^\s"';&|]{0,300}))/g;
 
 function redactMysql(text: string, st: State): string {
   const hay = text.toLowerCase();
@@ -1564,7 +1568,7 @@ function redactMysql(text: string, st: State): string {
 
 /** `sshpass -p hunter2xyz` style password flag. */
 const SSHPASS =
-  /(?<![A-Za-z0-9_.-])sshpass(?:\.exe)?\b((?:(?!\b(?:ssh|scp|sftp|rsync)\b)[^\r\n;|&]){0,500}?[ \t]+-p[ \t]*)(?:\\"([^"\r\n]{1,300})\\"|\\'([^'\r\n]{1,300})\\'|"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'\-][^\s"';&|]{0,300}))/gi;
+  /(?<![A-Za-z0-9_.-])sshpass(?:\.exe)?\b((?:(?!\b(?:ssh|scp|sftp|rsync)\b)[^\r\n;|&]){0,500}?[ \t]+-p[ \t]*)(?:\\"([^"\r\n]{1,300})\\"|\\'([^'\r\n]{1,300})\\'|"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'-][^\s"';&|]{0,300}))/gi;
 
 function redactSshpass(text: string, st: State): string {
   if (!text.toLowerCase().includes("sshpass")) return text;
@@ -1582,10 +1586,10 @@ function redactSshpass(text: string, st: State): string {
 
 /** `docker login -u u -p <v>` (also podman, nerdctl): `-p` is the password only after `login`. */
 const DOCKER_LOGIN_P =
-  /(?<![A-Za-z0-9_.-])((?:docker|podman|nerdctl)(?:\.exe)?[ \t]+(?:[a-z-]+[ \t]+)?login\b[^\r\n;|&]{0,500}?[ \t]+-p[ \t]+)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'\-][^\s"';&|]{0,300}))/g;
+  /(?<![A-Za-z0-9_.-])((?:docker|podman|nerdctl)(?:\.exe)?[ \t]+(?:[a-z-]+[ \t]+)?login\b[^\r\n;|&]{0,500}?[ \t]+-p[ \t]+)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'-][^\s"';&|]{0,300}))/g;
 /** `redis-cli -a <v>` (also valkey-cli): `-a` is the password; `-p` is the port and stays. */
 const REDIS_A =
-  /(?<![A-Za-z0-9_.-])((?:redis|valkey)-cli(?:\.exe)?\b[^\r\n;|&]{0,500}?[ \t]+-a[ \t]+)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'\-][^\s"';&|]{0,300}))/g;
+  /(?<![A-Za-z0-9_.-])((?:redis|valkey)-cli(?:\.exe)?\b[^\r\n;|&]{0,500}?[ \t]+-a[ \t]+)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|([^\s"'-][^\s"';&|]{0,300}))/g;
 
 function redactToolFlag(text: string, st: State, re: RegExp, gate: string): string {
   return pass(text, st, re, [gate], true, (g) => {
@@ -1617,7 +1621,7 @@ function redactNetrc(text: string, st: State): string {
 /** A command's own text: up to 500 pieces, a quoted piece may hold `;`, `|`, `&`; a lone quote ends the segment. */
 const CMD_BODY = String.raw`(?:[^\r\n;|&"']|"[^"\r\n]*"|'[^'\r\n]*'){0,500}`;
 const LDAP_CMD = new RegExp(String.raw`(?<![A-Za-z0-9_.-])ldap(?:search|modify|add|delete|whoami|compare|passwd|modrdn)(?:\.exe)?\b${CMD_BODY}`, "gi");
-const LDAP_FLAG = /(?<=[ \t])-([xZvnctkzuCMOPRUYQAB]*)([wsa])([ \t]*)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|((?<=[wsa])-[^\s"';&|]{1,300}|[^\s"'\-][^\s"';&|]{0,300}))/g;
+const LDAP_FLAG = /(?<=[ \t])-([xZvnctkzuCMOPRUYQAB]*)([wsa])([ \t]*)(?:"([^"\r\n]{1,300})"|'([^'\r\n]{1,300})'|((?<=[wsa])-[^\s"';&|]{1,300}|[^\s"'-][^\s"';&|]{0,300}))/g;
 
 /** `ldapsearch -w pw` (all ldap tools), `ldappasswd -s new -a old`; `-W` (prompt) and `-y file` stay, `grep -w` is not touched. */
 function redactLdap(text: string, st: State): string {
@@ -1722,6 +1726,7 @@ function redactDockerAuth(text: string, st: State): string {
 }
 
 /** URL query `?key=V` / `&key=V` (also `&amp;key=`, `\u0026key=`); other names (`sig`, `code`) are a documented gap. Runs after the token rules. */
+// eslint-disable-next-line no-useless-escape -- `\[` stays escaped so the class is also correct with the `v` flag
 const URL_KEY = /((?:[?&]|&amp;|\\u0026)key=)([^\s"'&#<>\\\[\](){},;|]{8,})/gi;
 
 function redactUrlKey(text: string, st: State): string {
@@ -1980,7 +1985,7 @@ const KEY_NEXT_NAME = new RegExp(
  * secret-named and authorization keys above).
  */
 function redactKeyNextLine(text: string, st: State): string {
-  if (!text.includes("\n") || !/key/i.test(text)) return text;
+  if (!/[\r\n]/.test(text) || !/key/i.test(text)) return text;
   const n = text.length;
   let out = "";
   let from = 0;
@@ -1993,24 +1998,23 @@ function redactKeyNextLine(text: string, st: State): string {
       if (lineEnd >= n) break; // the opener is the last line: no next line to take
       let after = lineEnd;
       if (text[after] === "\r") after++;
-      if (after < n && text[after] === "\n") {
-        const valueStart = after + 1;
-        if (valueStart < n) {
-          let valueEnd = valueStart;
-          while (valueEnd < n && text[valueEnd] !== "\r" && text[valueEnd] !== "\n") valueEnd++;
-          const raw = text.slice(valueStart, valueEnd);
-          const trimmed = raw.trim();
-          if (
-            !/\s/.test(trimmed) && // one word
-            !isPlaceholder(trimmed) &&
-            trimmed.length >= ENT_MIN_CTX &&
-            isStrictValue(trimmed)
-          ) {
-            const indent = raw.slice(0, raw.length - raw.trimStart().length);
-            out += text.slice(from, valueStart) + indent + ph("secret");
-            from = valueEnd;
-            st.count++;
-          }
+      if (text[after] === "\n") after++;
+      const valueStart = after;
+      if (valueStart < n) {
+        let valueEnd = valueStart;
+        while (valueEnd < n && text[valueEnd] !== "\r" && text[valueEnd] !== "\n") valueEnd++;
+        const raw = text.slice(valueStart, valueEnd);
+        const trimmed = raw.trim();
+        if (
+          !/\s/.test(trimmed) && // one word
+          !isPlaceholder(trimmed) &&
+          trimmed.length >= ENT_MIN_CTX &&
+          isStrictValue(trimmed)
+        ) {
+          const indent = raw.slice(0, raw.length - raw.trimStart().length);
+          out += text.slice(from, valueStart) + indent + ph("secret");
+          from = valueEnd;
+          st.count++;
         }
       }
     }
@@ -2095,9 +2099,13 @@ function classifyRun(text: string, start: number, end: number): string | null {
   let last = -1;
   for (let i = 0; i < token.length; i++) {
     const cls = charClass(token.charCodeAt(i));
-    if (cls === 0) (lower++, letters++);
-    else if (cls === 1) (upper++, letters++);
-    else if (cls === 2) digits++;
+    if (cls === 0) {
+      lower++;
+      letters++;
+    } else if (cls === 1) {
+      upper++;
+      letters++;
+    } else if (cls === 2) digits++;
     if (last >= 0 && cls !== last) trans++;
     last = cls;
   }
@@ -2146,7 +2154,7 @@ function redactEntropy(text: string, st: State): string {
  * a copy: `redact` keeps the original spelling of every line whose escapes hid nothing and rewrites the lines that
  * did hide a secret.
  */
-const JSON_PRINTABLE_ESCAPE = /\\(?:u00([2-7][0-9a-f])|(["\/\\]))/gi;
+const JSON_PRINTABLE_ESCAPE = /\\(?:u00([2-7][0-9a-f])|(["/\\]))/gi;
 
 function normalizeJsonEscapes(text: string): string {
   if (!text.includes("\\")) return text;
@@ -2166,9 +2174,9 @@ const UNION_MAX_EATEN = 3;
 function redactedValues(before: string, after: string): string[] {
   const pieces = after.split(PLACEHOLDER_RE);
   const values = new Set<string>();
-  let pos = 0;
-  if (!before.startsWith(pieces[0] as string)) return [];
-  pos = (pieces[0] as string).length;
+  const head = pieces[0] as string;
+  if (!before.startsWith(head)) return [];
+  let pos = head.length;
   for (let i = 1; i < pieces.length; i++) {
     const piece = pieces[i] as string;
     const last = i === pieces.length - 1;

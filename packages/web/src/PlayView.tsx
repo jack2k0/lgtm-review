@@ -204,7 +204,7 @@ export function PlayView({ sessionId, map, play, initialBeat = 1, initialPlaying
           {play.truncated ? <p className="muted">Only the first {totalBeats} beats are shown.</p> : null}
         </div>
       </div>
-      <MapView sessionId={sessionId} map={map} focus={focus} />
+      <MapView sessionId={sessionId} map={map} {...(focus !== undefined ? { focus } : {})} />
     </div>
   );
 }

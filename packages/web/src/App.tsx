@@ -87,7 +87,7 @@ function Status<T>({ res, back, backLabel = "← Back to steps", statusHeading, 
 
 function ListView({ token, show, worktree }: { token: string | null; show: Show; worktree?: string }) {
   const res = useLive<SessionsResponse>((e, s) => fetchSessions(token, e, s), "list");
-  return <Status res={res} statusHeading="Sessions">{(d) => <SessionList data={d} show={show} worktree={worktree} />}</Status>;
+  return <Status res={res} statusHeading="Sessions">{(d) => <SessionList data={d} show={show} {...(worktree !== undefined ? { worktree } : {})} />}</Status>;
 }
 
 function SessionView({ token, id, show, onReturn }: { token: string | null; id: string; show: Show; onReturn: ReturnTo }) {
@@ -188,7 +188,7 @@ function Routed({ token, route, onReturn }: { token: string | null; route: Route
     case "git":
       return <GitRoute token={token} id={route.id} onReturn={onReturn} />;
     case "list":
-      return <ListView token={token} show={route.show ?? "all"} worktree={route.worktree} />;
+      return <ListView token={token} show={route.show ?? "all"} {...(route.worktree !== undefined ? { worktree: route.worktree } : {})} />;
   }
 }
 
@@ -226,7 +226,7 @@ export function App({ token: initialToken }: { token: string | null }) {
   const returnFocus = useRef<ReturnFocus | null>(null);
   const routeKey = routeHref(route);
   const onReturn = useCallback<ReturnTo>((href, focusHref) => {
-    returnFocus.current = { href, focusHref, origin: document.activeElement, tokenVersion };
+    returnFocus.current = { href, ...(focusHref !== undefined ? { focusHref } : {}), origin: document.activeElement, tokenVersion };
     window.location.hash = href;
   }, [tokenVersion]);
   useLayoutEffect(() => {

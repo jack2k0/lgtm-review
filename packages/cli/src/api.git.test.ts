@@ -19,7 +19,8 @@ let noGitSrv: RunningServer;
 interface Res {
   status: number;
   headers: Record<string, string | string[] | undefined>;
-  json: any;
+  /** The parsed body, untyped: every test validates it with a schema first. */
+  json: unknown;
 }
 
 function get(

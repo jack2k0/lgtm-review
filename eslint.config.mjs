@@ -30,6 +30,12 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    // A disable comment that no longer suppresses anything hides that its reason is gone.
+    linterOptions: {
+      reportUnusedDisableDirectives: "error",
+    },
+  },
+  {
     files: ["scripts/**/*.{js,mjs}"],
     languageOptions: {
       globals: {
@@ -43,21 +49,21 @@ export default tseslint.config(
       },
     },
     rules: {
-      "no-undef": "warn",
+      "no-undef": "error",
     },
   },
   {
     files: ["packages/*/src/**/*.{ts,tsx,js,jsx}", "scripts/**/*.{ts,js,mjs}"],
     rules: {
-      "@typescript-eslint/no-explicit-any": "warn",
-      "@typescript-eslint/no-unused-expressions": "warn",
-      "@typescript-eslint/no-unused-vars": "warn",
-      "no-control-regex": "warn",
-      "no-empty": "warn",
-      "no-regex-spaces": "warn",
-      "no-useless-assignment": "warn",
-      "no-useless-escape": "warn",
-      "prefer-const": "warn",
+      "@typescript-eslint/no-explicit-any": "error",
+      "@typescript-eslint/no-unused-expressions": "error",
+      "@typescript-eslint/no-unused-vars": "error",
+      "no-control-regex": "error",
+      "no-empty": "error",
+      "no-regex-spaces": "error",
+      "no-useless-assignment": "error",
+      "no-useless-escape": "error",
+      "prefer-const": "error",
     },
   },
   {
