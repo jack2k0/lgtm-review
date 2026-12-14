@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, type ChildProcess, type ExecFileOptions } from "node:child_process";
 import { request } from "node:http";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ let pyRootsSrv: RunningServer;
 interface Res {
   status: number;
   headers: Record<string, string | string[] | undefined>;
-  json: any;
+  json: ImportMapResponse;
 }
 
 function get(s: RunningServer, path: string, extra: Record<string, string> = {}): Promise<Res> {
@@ -167,8 +167,8 @@ afterAll(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-const ids = (r: Res, kind: string): string[] => (r.json.nodes as any[]).filter((x) => x.kind === kind).map((x) => x.id).sort();
-const edgeKeys = (r: Res): string[] => (r.json.edges as any[]).map((e) => `${e.from}>${e.to}:${e.kind}`).sort();
+const ids = (r: Res, kind: string): string[] => r.json.nodes.filter((x) => x.kind === kind).map((x) => x.id).sort();
+const edgeKeys = (r: Res): string[] => r.json.edges.map((e) => `${e.from}>${e.to}:${e.kind}`).sort();
 
 describe("GET /api/sessions/:id/map", () => {
   test("session map: changed nodes, neighbours in both directions, deleted node, promptIndex", async () => {
@@ -206,14 +206,14 @@ describe("GET /api/sessions/:id/map", () => {
     expect(r.status).toBe(200);
     expect(r.json.prompt).toBe(0);
     expect(ids(r, "changed")).toEqual(["src/a.ts", "src/gone.ts"]);
-    expect((r.json.nodes as any[]).find((x) => x.id === "src/a.ts").promptIndex).toBe(0);
+    expect(r.json.nodes.find((x) => x.id === "src/a.ts")!.promptIndex).toBe(0);
     const r1 = await get(srv, "/api/sessions/map-session/map?prompt=1");
     expect(ids(r1, "changed")).toEqual(["src/a.ts", "src/b.ts"]);
   });
 
   test("a symlink escaping --dir is never read", async () => {
     const r = await get(srv, "/api/sessions/map-session/map");
-    expect(r.json.nodes.some((x: any) => x.id === "src/evil.ts")).toBe(false);
+    expect(r.json.nodes.some((x) => x.id === "src/evil.ts")).toBe(false);
     expect(edgeKeys(r).some((e) => e.includes("evil"))).toBe(false);
   });
 
@@ -241,7 +241,7 @@ describe("GET /api/sessions/:id/map", () => {
     const r = await get(noGit, "/api/sessions/map-session/map");
     expect(r.status).toBe(200);
     expect(ids(r, "neighbour")).toEqual(["y.ts"]);
-    expect(r.json.notes[0]).toMatch(/git ls-files failed/);
+    expect(r.json.notes![0]).toMatch(/git ls-files failed/);
   });
 
   test("200 -> 304, and editing a neighbour flips the ETag", async () => {
@@ -428,8 +428,8 @@ describe("GET /api/sessions/:id/map", () => {
       const p0 = await get(newSrv, "/api/sessions/new-edge-session/map?prompt=0");
       expect(p0.status).toBe(200);
       expect(p0.json.playable).toBe(true);
-      const e0_ac = p0.json.edges.find((e: any) => e.from === "src/a.ts" && e.to === "src/c.ts");
-      const e0_ab = p0.json.edges.find((e: any) => e.from === "src/a.ts" && e.to === "src/b.ts");
+      const e0_ac = p0.json.edges.find((e) => e.from === "src/a.ts" && e.to === "src/c.ts");
+      const e0_ab = p0.json.edges.find((e) => e.from === "src/a.ts" && e.to === "src/b.ts");
       expect(e0_ac?.new).toBe(true);
       expect(e0_ab?.new).toBeUndefined();
 
@@ -444,19 +444,19 @@ describe("GET /api/sessions/:id/map", () => {
       // Prompt 2: created file -> all edges new
       const p2 = await get(newSrv, "/api/sessions/new-edge-session/map?prompt=2");
       expect(p2.status).toBe(200);
-      const e2 = p2.json.edges.find((e: any) => e.from === "src/newfile.ts");
+      const e2 = p2.json.edges.find((e) => e.from === "src/newfile.ts");
       expect(e2?.new).toBe(true);
 
       // Prompt 3: Python import -> new
       const p3 = await get(newSrv, "/api/sessions/new-edge-session/map?prompt=3");
       expect(p3.status).toBe(200);
-      const e3 = p3.json.edges.find((e: any) => e.from === "shop/views.py" && e.to === "shop/models.py");
+      const e3 = p3.json.edges.find((e) => e.from === "shop/views.py" && e.to === "shop/models.py");
       expect(e3?.new).toBe(true);
 
       // Prompt 4: reformatted existing import -> not new
       const p4 = await get(newSrv, "/api/sessions/new-edge-session/map?prompt=4");
       expect(p4.status).toBe(200);
-      const e4_ab = p4.json.edges.find((e: any) => e.from === "src/a.ts" && e.to === "src/b.ts");
+      const e4_ab = p4.json.edges.find((e) => e.from === "src/a.ts" && e.to === "src/b.ts");
       expect(e4_ab?.new).toBeUndefined();
 
       // Prompt 5: external file outside --dir without check -> playable is false
@@ -469,10 +469,10 @@ describe("GET /api/sessions/:id/map", () => {
       expect(s.status).toBe(200);
       expect(s.json.prompt).toBeNull();
       expect(s.json.playable).toBeUndefined();
-      const s_ac = s.json.edges.find((e: any) => e.from === "src/a.ts" && e.to === "src/c.ts");
-      const s_ab = s.json.edges.find((e: any) => e.from === "src/a.ts" && e.to === "src/b.ts");
-      const s_nf = s.json.edges.find((e: any) => e.from === "src/newfile.ts");
-      const s_py = s.json.edges.find((e: any) => e.from === "shop/views.py" && e.to === "shop/models.py");
+      const s_ac = s.json.edges.find((e) => e.from === "src/a.ts" && e.to === "src/c.ts");
+      const s_ab = s.json.edges.find((e) => e.from === "src/a.ts" && e.to === "src/b.ts");
+      const s_nf = s.json.edges.find((e) => e.from === "src/newfile.ts");
+      const s_py = s.json.edges.find((e) => e.from === "shop/views.py" && e.to === "shop/models.py");
       expect(s_ac?.new).toBe(true);
       expect(s_ab?.new).toBeUndefined();
       expect(s_nf?.new).toBe(true);
@@ -491,14 +491,21 @@ describe("GET /api/sessions/:id/map", () => {
       expect(files).not.toBeNull();
       expect(files).toContain("src/a.ts");
 
+      /** An `execFile` stand-in: hands the options to `answer` and returns a process shell. */
+      const fakeExec =
+        (answer: (options: unknown, done: (error: Error | null, stdout: string) => void) => void): typeof execFile =>
+        ((_command: string, _args: readonly string[], options: ExecFileOptions, done: (error: Error | null, stdout: string) => void) => {
+          answer(options, done);
+          return {} as ChildProcess;
+        }) as unknown as typeof execFile;
+
       // Injected exec check: verifies default options
-      let capturedOpts: any;
+      let capturedOpts: unknown;
       await listFiles(repo, {
-        exec: ((cmd: string, args: string[], options: any, cb: any) => {
+        exec: fakeExec((options, done) => {
           capturedOpts = options;
-          cb(null, "src/a.ts\0");
-          return {} as any;
-        }) as any,
+          done(null, "src/a.ts\0");
+        }),
       });
       expect(capturedOpts).toEqual({
         cwd: repo,
@@ -508,15 +515,14 @@ describe("GET /api/sessions/:id/map", () => {
       });
 
       // Injected exec check: verifies overrides
-      let overrideOpts: any;
+      let overrideOpts: unknown;
       await listFiles(repo, {
         timeout: 500,
         maxBuffer: 1024,
-        exec: ((cmd: string, args: string[], options: any, cb: any) => {
+        exec: fakeExec((options, done) => {
           overrideOpts = options;
-          cb(null, "src/a.ts\0");
-          return {} as any;
-        }) as any,
+          done(null, "src/a.ts\0");
+        }),
       });
       expect(overrideOpts).toEqual({
         cwd: repo,
@@ -526,14 +532,9 @@ describe("GET /api/sessions/:id/map", () => {
       });
 
       // Timeout / error handling returns null via injected runner
-      const timeoutErr = new Error("Command timed out");
-      (timeoutErr as any).killed = true;
-      (timeoutErr as any).signal = "SIGTERM";
+      const timeoutErr = Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM" });
       const timedOut = await listFiles(repo, {
-        exec: ((cmd: string, args: string[], options: any, cb: any) => {
-          cb(timeoutErr, "");
-          return {} as any;
-        }) as any,
+        exec: fakeExec((_options, done) => done(timeoutErr, "")),
       });
       expect(timedOut).toBeNull();
 
@@ -541,7 +542,7 @@ describe("GET /api/sessions/:id/map", () => {
       const syncErr = await listFiles(repo, {
         exec: (() => {
           throw new Error("spawn error");
-        }) as any,
+        }) as unknown as typeof execFile,
       });
       expect(syncErr).toBeNull();
 

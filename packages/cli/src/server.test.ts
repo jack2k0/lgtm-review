@@ -3,9 +3,20 @@ import { connect } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { CSP, contentTypeFor, hostAllowed, originAllowed, tokenValid } from "./security.js";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { sendJson } from "./http.js";
+import { CSP, contentTypeFor, hostAllowed, originAllowed, resolveStatic, tokenValid } from "./security.js";
 import { startServer, type RunningServer } from "./server.js";
+
+vi.mock("./http.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./http.js")>();
+  return { ...actual, sendJson: vi.fn(actual.sendJson) };
+});
+
+vi.mock("./security.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./security.js")>();
+  return { ...actual, resolveStatic: vi.fn(actual.resolveStatic) };
+});
 
 const SECRET = "TOP-SECRET-OUTSIDE-WEBROOT";
 let tmp: string;
@@ -342,6 +353,36 @@ describe("missing web root", () => {
       expect(JSON.parse(r.body)).toEqual({ error: "not found" });
     } finally {
       await s.close();
+    }
+  });
+});
+
+describe("internal error log", () => {
+  test("a failing static handler answers 500 and logs one line with a label, never the URL", async () => {
+    vi.mocked(resolveStatic).mockRejectedValueOnce(new Error(`cannot serve ${SECRET} ${srv.token}`));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await get(`/assets/app.js?v=${SECRET}`, host());
+      expect(r.status).toBe(500);
+      expect(JSON.parse(r.body)).toEqual({ error: "internal error" });
+      expect(errors.mock.calls).toEqual([["lgtm-review: internal error on static: Error"]]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  test("a failing API reply answers 500 and logs the API label, never the URL", async () => {
+    vi.mocked(sendJson).mockImplementationOnce(() => {
+      throw Object.assign(new Error(`cannot reply ${SECRET}`), { code: "ERR_HTTP_HEADERS_SENT" });
+    });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await get(`/api/sessions/${SECRET}`, host());
+      expect(r.status).toBe(500);
+      expect(JSON.parse(r.body)).toEqual({ error: "internal error" });
+      expect(errors.mock.calls).toEqual([["lgtm-review: internal error on /api/*: Error ERR_HTTP_HEADERS_SENT"]]);
+    } finally {
+      errors.mockRestore();
     }
   });
 });

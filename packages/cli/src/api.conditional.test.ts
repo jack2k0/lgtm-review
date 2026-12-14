@@ -374,7 +374,7 @@ async function isolatedPollServer(run: (server: RunningServer, live: string, arc
   const archive = join(root, "archive");
   mkdirSync(live);
   mkdirSync(archive);
-  const server = await startServer({ dir: PROJECT, projectsDir: root, webRoot: join(root, "no-web"), llm, roots: [
+  const server = await startServer({ dir: PROJECT, projectsDir: root, webRoot: join(root, "no-web"), ...(llm !== undefined ? { llm } : {}), roots: [
     { dir: PROJECT, worktree: ".", projectDir: live, archiveDir: archive },
   ] });
   try {
@@ -569,7 +569,8 @@ test("failed discovery preserves the last accepted snapshot", async () => {
 test("compatible discovery without size obtains valid metadata once", async () => {
   await isolatedPollServer(async (server, live) => {
     const path = writeTitle(live, "recheck", "Small title");
-    hooks.afterDiscover = async (files) => files.map((file) => ({ ...file, size: undefined }));
+    // A discovery that knows no size leaves the key at `undefined`, as a producer outside these types can.
+    hooks.afterDiscover = async (files) => files.map((file) => ({ ...file, size: undefined }) as unknown as typeof file);
     const probes = instrumentProbes([path]);
     try {
       const first = await get("/api/sessions/recheck", {}, true, "GET", server);

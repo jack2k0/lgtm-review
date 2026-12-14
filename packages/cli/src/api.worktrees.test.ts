@@ -1,3 +1,4 @@
+import { ok } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request } from "node:http";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -5,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { projectDirFor, sessionRoots } from "@lgtm/core/node";
+import type { ImportMapResponse, SessionAnalysis, SessionsResponse } from "@lgtm/core";
 import { startServer, type RunningServer } from "./server.js";
 
 let tmp: string;
@@ -15,19 +17,20 @@ let srv: RunningServer;
 let plainSrv: RunningServer;
 let wtFile: string;
 
-interface Res {
+interface Res<T> {
   status: number;
   headers: Record<string, string | string[] | undefined>;
-  json: any;
+  /** The parsed body, taken to be the response type the caller names. */
+  json: T;
 }
 
-function get(s: RunningServer, path: string, extra: Record<string, string> = {}): Promise<Res> {
+function get<T>(s: RunningServer, path: string, extra: Record<string, string> = {}): Promise<Res<T>> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { Host: `127.0.0.1:${s.port}`, "X-Lgtm-Token": s.token, ...extra };
     request({ host: "127.0.0.1", port: s.port, path, headers }, (res) => {
       let b = "";
       res.on("data", (c) => (b += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: b ? JSON.parse(b) : null }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: (b ? JSON.parse(b) : null) as T }));
     })
       .on("error", reject)
       .end();
@@ -105,29 +108,31 @@ afterAll(async () => {
 
 describe("sessions across worktrees", () => {
   test("list carries worktree labels", async () => {
-    const r = await get(srv, "/api/sessions");
+    const r = await get<SessionsResponse>(srv, "/api/sessions");
     expect(r.status).toBe(200);
-    const byId = Object.fromEntries(r.json.sessions.map((s: any) => [s.id, s]));
+    const byId = Object.fromEntries(r.json.sessions.map((s) => [s.id, s]));
+    ok(byId["main-session"]);
     expect(byId["main-session"].worktree).toBe(".");
+    ok(byId["wt-session"]);
     expect(byId["wt-session"].worktree).toBe("../wt");
     expect(r.json.dir).toBe(repo);
   });
 
   test("detail carries the worktree", async () => {
-    const r = await get(srv, "/api/sessions/wt-session");
+    const r = await get<SessionAnalysis>(srv, "/api/sessions/wt-session");
     expect(r.status).toBe(200);
     expect(r.json.worktree).toBe("../wt");
   });
 
   test("map scans the worktree's own tree", async () => {
-    const r = await get(srv, "/api/sessions/wt-session/map");
+    const r = await get<ImportMapResponse>(srv, "/api/sessions/wt-session/map");
     expect(r.status).toBe(200);
     expect(JSON.stringify(r.json)).toContain("src/only-in-wt.ts");
-    expect(r.json.nodes.some((x: any) => x.path === "src/only-in-wt.ts")).toBe(true);
+    expect(r.json.nodes.some((x) => x.path === "src/only-in-wt.ts")).toBe(true);
   });
 
   test("ETag changes when a worktree session grows; unchanged list answers 304", async () => {
-    const first = await get(srv, "/api/sessions");
+    const first = await get<SessionsResponse>(srv, "/api/sessions");
     const etag = first.headers.etag as string;
     expect((await get(srv, "/api/sessions", { "If-None-Match": etag })).status).toBe(304);
     appendFileSync(wtFile, `${JSON.stringify({ type: "user", uuid: "00000000-0000-4000-8000-ffffffffffff", sessionId: "wt-session", timestamp: "2026-01-01T01:00:00.000Z", cwd: wt, message: { role: "user", content: "more" } })}\n`);
@@ -137,8 +142,9 @@ describe("sessions across worktrees", () => {
   });
 
   test("a server without roots lists only --dir's sessions, without worktree", async () => {
-    const r = await get(plainSrv, "/api/sessions");
-    expect(r.json.sessions.map((s: any) => s.id)).toEqual(["main-session"]);
+    const r = await get<SessionsResponse>(plainSrv, "/api/sessions");
+    expect(r.json.sessions.map((s) => s.id)).toEqual(["main-session"]);
+    ok(r.json.sessions[0]);
     expect(r.json.sessions[0].worktree).toBeUndefined();
   });
 });
@@ -180,12 +186,13 @@ describe("worktree labels and the analysis cache", () => {
 
   test("a label change refreshes cached analyses and summaries", async () => {
     // One contributing root: no label yet. These responses prime the cache.
-    const before = await get(labelSrv, "/api/sessions");
+    const before = await get<SessionsResponse>(labelSrv, "/api/sessions");
     expect(before.status).toBe(200);
     expect(before.json.sessions).toHaveLength(1);
     expect(before.json.sessions[0]).toMatchObject({ id: "label-wt" });
+    ok(before.json.sessions[0]);
     expect(before.json.sessions[0].worktree).toBeUndefined();
-    const beforeDetail = await get(labelSrv, "/api/sessions/label-wt");
+    const beforeDetail = await get<SessionAnalysis>(labelSrv, "/api/sessions/label-wt");
     expect(beforeDetail.status).toBe(200);
     expect(beforeDetail.json.worktree).toBeUndefined();
 
@@ -193,23 +200,26 @@ describe("worktree labels and the analysis cache", () => {
     mkdirSync(dirname(mainFile), { recursive: true });
     writeFileSync(mainFile, session("label-main", repoDir, "main work", "src/main.ts"));
 
-    const after = await get(labelSrv, "/api/sessions");
+    const after = await get<SessionsResponse>(labelSrv, "/api/sessions");
     expect(after.status).toBe(200);
-    const byId = Object.fromEntries(after.json.sessions.map((x: any) => [x.id, x]));
+    const byId = Object.fromEntries(after.json.sessions.map((x) => [x.id, x]));
+    ok(byId["label-main"]);
     expect(byId["label-main"].worktree).toBe(".");
+    ok(byId["label-wt"]);
     expect(byId["label-wt"].worktree).toBe("../wt");
-    const afterDetail = await get(labelSrv, "/api/sessions/label-wt");
+    const afterDetail = await get<SessionAnalysis>(labelSrv, "/api/sessions/label-wt");
     expect(afterDetail.status).toBe(200);
     expect(afterDetail.json.worktree).toBe("../wt");
 
     // Removing the main session drops the label again; the cached analysis must drop it too.
     rmSync(mainFile);
-    const removed = await get(labelSrv, "/api/sessions");
+    const removed = await get<SessionsResponse>(labelSrv, "/api/sessions");
     expect(removed.status).toBe(200);
     expect(removed.json.sessions).toHaveLength(1);
+    ok(removed.json.sessions[0]);
     expect(removed.json.sessions[0].worktree).toBeUndefined();
     expect("worktree" in removed.json.sessions[0]).toBe(false);
-    const removedDetail = await get(labelSrv, "/api/sessions/label-wt");
+    const removedDetail = await get<SessionAnalysis>(labelSrv, "/api/sessions/label-wt");
     expect(removedDetail.status).toBe(200);
     expect(removedDetail.json.worktree).toBeUndefined();
     expect("worktree" in removedDetail.json).toBe(false);

@@ -35,7 +35,9 @@ interface Sample {
 }
 
 function sample(name: string, secret: string, wrap: (s: string) => string, kind?: string, extra: string[] = []): Sample {
-  return { name, text: wrap(secret), secrets: [secret, ...extra], kind };
+  const base = { name, text: wrap(secret), secrets: [secret, ...extra] };
+  // Without a kind the key is left out instead of being set to `undefined`.
+  return kind === undefined ? base : { ...base, kind };
 }
 
 const id = (s: string): string => s;
@@ -445,7 +447,7 @@ describe("redact: quoted cookie values", () => {
       [`cookie: "hello"`],
       [`the cookie: it's fine`],
       [`Cookie: session=[redacted:cookie]`],
-    ].map((t, i) => [`keep ${i + 1}`, t[0]] as const),
+    ].map((t, i) => [`keep ${i + 1}`, t[0]!] as const),
   )("%s stays byte for byte with count 0", (_name, input) => {
     expect(redact(input)).toEqual({ text: input, count: 0 });
   });
@@ -2024,5 +2026,59 @@ describe("long unquoted secret assignments", () => {
       text: "cmd=password=[redacted:secret] label=ordinary",
       count: 1,
     });
+  });
+});
+
+describe("redact: bare key and named key with the value on the next line (redact-bare-key)", () => {
+  // Rows of context/changes/redact-bare-key/plan.md: a bare `key` opener (`:`, `=`, `is`, `was`) for the entropy
+  // context and a named key / bare `key:` line whose next line is one strict word of 16+ characters.
+  const rows: [string, string, string][] = [
+    ["key is <token>", "key is S3cr3tVpnToken0123456789", "key is [redacted:secret]"],
+    ["the key is <token>", "the key is S3cr3tVpnToken0123456789", "the key is [redacted:secret]"],
+    ["CR separator", "wireguard key\rS3cr3tVpnToken0123456789", "wireguard key\r[redacted:secret]"],
+    ["<name> key\\n<token>", "wireguard key\nS3cr3tVpnToken0123456789", "wireguard key\n[redacted:secret]"],
+    ["<name> key:\\n indented <token>", "wireguard key:\n  S3cr3tVpnToken0123456789", "wireguard key:\n  [redacted:secret]"],
+  ];
+
+  test.each(rows)("%s", (_name, input, expected) => {
+    const once = redact(input);
+    expect(once.text).toBe(expected);
+    expect(redact(once.text).text).toBe(once.text);
+  });
+
+  const unchanged: string[] = [
+    "the key point is S3cr3tVpnToken0123456789",
+    "press the key Ctrl1Shift2P",
+    "the key is short",
+    "the key is in the drawer",
+    "key: value",
+    "key: S3cr3tVpnToken0123456789",
+    "key=S3cr3tVpnToken0123456789",
+    "key:\nS3cr3tVpnToken0123456789",
+    "const o = { key: someVariableName1, other: 2 };",
+    "key: myConfigValue2024",
+    "key = userSession2024Cache",
+    "key:\nidentifierValueAlpha2024",
+    "key is Important",
+    "monkey: S3cr3tVpnToken0123456789",
+    "hotkey=S3cr3tVpnToken0123456789",
+    "wireguard key\nThe next paragraph explains it",
+    "wireguard key\nImportant",
+    "wireguard key\nShort1Ab",
+    "primary key\nUserAccountId20241103",
+    "the key\nS3cr3tVpnToken0123456789",
+    "sort key:\nS3cr3tVpnToken0123456789",
+    "primary key: createdAt2024Index",
+    "sort key: userAccountId123",
+    "foreign key is userProfile2024Value",
+    "Object key: someLongVariableName1",
+    "index key\nS3cr3tVpnToken0123456789",
+  ];
+
+  test.each(unchanged.map((t, i) => [`keep ${i + 1}`, t] as const))("unchanged: %s", (_name, input) => {
+    const once = redact(input);
+    expect(once.text).toBe(input);
+    expect(once.count).toBe(0);
+    expect(redact(once.text).text).toBe(once.text);
   });
 });

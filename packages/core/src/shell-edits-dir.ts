@@ -223,6 +223,7 @@ export function stripHiderWrappers(segment: string): string {
     else if (HIDER_WRAPPERS.has(head)) {
       // Keep a later `command` / `exec` (`nice command -v`, `nohup exec`) from being stripped too.
       const shielded = s.replace(/(?<=\s)((?:\\+)?(?:command|exec))(?=\s|$)/g, "\u0000$1");
+      // eslint-disable-next-line no-control-regex -- NUL is the shield marker, removed again here
       s = stripPrefixes(shielded).replace(/\u0000/g, "").trimStart();
     }
     // `time -p source` → stripPrefixes leaves `-p source`.

@@ -52,7 +52,7 @@ async function render(node: ReactNode) {
 function Harness({ paused, session, token, show = "all" }: { paused: boolean; session: SessionAnalysis; token?: string | null; show?: "all" | "attention" }) {
   return (
     <LiveContext.Provider value={{ paused, report: () => {} }}>
-      <PromptTable session={session} token={token} show={show} />
+      <PromptTable session={session} show={show} {...(token !== undefined ? { token } : {})} />
     </LiveContext.Provider>
   );
 }

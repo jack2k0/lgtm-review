@@ -89,7 +89,9 @@ function firstCwds(file, max = 80) {
       try {
         const o = JSON.parse(line);
         if (typeof o.cwd === "string") out.push(o.cwd);
-      } catch {}
+      } catch {
+        // Not a complete JSON record (a line the buffer cut, or not a record at all).
+      }
     }
     return out;
   } finally {

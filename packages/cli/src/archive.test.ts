@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { archiveDirFor, projectDirFor } from "@lgtm/core/node";
+import type { SessionAnalysis, SessionsResponse } from "@lgtm/core";
 import { startServer, type RunningServer } from "./server.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -17,7 +18,8 @@ function run(args: string[], env: Record<string, string> = {}) {
   return spawnSync("node", [cli, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
 }
 
-function get(s: RunningServer, path: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, unknown>; json: any }> {
+/** GET with the server token. `json` is taken to be the response type the caller names. */
+function get<T>(s: RunningServer, path: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, unknown>; json: T }> {
   return new Promise((resolve, reject) => {
     const reqHeaders: Record<string, string> = {
       Host: `127.0.0.1:${s.port}`,
@@ -27,7 +29,7 @@ function get(s: RunningServer, path: string, headers: Record<string, string> = {
     request({ host: "127.0.0.1", port: s.port, path, headers: reqHeaders }, (res) => {
       let b = "";
       res.on("data", (c) => (b += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: b ? JSON.parse(b) : null }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: (b ? JSON.parse(b) : null) as T }));
     })
       .on("error", reject)
       .end();
@@ -112,15 +114,15 @@ describe("E2E archive mirroring and reader integration", () => {
 
       try {
         // Initial list fetch over API
-        const initialRes = await get(srv, "/api/sessions");
+        const initialRes = await get<SessionsResponse>(srv, "/api/sessions");
         expect(initialRes.status).toBe(200);
         expect(initialRes.json.sessions).toHaveLength(2);
-        expect(initialRes.json.sessions.every((s: any) => !s.archived)).toBe(true);
+        expect(initialRes.json.sessions.every((s) => !s.archived)).toBe(true);
         const liveEtag = initialRes.headers.etag as string;
         expect(liveEtag).toBeTruthy();
 
         // Check conditional 304 while live files are unchanged
-        const cond304 = await get(srv, "/api/sessions", { "if-none-match": liveEtag });
+        const cond304 = await get<SessionsResponse>(srv, "/api/sessions", { "if-none-match": liveEtag });
         expect(cond304.status).toBe(304);
 
         // 2. Run --archive
@@ -149,7 +151,7 @@ describe("E2E archive mirroring and reader integration", () => {
         rmSync(join(projectDir, "s2222222-sub"), { recursive: true, force: true });
 
         // 4. Verify API reflects archived sessions and list ETag changes (D5)
-        const afterDeleteRes = await get(srv, "/api/sessions");
+        const afterDeleteRes = await get<SessionsResponse>(srv, "/api/sessions");
         expect(afterDeleteRes.status).toBe(200);
         expect(afterDeleteRes.json.sessions).toHaveLength(2);
         for (const s of afterDeleteRes.json.sessions) {
@@ -160,16 +162,16 @@ describe("E2E archive mirroring and reader integration", () => {
         expect(archivedEtag).not.toBe(liveEtag);
 
         // Sending old live ETag gets 200 with new content
-        const oldEtagReq = await get(srv, "/api/sessions", { "if-none-match": liveEtag });
+        const oldEtagReq = await get<SessionsResponse>(srv, "/api/sessions", { "if-none-match": liveEtag });
         expect(oldEtagReq.status).toBe(200);
 
         // Single session detail route carries archived: true
-        const s1Detail = await get(srv, "/api/sessions/s1111111-normal");
+        const s1Detail = await get<SessionAnalysis>(srv, "/api/sessions/s1111111-normal");
         expect(s1Detail.status).toBe(200);
         expect(s1Detail.json.archived).toBe(true);
 
         // Subagent session detail route carries archived: true and still merges subagent
-        const subDetail = await get(srv, "/api/sessions/s2222222-sub");
+        const subDetail = await get<SessionAnalysis>(srv, "/api/sessions/s2222222-sub");
         expect(subDetail.status).toBe(200);
         expect(subDetail.json.archived).toBe(true);
         expect(subDetail.json.warnings).toEqual([]);
@@ -201,9 +203,9 @@ describe("E2E archive mirroring and reader integration", () => {
           archiveRoot,
         ]);
         expect(jsonRun.status).toBe(0);
-        const parsed = JSON.parse(jsonRun.stdout);
+        const parsed = JSON.parse(jsonRun.stdout) as SessionsResponse;
         expect(parsed.sessions).toHaveLength(2);
-        expect(parsed.sessions.every((s: any) => s.archived === true)).toBe(true);
+        expect(parsed.sessions.every((s) => s.archived === true)).toBe(true);
 
         // 7. Test CLI --export works on an archived session
         const exportPath = join(tmp, "exported-archive.html");

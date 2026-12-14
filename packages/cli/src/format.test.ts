@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { Analysis } from "@lgtm/core";
-import type { SessionAnalysis } from "@lgtm/core";
+import type { RedactOptions, SessionAnalysis } from "@lgtm/core";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -204,8 +204,10 @@ describe("OS user name with undefined usernames option", () => {
     process.env.USER = process.env.LOGNAME = process.env.USERNAME = "zqxuser";
     try {
       const a = { schema: 1, dir: "/r", sessions: [session("s1", null, { title: "ask zqxuser" })] } as unknown as Analysis;
-      expect(JSON.stringify(redactAnalysis(a, { usernames: undefined, repoDir: "/r" }))).not.toContain("zqxuser");
-      const out = formatText(a.sessions, { color: false, dir: "/r", redact: { usernames: undefined } });
+      // Typed callers can no longer pass `usernames: undefined`; a JavaScript caller still can.
+      const noUsernames = { usernames: undefined } as unknown as RedactOptions;
+      expect(JSON.stringify(redactAnalysis(a, { ...noUsernames, repoDir: "/r" }))).not.toContain("zqxuser");
+      const out = formatText(a.sessions, { color: false, dir: "/r", redact: noUsernames });
       expect(out).not.toContain("zqxuser");
     } finally {
       for (const [k, v] of Object.entries(prev)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
@@ -289,6 +291,7 @@ describe("multi-line secret in the first prompt (S-46)", () => {
 
 describe("formatText control characters (S-47)", () => {
   const CTRL = "\u001b]0;pwned\u0007\u001b[2J\u009b31m‮\u2066\u0000\u007f";
+  // eslint-disable-next-line no-control-regex -- the characters that must not reach the output are the ones looked for
   const hasCtrl = (t: string): boolean => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/.test(t);
   const evil = (): SessionAnalysis => {
     const s = session("abcdef12" + CTRL, "2026-01-01T00:00:00Z" + CTRL, {
@@ -309,6 +312,7 @@ describe("formatText control characters (S-47)", () => {
     for (const color of [false, true]) {
       const t = formatText([evil()], { color, dir: "/x" });
       // colour adds only its own `ESC [ n m` sequences
+      // eslint-disable-next-line no-control-regex -- the runner's own colour sequences are the ones removed here
       const rest = color ? t.replace(/\u001b\[[0-9;]*m/g, "") : t;
       expect(hasCtrl(rest), `color=${color}`).toBe(false);
       expect(rest).toContain("text");

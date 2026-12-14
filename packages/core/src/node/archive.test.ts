@@ -1,5 +1,6 @@
-import { createReadStream, appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { lstat, stat } from "node:fs/promises";
+import { ok } from "node:assert/strict";
+import { createReadStream, appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { lstat, mkdir, rename, rmdir, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -17,6 +18,11 @@ vi.mock("node:fs", async (importOriginal) => {
 vi.mock("node:timers/promises", async (importOriginal) => {
   const timers = await importOriginal<typeof import("node:timers/promises")>();
   return { ...timers, setTimeout: vi.fn(timers.setTimeout) };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, lstat: vi.fn(fs.lstat), mkdir: vi.fn(fs.mkdir), rename: vi.fn(fs.rename), rmdir: vi.fn(fs.rmdir) };
 });
 
 function withTmp<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
@@ -231,6 +237,323 @@ describe("archiveSessions", () => {
       expect(readdirSync(archiveDir)).toEqual([name]);
     }));
 
+  test("an old nonempty lock stays in place", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock");
+      mkdirSync(lock, { recursive: true });
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      writeFileSync(join(lock, "keep"), "intact");
+      utimesSync(lock, 0, 0);
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(delay).mockImplementation(async () => { now += 1000; });
+      try {
+        const result = await archiveSessions(dir, archive);
+        expect(result.copied).toBe(0);
+        expect(result.warnings).toEqual([expect.stringContaining("archive publication lock is busy")]);
+        expect(readFileSync(join(lock, "keep"), "utf8")).toBe("intact");
+      } finally {
+        clock.mockRestore();
+        vi.mocked(delay).mockReset();
+      }
+    }));
+
+  test("cleans abandoned staging directories without following links or deleting other contents", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock");
+      const marker = "12345-" + "c".repeat(24);
+      const pending = lock + ".owner-" + marker;
+      const moved = lock + ".stale-12345-12345678";
+      const other = lock + ".stale-12345-12345679";
+      const outside = join(dir, "outside");
+      mkdirSync(join(pending, marker), { recursive: true });
+      mkdirSync(moved);
+      mkdirSync(other);
+      writeFileSync(join(other, "keep"), "intact");
+      mkdirSync(join(outside, marker), { recursive: true });
+      symlinkSync(outside, lock + ".stale-12345-12345670");
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      try {
+        expect((await archiveSessions(dir, archive)).copied).toBe(1);
+        expect(existsSync(pending)).toBe(false);
+        expect(existsSync(moved)).toBe(false);
+        expect(readFileSync(join(other, "keep"), "utf8")).toBe("intact");
+        expect(readdirSync(outside)).toEqual([marker]);
+      } finally {
+        probe.mockRestore();
+      }
+    }));
+
+  test("recovers a previous owner when the OS reuses our PID", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock.owner");
+      mkdirSync(join(lock, process.pid + "-" + "a".repeat(24)), { recursive: true });
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      const result = await archiveSessions(dir, archive);
+      expect(result.copied).toBe(1);
+      expect(readdirSync(archive)).toEqual(["s.jsonl"]);
+    }));
+
+  test.runIf(process.platform === "linux")("recognizes an earlier Linux process with the current PID", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock.owner");
+      const previous = process.pid + "-" + "0".repeat(24) + "-" + "b".repeat(24);
+      mkdirSync(join(lock, previous), { recursive: true });
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      expect((await archiveSessions(dir, archive)).copied).toBe(1);
+      expect(readdirSync(archive)).toEqual(["s.jsonl"]);
+    }));
+
+  test("reports owner release failure separately from the completed copy", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      vi.mocked(rmdir).mockRejectedValueOnce(new Error("release failed"));
+      const result = await archiveSessions(dir, archive);
+      expect(result.copied).toBe(1);
+      expect(result.warnings).toEqual([expect.stringContaining("cannot release archive owner")]);
+      expect(readFileSync(join(archive, "s.jsonl"), "utf8")).toBe("data");
+    }));
+
+  test.each(["empty", "dead"])("recovers an abandoned %s owner directory", (kind) =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const path = join(archive, "s.jsonl.publish-lock.owner");
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      if (kind === "dead") mkdirSync(join(path, "12345-" + "a".repeat(24)));
+      const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      try {
+        expect((await archiveSessions(dir, archive)).copied).toBe(1);
+        if (kind === "dead") expect(probe).toHaveBeenCalledWith(12345, 0);
+        expect(readdirSync(archive)).toEqual(["s.jsonl"]);
+      } finally {
+        probe.mockRestore();
+      }
+    }));
+
+  test("a paused publisher cannot lose its lock to a larger copy", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const small = join(dir, "small");
+      const large = join(dir, "large");
+      for (const folder of [small, large, archive]) mkdirSync(folder);
+      const dest = join(archive, "paused.jsonl");
+      writeFileSync(join(small, "paused.jsonl"), "small");
+      writeFileSync(join(large, "paused.jsonl"), "larger");
+      const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let paused = false;
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(delay).mockImplementation(async () => { now += 1000; });
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (to === dest && !paused) {
+          paused = true;
+          utimesSync(dest + ".publish-lock", 0, 0);
+          expect((await archiveSessions(large, archive)).copied).toBe(0);
+        }
+        await fs.rename(from, to);
+      });
+      try {
+        expect((await archiveSessions(small, archive)).copied).toBe(1);
+        expect((await archiveSessions(large, archive)).copied).toBe(1);
+        expect(readFileSync(dest, "utf8")).toBe("larger");
+        expect(readdirSync(archive)).toEqual(["paused.jsonl"]);
+      } finally {
+        vi.mocked(rename).mockReset();
+        vi.mocked(delay).mockReset();
+        clock.mockRestore();
+      }
+    }));
+
+  test("a stale publication lock is removed, the copy is published and a warning names the lock", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      mkdirSync(archiveDir);
+      const name = "session.jsonl";
+      const lockName = `${name}.publish-lock`;
+      const prior = '{"old":true}\n';
+      const complete = prior + '{"new":true}\n';
+      writeFileSync(join(archiveDir, name), prior);
+      writeFileSync(join(projectDir, name), complete);
+      // Left behind by a process that died two minutes ago, between creating the lock and removing it
+      mkdirSync(join(archiveDir, lockName));
+      const twoMinutesAgo = (Date.now() - 120_000) / 1000;
+      utimesSync(join(archiveDir, lockName), twoMinutesAgo, twoMinutesAgo);
+
+      const r = await archiveSessions(projectDir, archiveDir);
+      expect(r.copied).toBe(1);
+      expect(r.bytes).toBe(Buffer.byteLength(complete));
+      expect(r.warnings).toEqual([expect.stringContaining(lockName)]);
+      expect(readFileSync(join(archiveDir, name), "utf8")).toBe(complete);
+      expect(readdirSync(archiveDir)).toEqual([name]);
+    }));
+
+  test("two concurrent runs against one stale lock publish once and leave no lock entry", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      mkdirSync(archiveDir);
+      const name = "session.jsonl";
+      const lockName = `${name}.publish-lock`;
+      const complete = '{"type":"session"}\n{"type":"prompt"}\n';
+      writeFileSync(join(projectDir, name), complete);
+      mkdirSync(join(archiveDir, lockName));
+      const twoMinutesAgo = (Date.now() - 120_000) / 1000;
+      utimesSync(join(archiveDir, lockName), twoMinutesAgo, twoMinutesAgo);
+
+      const [a, b] = await Promise.all([archiveSessions(projectDir, archiveDir), archiveSessions(projectDir, archiveDir)]);
+      expect(a.copied + b.copied).toBe(1);
+      expect(a.unchanged + b.unchanged).toBe(1);
+      expect([...a.warnings, ...b.warnings].filter((w) => w.includes(lockName))).toHaveLength(1);
+      expect(readFileSync(join(archiveDir, name), "utf8")).toBe(complete);
+      expect(readdirSync(archiveDir)).toEqual([name]);
+    }));
+
+  test("a late taker that moved a fresh lock puts it back and waits for it", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      mkdirSync(archiveDir);
+      const name = "session.jsonl";
+      const lock = join(archiveDir, `${name}.publish-lock`);
+      const destination = join(archiveDir, name);
+      const complete = '{"type":"session"}\n';
+      writeFileSync(join(projectDir, name), complete);
+      mkdirSync(lock);
+      const twoMinutesAgo = (Date.now() - 120_000) / 1000;
+      utimesSync(lock, twoMinutesAgo, twoMinutesAgo);
+
+      // Two runs see the stale lock: the first move of the lock path waits until both have looked at it. The second
+      // move waits until the first run holds its own new lock and compares the destination under it, so it moves
+      // that fresh lock instead of the stale one. The first run publishes only once the second has put it back.
+      const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      let looks = 0;
+      let moves = 0;
+      let taken = false;
+      let bothLooked: () => void = () => {};
+      let comparing: () => void = () => {};
+      let putBack: () => void = () => {};
+      const looked = new Promise<void>((resolve) => {
+        bothLooked = resolve;
+      });
+      const compare = new Promise<void>((resolve) => {
+        comparing = resolve;
+      });
+      const restored = new Promise<void>((resolve) => {
+        putBack = resolve;
+      });
+      vi.mocked(lstat).mockImplementation(async (path, options) => {
+        try {
+          return await fs.lstat(path, options);
+        } finally {
+          if (path === lock && ++looks === 2) bothLooked();
+          if (path === destination && taken) comparing();
+        }
+      });
+      vi.mocked(mkdir).mockImplementation(async (path, options) => {
+        const made = await fs.mkdir(path, options);
+        if (path === lock) taken = true;
+        return made;
+      });
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (from === lock) await (++moves === 1 ? looked : compare);
+        if (to === destination && moves === 2) await restored;
+        await fs.rename(from, to);
+        if (to === lock) putBack();
+      });
+      try {
+        const [first, second] = await Promise.all([archiveSessions(projectDir, archiveDir), archiveSessions(projectDir, archiveDir)]);
+        expect(moves).toBe(2);
+        expect(first.copied + second.copied).toBe(1);
+        expect(first.unchanged + second.unchanged).toBe(1);
+        expect([...first.warnings, ...second.warnings]).toEqual([expect.stringContaining("stale publication lock")]);
+        expect(readFileSync(destination, "utf8")).toBe(complete);
+        expect(readdirSync(archiveDir)).toEqual([name]);
+      } finally {
+        vi.mocked(lstat).mockReset();
+        vi.mocked(mkdir).mockReset();
+        vi.mocked(rename).mockReset();
+      }
+    }));
+
+  test("a stale lock path that is a file is left alone and the run stays busy", () =>
+    withTmp(async (dir) => {
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      mkdirSync(projectDir);
+      mkdirSync(archiveDir);
+      const name = "session.jsonl";
+      const lock = join(archiveDir, `${name}.publish-lock`);
+      writeFileSync(lock, "not a directory");
+      const twoMinutesAgo = (Date.now() - 120_000) / 1000;
+      utimesSync(lock, twoMinutesAgo, twoMinutesAgo);
+      writeFileSync(join(projectDir, name), '{"type":"session"}\n');
+
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(delay).mockImplementation(async () => {
+        now += 1_000;
+      });
+      try {
+        const blocked = await archiveSessions(projectDir, archiveDir);
+        expect(blocked.copied).toBe(0);
+        expect(blocked.warnings).toEqual([expect.stringContaining("archive publication lock is busy")]);
+        expect((await lstat(lock)).isFile()).toBe(true);
+        expect(readFileSync(lock, "utf8")).toBe("not a directory");
+        expect(readdirSync(archiveDir)).toEqual([`${name}.publish-lock`]);
+      } finally {
+        clock.mockRestore();
+        vi.mocked(delay).mockReset();
+      }
+    }));
+
+  test("a stale lock path that is a symlink to a directory is left alone and not followed", () =>
+    withTmp(async (dir) => {
+      const outside = join(dir, "outside");
+      const projectDir = join(dir, "live");
+      const archiveDir = join(dir, "archive");
+      for (const path of [outside, projectDir, archiveDir]) mkdirSync(path);
+      const name = "session.jsonl";
+      const lock = join(archiveDir, `${name}.publish-lock`);
+      writeFileSync(join(outside, "keep.jsonl"), "keep\n");
+      const twoMinutesAgo = (Date.now() - 120_000) / 1000;
+      utimesSync(outside, twoMinutesAgo, twoMinutesAgo);
+      symlinkSync(outside, lock);
+      writeFileSync(join(projectDir, name), '{"type":"session"}\n');
+
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(delay).mockImplementation(async () => {
+        now += 1_000;
+      });
+      try {
+        const blocked = await archiveSessions(projectDir, archiveDir);
+        expect(blocked.copied).toBe(0);
+        expect(blocked.warnings).toEqual([expect.stringContaining("archive publication lock is busy")]);
+        expect((await lstat(lock)).isSymbolicLink()).toBe(true);
+        expect(readlinkSync(lock)).toBe(outside);
+        expect(readdirSync(outside)).toEqual(["keep.jsonl"]);
+        expect(readdirSync(archiveDir)).toEqual([`${name}.publish-lock`]);
+      } finally {
+        clock.mockRestore();
+        vi.mocked(delay).mockReset();
+      }
+    }));
+
   test("skips symlinks with warnings", () =>
     withTmp(async (dir) => {
       const projectDir = join(dir, "live");
@@ -359,6 +682,7 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(liveDir, archiveDir);
       expect(found).toHaveLength(1);
+      ok(found[0]);
       expect(found[0].id).toBe("sess-a");
       expect(found[0].path).toBe(join(liveDir, "sess-a.jsonl"));
       expect(found[0].archived).toBeUndefined();
@@ -376,6 +700,7 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(liveDir, archiveDir);
       expect(found).toHaveLength(1);
+      ok(found[0]);
       expect(found[0].id).toBe("sess-a");
       expect(found[0].path).toBe(join(archiveDir, "sess-a.jsonl"));
       expect(found[0].archived).toBe(true);
@@ -395,9 +720,11 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(liveDir, archiveDir);
       expect(found).toHaveLength(2);
+      ok(found[0]);
       expect(found[0].id).toBe("sess-archived");
       expect(found[0].archived).toBe(true);
       expect(found[0].path).toBe(join(archiveDir, "sess-archived.jsonl"));
+      ok(found[1]);
       expect(found[1].id).toBe("sess-live");
       expect(found[1].archived).toBeUndefined();
     }));
@@ -421,6 +748,7 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(missingLive, archiveDir);
       expect(found).toHaveLength(1);
+      ok(found[0]);
       expect(found[0].id).toBe("old-sess");
       expect(found[0].archived).toBe(true);
     }));
@@ -437,6 +765,7 @@ describe("discoverAllSessions", () => {
         const warnings: string[] = [];
         const found = await discoverAllSessions(liveDir, archiveDir, warnings);
         expect(found).toHaveLength(1);
+        ok(found[0]);
         expect(found[0].id).toBe("sess-arch");
         expect(found[0].archived).toBe(true);
         expect(warnings).toHaveLength(1);

@@ -231,7 +231,9 @@ try {
   if (server && server.pid) {
     try {
       process.kill(-server.pid, "SIGKILL");
-    } catch {}
+    } catch {
+      // The server is already gone.
+    }
   }
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 }

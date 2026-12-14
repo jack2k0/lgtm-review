@@ -84,7 +84,8 @@ export function parseLogNameStatus(out: string): { commits: number; files: { pat
   const parts = out.split("\0");
   let i = 0;
   while (i < parts.length) {
-    const token = parts[i];
+    // The loop condition keeps `i` inside `parts`.
+    const token = parts[i]!;
     if (token === "") {
       i++;
       continue;

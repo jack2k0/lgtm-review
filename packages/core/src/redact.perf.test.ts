@@ -361,4 +361,14 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     const o = redact(`${E}]8;;${"x".repeat(5_000)};${tok}`);
     expect(o.text).not.toContain(tok.slice(4, 16));
   });
+
+  test.each([
+    ["`key is ` repeats", "key is "],
+    ["`wireguard key\\n` repeats", "wireguard key\n"],
+  ])("1 MB of %s", { timeout: 60_000 }, (_name, unit) => {
+    const text = unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
+    expect(text.length).toBe(MB);
+    const [ms] = bestTimes([() => void redact(text)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+  });
 });

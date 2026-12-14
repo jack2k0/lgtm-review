@@ -381,7 +381,7 @@ for (let line = 1; line <= 9; line++) console.log(line);
   test("--tiers prints the table with reviewer counts", () => {
     const r = gate(repo({}, {}), ["--tiers"]);
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/^High   2 +\^\\\.github/m);
+    expect(r.out).toMatch(/^High {3}2 +\^\\\.github/m);
     expect(r.out).toMatch(/^Medium 1 +\^scripts/m);
   });
 

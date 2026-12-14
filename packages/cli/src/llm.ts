@@ -359,7 +359,7 @@ export function createTitler(opts: TitlerOptions): Titler {
   let warnedForbidden = false;
   /** True when `p` (resolved through symlinks, a missing tail kept) lies in a forbidden root, or cannot be checked. */
   function forbidden(p: string): boolean {
-    let bad = false;
+    let bad: boolean;
     try {
       const real = realResolve(p);
       bad = forbiddenDirs.some((d) => isInside(real, realResolve(d)));
@@ -598,11 +598,12 @@ export function createTitler(opts: TitlerOptions): Titler {
 
   function apply(slot: Slot, key: string, title: string | null): void {
     slot.key = key;
-    slot.carry = undefined;
+    // Deleted, not set to `undefined`: an optional field is left out while it has no value.
+    delete slot.carry;
     if (title === null) {
       slot.state = "miss";
       slot.empty = true;
-      slot.title = undefined;
+      delete slot.title;
       return;
     }
     slot.state = "ready";
@@ -637,14 +638,14 @@ export function createTitler(opts: TitlerOptions): Titler {
       return;
     }
     // The input changed. Stop showing the previous title before the new one is fetched.
-    if (current.carry !== undefined && current.key !== undefined && current.key !== key) current.carry = undefined;
+    if (current.carry !== undefined && current.key !== undefined && current.key !== key) delete current.carry;
     const cached = await readCache(key);
     if (sessions.get(job.sessionId) !== rec) return;
     const afterRead = rec.slots.get(job.index);
     if (!afterRead || afterRead.state !== "inflight") return;
     if (stopped) {
       afterRead.state = "miss";
-      afterRead.carry = undefined;
+      delete afterRead.carry;
       return;
     }
     if (cached !== null) {
@@ -652,7 +653,7 @@ export function createTitler(opts: TitlerOptions): Titler {
       apply(afterRead, key, presentTitle(cached, source.redact));
       return;
     }
-    afterRead.carry = undefined;
+    delete afterRead.carry;
     const result = await requestAndCache(key, source.input, source.redact);
     if (sessions.get(job.sessionId) !== rec) return;
     const after = rec.slots.get(job.index);
@@ -661,7 +662,7 @@ export function createTitler(opts: TitlerOptions): Titler {
       after.state = "miss";
       after.key = key;
       after.empty = false;
-      after.carry = undefined;
+      delete after.carry;
       return;
     }
     apply(after, key, result.title);
@@ -771,7 +772,7 @@ export function createTitler(opts: TitlerOptions): Titler {
         for (const slot of rec.slots.values()) {
           if (slot.state === "queued") {
             slot.state = "miss";
-            slot.carry = undefined;
+            delete slot.carry;
           }
         }
       }

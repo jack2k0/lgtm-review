@@ -17,6 +17,7 @@ import {
   markInherited,
   titleRequestBody,
 } from "@lgtm/core";
+import type { SessionsResponse } from "@lgtm/core";
 import { analyzeFile, loadRepoScripts, projectDirFor } from "@lgtm/core/node";
 import { osUsernames, runExport } from "./export.js";
 import { createTitler, parseLlmUrl } from "./llm.js";
@@ -28,10 +29,11 @@ const fixtures = join(here, "../../core/fixtures/sessions");
 const cli = join(here, "../dist/cli.js");
 const PROJECT = "/home/user/project";
 
-interface Res {
+interface Res<T = LlmTitlesResponse> {
   status: number;
   headers: IncomingHttpHeaders;
-  json: any;
+  /** The parsed body, taken to be the response type the caller names. */
+  json: T;
 }
 
 interface Hit {
@@ -41,7 +43,7 @@ interface Hit {
   body: string;
 }
 
-function get(s: RunningServer, path: string, token: string | null = s.token, extra: Record<string, string> = {}, method = "GET"): Promise<Res> {
+function get<T = LlmTitlesResponse>(s: RunningServer, path: string, token: string | null = s.token, extra: Record<string, string> = {}, method = "GET"): Promise<Res<T>> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { Host: `127.0.0.1:${s.port}`, ...extra };
     if (token !== null) headers["X-Lgtm-Token"] = token;
@@ -50,7 +52,7 @@ function get(s: RunningServer, path: string, token: string | null = s.token, ext
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("end", () => {
         const b = Buffer.concat(chunks).toString("utf8");
-        resolve({ status: res.statusCode ?? 0, headers: res.headers, json: b ? JSON.parse(b) : null });
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, json: (b ? JSON.parse(b) : null) as T });
       });
     })
       .on("error", reject)
@@ -377,7 +379,7 @@ describe("GET /api/sessions/:id/titles", () => {
   });
 
   test("existing routes still match after /titles is added", async () => {
-    const list = await get(titled, "/api/sessions");
+    const list = await get<SessionsResponse>(titled, "/api/sessions");
     expect(list.status).toBe(200);
     expect(list.json.dir).toBe(PROJECT);
     expect(list.json.sessions.some((s: { id: string }) => s.id === "diffs-mixed")).toBe(true);

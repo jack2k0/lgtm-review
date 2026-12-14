@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
 import { createApi } from "./api.js";
 import { sendJson } from "./http.js";
+import { logInternalError, requestRoute } from "./log.js";
 import type { Titler } from "./llm.js";
 import { baseHeaders, contentTypeFor, hostAllowed, originAllowed, resolveStatic, TOKEN_HEADER, tokenValid } from "./security.js";
 
@@ -80,7 +81,8 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   }
 
   const server = createServer((req, res) => {
-    handle(req, res).catch(() => {
+    handle(req, res).catch((error: unknown) => {
+      logInternalError(requestRoute(req.url), error);
       if (!res.headersSent) deny(req, res, 500, "internal error");
       else res.destroy();
     });
