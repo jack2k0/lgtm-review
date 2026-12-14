@@ -1,5 +1,6 @@
 # Review integration
 
+Publish the seven local redaction commits together with this integration from 5220a65.
 Combine the five pending worktrees on c268125 in an isolated branch. Preserve
 their plans and tests. Include the CR regression, reconcile typed API tests,
 and keep diagnostics from interrupting HTTP error handling. Debug stacks can
@@ -7,11 +8,14 @@ include private text. Keep them private.
 
 For archive publication, the independent nonempty owner directory protects the
 final comparison and rename even when the legacy lock moves. Use only on one
-host with a common PID namespace. Stop older writers before upgrading. A recycled
+host with a common PID namespace. Stop older writers before upgrading. Without a readable Linux process identity, a recycled
 PID can delay publication. A crash before publishing a prepared owner directory
-can leave a uniquely named temporary directory, which does not block publication.
+can leave a temporary directory. Later archive runs clean known empty artifacts of dead owners.
 
 ```gate
+allow: ^context/ORCHESTRATION\.md$
+allow: ^context/archive/redact-bare-key/
+allow: ^packages/core/src/redact\.perf\.test\.ts$
 allow: ^(SECURITY|CONTRIBUTING)\.md$
 allow: ^context/changes/(review-integration|security-md|release-hygiene|server-error-log|archive-stale-lock|lint-warnings-zero|ts-strict-flags)/
 allow: ^(tsconfig\.base\.json|eslint\.config\.mjs)$

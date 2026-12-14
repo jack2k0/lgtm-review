@@ -649,6 +649,10 @@ export function createApi(opts: ServerOptions): ApiHandler {
       return true;
     } catch (error) {
       logInternalError(routeTemplate(match), error);
+      if (res.headersSent) {
+        res.destroy();
+        return true;
+      }
       sendJson(req, res, 500, { error: "internal error" });
       return true;
     }

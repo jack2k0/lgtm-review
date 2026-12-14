@@ -1,3 +1,4 @@
+import { ok } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { request } from "node:http";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -110,8 +111,10 @@ describe("sessions across worktrees", () => {
     const r = await get<SessionsResponse>(srv, "/api/sessions");
     expect(r.status).toBe(200);
     const byId = Object.fromEntries(r.json.sessions.map((s) => [s.id, s]));
-    expect(byId["main-session"]!.worktree).toBe(".");
-    expect(byId["wt-session"]!.worktree).toBe("../wt");
+    ok(byId["main-session"]);
+    expect(byId["main-session"].worktree).toBe(".");
+    ok(byId["wt-session"]);
+    expect(byId["wt-session"].worktree).toBe("../wt");
     expect(r.json.dir).toBe(repo);
   });
 
@@ -141,7 +144,8 @@ describe("sessions across worktrees", () => {
   test("a server without roots lists only --dir's sessions, without worktree", async () => {
     const r = await get<SessionsResponse>(plainSrv, "/api/sessions");
     expect(r.json.sessions.map((s) => s.id)).toEqual(["main-session"]);
-    expect(r.json.sessions[0]!.worktree).toBeUndefined();
+    ok(r.json.sessions[0]);
+    expect(r.json.sessions[0].worktree).toBeUndefined();
   });
 });
 
@@ -186,7 +190,8 @@ describe("worktree labels and the analysis cache", () => {
     expect(before.status).toBe(200);
     expect(before.json.sessions).toHaveLength(1);
     expect(before.json.sessions[0]).toMatchObject({ id: "label-wt" });
-    expect(before.json.sessions[0]!.worktree).toBeUndefined();
+    ok(before.json.sessions[0]);
+    expect(before.json.sessions[0].worktree).toBeUndefined();
     const beforeDetail = await get<SessionAnalysis>(labelSrv, "/api/sessions/label-wt");
     expect(beforeDetail.status).toBe(200);
     expect(beforeDetail.json.worktree).toBeUndefined();
@@ -198,8 +203,10 @@ describe("worktree labels and the analysis cache", () => {
     const after = await get<SessionsResponse>(labelSrv, "/api/sessions");
     expect(after.status).toBe(200);
     const byId = Object.fromEntries(after.json.sessions.map((x) => [x.id, x]));
-    expect(byId["label-main"]!.worktree).toBe(".");
-    expect(byId["label-wt"]!.worktree).toBe("../wt");
+    ok(byId["label-main"]);
+    expect(byId["label-main"].worktree).toBe(".");
+    ok(byId["label-wt"]);
+    expect(byId["label-wt"].worktree).toBe("../wt");
     const afterDetail = await get<SessionAnalysis>(labelSrv, "/api/sessions/label-wt");
     expect(afterDetail.status).toBe(200);
     expect(afterDetail.json.worktree).toBe("../wt");
@@ -209,8 +216,9 @@ describe("worktree labels and the analysis cache", () => {
     const removed = await get<SessionsResponse>(labelSrv, "/api/sessions");
     expect(removed.status).toBe(200);
     expect(removed.json.sessions).toHaveLength(1);
-    expect(removed.json.sessions[0]!.worktree).toBeUndefined();
-    expect("worktree" in removed.json.sessions[0]!).toBe(false);
+    ok(removed.json.sessions[0]);
+    expect(removed.json.sessions[0].worktree).toBeUndefined();
+    expect("worktree" in removed.json.sessions[0]).toBe(false);
     const removedDetail = await get<SessionAnalysis>(labelSrv, "/api/sessions/label-wt");
     expect(removedDetail.status).toBe(200);
     expect(removedDetail.json.worktree).toBeUndefined();

@@ -9,7 +9,7 @@ This policy covers the code on the default branch (`main`) during prerelease dev
 Please keep the details out of anything public.
 
 1. Go to the repository's [Security page](https://github.com/jack2k0/lgtm-review/security) and choose **Report a vulnerability** when GitHub offers it there.
-2. If the private form is not offered, open an [Issue](https://github.com/jack2k0/lgtm-review/issues/new) that only asks for a private contact channel. Keep the title neutral, for example `Request for a private contact channel`.
+2. If the private form is not offered, use an existing private maintainer contact if available. Otherwise, omit the topic and open an [Issue](https://github.com/jack2k0/lgtm-review/issues/new) that only asks for a private contact channel. Keep the title neutral, for example `Request for a private contact channel`.
 
 Until a private channel is confirmed, the title and the body of an issue must omit:
 

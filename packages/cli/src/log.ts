@@ -6,7 +6,7 @@ const debug = debuglog("lgtm-server");
 /** Class names printed as they are (`TypeError`, `AbortError`); any other `name` is printed as `Error`. */
 const CLASS_RE = /^[A-Z][A-Za-z]{0,31}$/;
 /** Error codes printed as they are (`ENOENT`, `ERR_HTTP_HEADERS_SENT`). */
-const CODE_RE = /^[A-Z_]{1,32}$/;
+const CODE_RE = /^[A-Z][A-Z0-9_]{0,31}$/;
 
 /**
  * Value of the data property `key` of `error` or of one of its prototypes, read without running an accessor.

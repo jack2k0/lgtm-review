@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { logInternalError, requestRoute } from "./log.js";
@@ -50,6 +51,12 @@ describe("logInternalError", () => {
     for (const secret of [SECRET, SESSION_PATH, "e2big"]) expect(stderr).not.toContain(secret);
   });
 
+  test("recognizes standard error codes containing digits", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    logInternalError(ROUTE, Object.assign(new Error(), { code: "E2BIG" }));
+    expect(errors).toHaveBeenCalledWith(`lgtm-review: internal error on ${ROUTE}: Error E2BIG`);
+  });
+
   test("stops before inspecting a proxy in the prototype chain", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const trap = vi.fn(() => undefined);
@@ -91,6 +98,7 @@ function diagnosticProbe(nodeDebug: string) {
   // Node initializes debuglog at startup; changing process.env in a running worker is insufficient.
   const cli = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
   return exec(process.execPath, [cli, "run", "src/log.test.ts", "-t", "^internal error diagnostic probe"], {
+    cwd: join(dirname(fileURLToPath(import.meta.url)), ".."),
     env: { ...process.env, NODE_DEBUG: nodeDebug, NO_COLOR: "1", FORCE_COLOR: "0", LGTM_LOG_PROBE: "1" },
   });
 }
@@ -139,4 +147,4 @@ test.each([
     expect(stderr).toContain("    at ");
     for (const leftover of ["\x1b", "31m", "[0m"]) expect(stderr).not.toContain(leftover);
   }
-});
+}, 20_000);

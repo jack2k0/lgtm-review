@@ -1,4 +1,5 @@
-import { request } from "node:http";
+import { ok } from "node:assert/strict";
+import { request, type IncomingMessage, type ServerResponse } from "node:http";
 import { copyFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { FileDiff, PromptDetail, SessionAnalysis, SessionsResponse, type PromptAnalysis } from "@lgtm/core";
 import { projectDirFor } from "@lgtm/core/node";
-import { summarize } from "./api.js";
+import { createApi, summarize } from "./api.js";
 import { startServer, type RunningServer } from "./server.js";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "../../core/fixtures/sessions");
@@ -456,7 +457,8 @@ describe("cache", () => {
       expect(r1.status).toBe(200);
       const etag1 = r1.headers.etag as string;
       expect(etag1).toBeDefined();
-      expect(r1.json.prompts[0]!.status).toBe("checked");
+      ok(r1.json.prompts[0]);
+      expect(r1.json.prompts[0].status).toBe("checked");
 
       // Unchanged repo gives 304
       const r2 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": etag1 });
@@ -469,7 +471,8 @@ describe("cache", () => {
       const r3 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": etag1 });
       expect(r3.status).toBe(200);
       expect(r3.headers.etag).not.toBe(etag1);
-      expect(r3.json.prompts[0]!.status).toBe("checked");
+      ok(r3.json.prompts[0]);
+      expect(r3.json.prompts[0].status).toBe("checked");
 
       // Unchanged after edit gives 304
       const r4 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": r3.headers.etag as string });
@@ -493,7 +496,8 @@ describe("cache", () => {
       const r5 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": r3.headers.etag as string });
       expect(r5.status).toBe(200);
       expect(r5.headers.etag).not.toBe(r3.headers.etag);
-      expect(r5.json.prompts[0]!.status).toBe("checked");
+      ok(r5.json.prompts[0]);
+      expect(r5.json.prompts[0].status).toBe("checked");
 
       // Unchanged after same-size rewrite gives 304
       const r6 = await get(repoSrv, "/api/sessions/session-pkg", repoSrv.token, { "If-None-Match": r5.headers.etag as string });
@@ -607,6 +611,20 @@ describe("internal error log", () => {
   afterAll(async () => {
     await broken.close();
     rmSync(notADir);
+  });
+
+  test("destroys a partial response without writing a second header", async () => {
+    const api = createApi({ dir: PROJECT, webRoot: tmp, projectsDir: tmp,
+      roots: [{ dir: PROJECT, worktree: ".", projectDir: notADir, archiveDir: null }] });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = { headersSent: true, destroy: vi.fn() };
+    try {
+      expect(await api({} as IncomingMessage, res as unknown as ServerResponse, "/api/sessions")).toBe(true);
+      expect(res.destroy).toHaveBeenCalledOnce();
+      expect(errors).toHaveBeenCalledOnce();
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   test.each([

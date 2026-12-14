@@ -1,5 +1,6 @@
+import { ok } from "node:assert/strict";
 import { createReadStream, appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, rename, stat } from "node:fs/promises";
+import { lstat, mkdir, rename, rmdir, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -21,7 +22,7 @@ vi.mock("node:timers/promises", async (importOriginal) => {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...fs, lstat: vi.fn(fs.lstat), mkdir: vi.fn(fs.mkdir), rename: vi.fn(fs.rename) };
+  return { ...fs, lstat: vi.fn(fs.lstat), mkdir: vi.fn(fs.mkdir), rename: vi.fn(fs.rename), rmdir: vi.fn(fs.rmdir) };
 });
 
 function withTmp<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
@@ -244,13 +245,81 @@ describe("archiveSessions", () => {
       writeFileSync(join(dir, "s.jsonl"), "data");
       writeFileSync(join(lock, "keep"), "intact");
       utimesSync(lock, 0, 0);
-      const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(3000);
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(delay).mockImplementation(async () => { now += 1000; });
       try {
-        expect((await archiveSessions(dir, archive)).copied).toBe(0);
+        const result = await archiveSessions(dir, archive);
+        expect(result.copied).toBe(0);
+        expect(result.warnings).toEqual([expect.stringContaining("archive publication lock is busy")]);
         expect(readFileSync(join(lock, "keep"), "utf8")).toBe("intact");
       } finally {
         clock.mockRestore();
+        vi.mocked(delay).mockReset();
       }
+    }));
+
+  test("cleans abandoned staging directories without following links or deleting other contents", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock");
+      const marker = "12345-" + "c".repeat(24);
+      const pending = lock + ".owner-" + marker;
+      const moved = lock + ".stale-12345-12345678";
+      const other = lock + ".stale-12345-12345679";
+      const outside = join(dir, "outside");
+      mkdirSync(join(pending, marker), { recursive: true });
+      mkdirSync(moved);
+      mkdirSync(other);
+      writeFileSync(join(other, "keep"), "intact");
+      mkdirSync(join(outside, marker), { recursive: true });
+      symlinkSync(outside, lock + ".stale-12345-12345670");
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      try {
+        expect((await archiveSessions(dir, archive)).copied).toBe(1);
+        expect(existsSync(pending)).toBe(false);
+        expect(existsSync(moved)).toBe(false);
+        expect(readFileSync(join(other, "keep"), "utf8")).toBe("intact");
+        expect(readdirSync(outside)).toEqual([marker]);
+      } finally {
+        probe.mockRestore();
+      }
+    }));
+
+  test("recovers a previous owner when the OS reuses our PID", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock.owner");
+      mkdirSync(join(lock, process.pid + "-" + "a".repeat(24)), { recursive: true });
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      const result = await archiveSessions(dir, archive);
+      expect(result.copied).toBe(1);
+      expect(readdirSync(archive)).toEqual(["s.jsonl"]);
+    }));
+
+  test.runIf(process.platform === "linux")("recognizes an earlier Linux process with the current PID", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      const lock = join(archive, "s.jsonl.publish-lock.owner");
+      const previous = process.pid + "-" + "0".repeat(24) + "-" + "b".repeat(24);
+      mkdirSync(join(lock, previous), { recursive: true });
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      expect((await archiveSessions(dir, archive)).copied).toBe(1);
+      expect(readdirSync(archive)).toEqual(["s.jsonl"]);
+    }));
+
+  test("reports owner release failure separately from the completed copy", () =>
+    withTmp(async (dir) => {
+      const archive = join(dir, "archive");
+      writeFileSync(join(dir, "s.jsonl"), "data");
+      vi.mocked(rmdir).mockRejectedValueOnce(new Error("release failed"));
+      const result = await archiveSessions(dir, archive);
+      expect(result.copied).toBe(1);
+      expect(result.warnings).toEqual([expect.stringContaining("cannot release archive owner")]);
+      expect(readFileSync(join(archive, "s.jsonl"), "utf8")).toBe("data");
     }));
 
   test.each(["empty", "dead"])("recovers an abandoned %s owner directory", (kind) =>
@@ -613,9 +682,10 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(liveDir, archiveDir);
       expect(found).toHaveLength(1);
-      expect(found[0]!.id).toBe("sess-a");
-      expect(found[0]!.path).toBe(join(liveDir, "sess-a.jsonl"));
-      expect(found[0]!.archived).toBeUndefined();
+      ok(found[0]);
+      expect(found[0].id).toBe("sess-a");
+      expect(found[0].path).toBe(join(liveDir, "sess-a.jsonl"));
+      expect(found[0].archived).toBeUndefined();
     }));
 
   test("archived copy wins when session exists in both live and archive and archive is larger", () =>
@@ -630,9 +700,10 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(liveDir, archiveDir);
       expect(found).toHaveLength(1);
-      expect(found[0]!.id).toBe("sess-a");
-      expect(found[0]!.path).toBe(join(archiveDir, "sess-a.jsonl"));
-      expect(found[0]!.archived).toBe(true);
+      ok(found[0]);
+      expect(found[0].id).toBe("sess-a");
+      expect(found[0].path).toBe(join(archiveDir, "sess-a.jsonl"));
+      expect(found[0].archived).toBe(true);
     }));
 
   test("marks archive-only session with archived: true", () =>
@@ -649,11 +720,13 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(liveDir, archiveDir);
       expect(found).toHaveLength(2);
-      expect(found[0]!.id).toBe("sess-archived");
-      expect(found[0]!.archived).toBe(true);
-      expect(found[0]!.path).toBe(join(archiveDir, "sess-archived.jsonl"));
-      expect(found[1]!.id).toBe("sess-live");
-      expect(found[1]!.archived).toBeUndefined();
+      ok(found[0]);
+      expect(found[0].id).toBe("sess-archived");
+      expect(found[0].archived).toBe(true);
+      expect(found[0].path).toBe(join(archiveDir, "sess-archived.jsonl"));
+      ok(found[1]);
+      expect(found[1].id).toBe("sess-live");
+      expect(found[1].archived).toBeUndefined();
     }));
 
   test("both missing throws error identical to discoverSessions", () =>
@@ -675,8 +748,9 @@ describe("discoverAllSessions", () => {
 
       const found = await discoverAllSessions(missingLive, archiveDir);
       expect(found).toHaveLength(1);
-      expect(found[0]!.id).toBe("old-sess");
-      expect(found[0]!.archived).toBe(true);
+      ok(found[0]);
+      expect(found[0].id).toBe("old-sess");
+      expect(found[0].archived).toBe(true);
     }));
 
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("returns archived sessions with warning when live projectDir is unreadable (EACCES)", () =>
@@ -691,8 +765,9 @@ describe("discoverAllSessions", () => {
         const warnings: string[] = [];
         const found = await discoverAllSessions(liveDir, archiveDir, warnings);
         expect(found).toHaveLength(1);
-        expect(found[0]!.id).toBe("sess-arch");
-        expect(found[0]!.archived).toBe(true);
+        ok(found[0]);
+        expect(found[0].id).toBe("sess-arch");
+        expect(found[0].archived).toBe(true);
         expect(warnings).toHaveLength(1);
         expect(warnings[0]).toContain(`${liveDir}: unreadable`);
         expect(warnings[0]).toContain("showing archived sessions only");
