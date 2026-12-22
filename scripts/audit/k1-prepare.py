@@ -135,7 +135,16 @@ def print_counts(stats, stream=None):
 def is_under(path, root):
     path = os.path.realpath(path)
     root = os.path.realpath(root)
-    return os.path.commonpath([path, root]) == root
+    if os.path.commonpath([path, root]) == root:
+        return True
+    # Compare the directories themselves: on a case-insensitive disk one directory has several spellings.
+    while True:
+        if os.path.exists(path) and os.path.exists(root) and os.path.samefile(path, root):
+            return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
 
 
 def in_git_checkout(path):

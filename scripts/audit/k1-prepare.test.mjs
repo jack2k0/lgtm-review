@@ -740,6 +740,22 @@ test("--out that is a dangling symlink is refused", () => {
   });
 });
 
+test("a different letter case does not hide the projects directory from the --out check", (t) => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    const upper = projects.toUpperCase();
+    const other = join(dirname(projects), upper.slice(upper.lastIndexOf("/") + 1));
+    if (!existsSync(other)) return t.skip("case-sensitive file system");
+    const out = join(other, "snap.json");
+    const r = spawnPrepare({
+      args: ["--as-of", CUTOFF1, "--tuned", writeTuned(dir, ""), "--out", out, "--projects-dir", projects],
+      nowMs: AS_OF1 + 1000,
+    });
+    assert.equal(r.status, 1);
+    assert.equal(existsSync(out), false);
+  });
+});
+
 test("is_under is right for root /", () => {
   const code = `
 import importlib.util, sys
