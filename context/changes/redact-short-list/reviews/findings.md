@@ -22,3 +22,5 @@ Four designs were reviewed. Two rounds on a structural walker, then `d3fd678` an
 | Nit | The line separator in a list had no test (opus) | fixed | `b694275`, checked by mutation |
 | Nit | An unclosed list in flattened text reaches to the end of the text (opus) | deferred | hides too much, never too little |
 | Nit | The curl rule splits a marker (implementer) | deferred | the same on main, no value shown |
+
+The deferred rows are tracked in `context/changes/redact-short-list/change.md`, section "Follow-ups".

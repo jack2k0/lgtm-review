@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { isEnvFilePath, redact, redactRules } from "./redact.js";
+import { isEnvFilePath, redact } from "./redact.js";
+import { redactRules } from "./redact.js";
 import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
 import { redactThenFlat } from "./redact.js";
 import { redactKeepBreaks } from "./redact.js";
