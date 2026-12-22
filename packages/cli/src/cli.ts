@@ -492,8 +492,9 @@ async function main(): Promise<number> {
   const projectDir = roots[0]!.projectDir;
   const archiveDir = roots[0]!.archiveDir!;
 
+  let loaded: Awaited<ReturnType<typeof loadRootSessions>> | undefined;
   if (dirIsMissing(dir)) {
-    const loaded = await loadRootSessions(roots, projectDir);
+    loaded = await loadRootSessions(roots, projectDir);
     if ("exitCode" in loaded) return loaded.exitCode;
     if (loaded.files.length === 0) {
       console.error(`lgtm-review: directory does not exist: ${dir}`);
@@ -503,7 +504,6 @@ async function main(): Promise<number> {
       }
       if (values.summary || values.export !== undefined) {
         console.error(`lgtm-review: no Claude Code sessions found for ${dir}`);
-        return 1;
       }
       return 1;
     }
@@ -546,9 +546,9 @@ async function main(): Promise<number> {
     return serve(dir, projectsDir, roots, port, values["no-open"] === true, llm);
   }
 
-  const loaded = await loadRootSessions(roots, projectDir);
+  loaded ??= await loadRootSessions(roots, projectDir);
   if ("exitCode" in loaded) return loaded.exitCode;
-  const files = loaded.files;
+  const { files } = loaded;
 
   if (files.length === 0) {
     if (values.summary) {
