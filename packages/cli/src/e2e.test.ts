@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -553,8 +553,7 @@ describe("built CLI, empty result and missing directory", () => {
     expect(list.stdout).not.toContain("other worktrees");
     const json = run(["--json", "--dir", empty, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
     expect(json.status).toBe(0);
-    expect(json.stderr).not.toContain("lgtm-review:");
-    expect(json.stderr).not.toContain("Searched:");
+    expect(json.stderr).toBe("");
     const parsed = Analysis.parse(JSON.parse(json.stdout));
     expect(parsed.sessions).toEqual([]);
   });
@@ -592,6 +591,24 @@ describe("built CLI, empty result and missing directory", () => {
       expect((await fetch(new URL("/", h.url))).status).toBe(200);
     } finally {
       expect(await h.kill()).toBe(0);
+    }
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a deleted repository with an unreadable live directory: --export adds no warning", () => {
+    const { projectsDir, archiveRoot } = isolated("export-gone");
+    const gone = join(work, "gone-export");
+    const live = projectDirFor(gone, projectsDir);
+    writeMinimalSession(archiveDirFor(live, archiveRoot), ARCHIVED_ID, gone);
+    mkdirSync(live, { recursive: true });
+    chmodSync(live, 0);
+    try {
+      const args = ["--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot];
+      const r = run(["--export", "bbbbbbbb", "--out", join(work, "gone.html"), ...args]);
+      expect(r.status).toBe(0);
+      expect(r.stderr).not.toContain("warning:");
+      expect(run(["--list", ...args]).stderr.match(/^warning:/gm)).toHaveLength(1);
+    } finally {
+      chmodSync(live, 0o700);
     }
   });
 

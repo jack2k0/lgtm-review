@@ -430,14 +430,15 @@ function dirIsMissing(dir: string): boolean {
   }
 }
 
+/** The caller prints `warnings` when it uses the result: the other modes read the directory again and report for themselves. */
 async function loadRootSessions(
   roots: readonly SessionRoot[],
   projectDir: string,
-): Promise<{ files: SessionFile[] } | { exitCode: number }> {
-  const discoveryWarnings: string[] = [];
+): Promise<{ files: SessionFile[]; warnings: string[] } | { exitCode: number }> {
+  const warnings: string[] = [];
   let files: SessionFile[];
   try {
-    files = await discoverRootSessions(roots, discoveryWarnings);
+    files = await discoverRootSessions(roots, warnings);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") files = [];
@@ -446,8 +447,7 @@ async function loadRootSessions(
       return { exitCode: 1 };
     }
   }
-  for (const w of discoveryWarnings) console.error(`warning: ${w}`);
-  return { files };
+  return { files, warnings };
 }
 
 function printEmptySessions(dir: string, json: boolean, raw: boolean): void {
@@ -497,6 +497,7 @@ async function main(): Promise<number> {
     loaded = await loadRootSessions(roots, projectDir);
     if ("exitCode" in loaded) return loaded.exitCode;
     if (loaded.files.length === 0) {
+      for (const w of loaded.warnings) console.error(`warning: ${w}`);
       console.error(`lgtm-review: directory does not exist: ${dir}`);
       if (values.list || values.json) {
         printEmptySessions(dir, values.json === true, values.raw === true);
@@ -549,6 +550,7 @@ async function main(): Promise<number> {
   loaded ??= await loadRootSessions(roots, projectDir);
   if ("exitCode" in loaded) return loaded.exitCode;
   const { files } = loaded;
+  for (const w of loaded.warnings) console.error(`warning: ${w}`);
 
   if (files.length === 0) {
     if (values.summary) {
