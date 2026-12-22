@@ -403,7 +403,7 @@ def assign_families(sessions):
     return len(groups)
 
 
-def build(projects_dir, as_of_ms, tuned_ids, now_ms):
+def build(projects_dir, as_of_ms, tuned_ids, now_ms=None):
     stats = empty_stats()
     found = discover(projects_dir, as_of_ms, stats)
     sessions = []
@@ -442,7 +442,8 @@ def build(projects_dir, as_of_ms, tuned_ids, now_ms):
             }
         )
     nfam = assign_families(sessions) if sessions else 0
-    captured_at = now_ms
+    # After the last read: a session written during the scan is still before the capture.
+    captured_at = now_ms if now_ms is not None else _now_ms()
     for s in sessions:
         if s["written"] > captured_at:
             raise PrepareError("written after capture", stats)
@@ -486,7 +487,7 @@ def run(args, now_ms=None):
         raise PrepareError("cutoff is in the future", stats)
     tuned_ids = read_tuned(args.tuned)
     refuse_out(args.out, args.projects_dir)
-    snapshot, stats = build(args.projects_dir, as_of_ms, tuned_ids, now_ms if now_ms is not None else _now_ms())
+    snapshot, stats = build(args.projects_dir, as_of_ms, tuned_ids, now_ms)
     payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":")) + "\n"
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
     stats["sha256"] = digest

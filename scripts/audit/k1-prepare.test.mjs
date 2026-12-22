@@ -621,6 +621,40 @@ test("written later than capturedAt stops the run", () => {
   }
 });
 
+test("capturedAt is read after the last file, so a session written during the scan is kept", () => {
+  const dir = tmp();
+  try {
+    const projects = join(dir, "projects");
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()], AS_OF1 + 50_000);
+    const tuned = writeTuned(dir, "");
+    const out = join(dir, "snap.json");
+    const code = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("k1prepare", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+clock = [int(sys.argv[2])]
+mod._now_ms = lambda: clock[0]
+read = mod.discover
+def discover(*a):
+    found = read(*a)
+    clock[0] += 60000
+    return found
+mod.discover = discover
+sys.exit(mod.main(sys.argv[3:]))
+`;
+    const r = spawnSync(
+      "python3",
+      ["-I", "-c", code, SCRIPT, String(AS_OF1 + 1000), "--as-of", CUTOFF1, "--tuned", tuned, "--out", out, "--projects-dir", projects],
+      { encoding: "utf8", env: ENV },
+    );
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readSnap(out).capturedAt, AS_OF1 + 61_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("CLI with python3 -I and empty tuned file; snapshot has no extra keys", () => {
   const dir = tmp();
   try {
