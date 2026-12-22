@@ -400,3 +400,12 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(2_000);
   });
 });
+
+describe("redact: comment markers on one line before U+2028 (redact-short-list)", () => {
+  test.each([" #", " //"])("1 MB of %j stays linear", { timeout: 60_000 }, (unit) => {
+    const text = "passwords: [" + unit.repeat(Math.ceil((1 << 20) / unit.length)) + "\u2028x\ny";
+    const start = performance.now();
+    redact(text);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+});

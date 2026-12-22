@@ -1206,34 +1206,44 @@ function hideListItem(value: string, info: ListKeyInfo, quotedDirect: boolean): 
 }
 
 /** The left side of a `[`: a key with optional (also escaped) quotes, `:`, `=` or `:=`, at most one line break. */
-const LIST_HEAD = /(?<![A-Za-z0-9_.-])(\\?["']|)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1[ \t]{0,3}(?::=|[:=])[ \t]{0,8}(?:(?:\r\n|\n|\r)[ \t]{0,8})?$/;
+const LIST_HEAD = /(?<![A-Za-z0-9_.-])((?:\\{0,32}["'`])?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1[ \t]{0,3}(?::=|[:=])[ \t]{0,8}(?:(?:\r\n|\n|\r)[ \t]{0,8})?$/;
 const LIST_MARKER = /\[redacted(?::[A-Za-z0-9_-]+)?\]/y;
 /** A run without whitespace, quotes, commas and brackets; `:` and `=` end it, except `=` padding at its end. */
-const LIST_BARE = /(?:[^\s"',[\]{}():=\\]+|\\(?!["'])|(?<!=)=+(?=[\s"',[\]{}()]|$))+/y;
-const LIST_KEY_NEXT = /[ \t]*[:=]/y;
-const LIST_ITEM_END = /[ \t]*(?:[,\]\r\n#]|\/[/*]|$)/y;
-const LIST_GOES_ON = /\s*[\])},]/y;
+const LIST_BARE = /(?:[^\s"'`,[\]{}():=\\]+|(?<!\\)\\+(?=[^\s\\"'`,[\]{}():=nrt])|(?<!=)=+(?=[\s"'`,[\]{}()\\]|$))+/y;
+/** Literal `\n`, `\r` and `\t` count as whitespace. */
+const LIST_KEY_NEXT = /(?:[ \t]|\\+[nrt])*[:=]/y;
+const LIST_ITEM_END = /(?:[ \t]|\\+[nrt])*(?=[,\]\r\n#]|\/[/*]|$)/y;
+/** The next line that is not blank and not only a comment starts with a closer or a comma. */
+const LIST_GOES_ON = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n])|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*[\])},]/y;
 
-/** `escaped` allows `\\"key\\":`; outside a list such text is left to the decoded round of `redactCore`. */
-function listHead(text: string, bracketAt: number, escaped: boolean): ListKeyInfo | null {
+function listHead(text: string, bracketAt: number): ListKeyInfo | null {
   let k = bracketAt;
   while (k > 0 && bracketAt - k < 20 && /\s/.test(text[k - 1]!)) k--;
   if (text[k - 1] !== ":" && text[k - 1] !== "=") return null;
-  const [, quote, ident] = LIST_HEAD.exec(text.slice(Math.max(0, bracketAt - 128), bracketAt)) ?? [];
-  return ident === undefined || (!escaped && quote!.startsWith("\\")) ? null : listKeyKind(ident);
+  const m = LIST_HEAD.exec(text.slice(Math.max(0, bracketAt - 256), bracketAt));
+  if (m === null) return null;
+  // `\npasswords:` in a string: the `n` belongs to the escape, not to the key.
+  const escape = m[1] === "" && text[bracketAt - m[0].length - 1] === "\\" && /^[nrt]/.test(m[2]!);
+  return listKeyKind(escape ? m[2]!.slice(1) : m[2]!);
 }
 
-/** Whether a list clearly goes on after the line break at `nl`. */
-function listGoesOn(text: string, nl: number): boolean {
-  let start = nl;
-  if (text[nl] === "\n" && text[start - 1] === "\r") start--;
-  while (start > 0 && text[start - 1] !== "\n" && text[start - 1] !== "\r") start--;
-  let line = text.slice(start, nl).trimEnd();
-  if (line.endsWith("*/")) line = line.slice(0, line.lastIndexOf("/*"));
-  line = line.replace(/(?:^|[ \t])(?:#|\/\/).*$/, "").trimEnd();
-  if (line === "" || /[,[{(:=+|]$/.test(line)) return true;
-  LIST_GOES_ON.lastIndex = nl;
-  return LIST_GOES_ON.test(text);
+/** A quoted run whose quote carries `depth` backslashes; it closes at the same depth, on the same line. */
+function listQuoteRun(text: string, from: number, quote: string, depth: number): { end: number; next: number; closed: boolean } {
+  let j = from;
+  for (; j < text.length && text[j] !== "\n" && text[j] !== "\r"; j++) {
+    if (text[j] !== quote) continue;
+    let b = 0;
+    while (j - b > from && text[j - 1 - b] === "\\") b++;
+    if (b % (2 * depth + 2) === depth) return { end: j - depth, next: j + 1, closed: true };
+    // A quote of an enclosing level ends the run.
+    if (b < depth) {
+      j -= b;
+      break;
+    }
+  }
+  let end = j;
+  while (end > from && text[end - 1] === "\\") end--;
+  return { end, next: j, closed: false };
 }
 
 /**
@@ -1249,14 +1259,31 @@ function redactSecretLists(text: string, st: State): string {
   let limit = -1;
   let closer = 0;
   let base = 0;
+  // The comment being read: where it closes, the list depth and the `direct` state before it.
+  let comment: "" | "line" | "block" = "";
+  let commentEnd = Infinity;
+  let commentBase = 0;
+  let saved = false;
+  let nextClose = -1;
   /** The token before is `[`, `,`, a tag or an anchor. */
   let direct = false;
+  let ternary = false;
+  /** The last character of the current line outside comments. */
+  let tail = "";
+  /** Where the last literal `\n`, `\r` or `\t` ended: a token may start there. */
+  let escapeEnd = -1;
   const at = (re: RegExp, pos: number): boolean => {
     re.lastIndex = pos;
     return re.test(text);
   };
+  const endComment = (): void => {
+    stack.length = Math.min(stack.length, commentBase);
+    comment = "";
+    commentEnd = Infinity;
+    direct = saved;
+  };
   const check = (start: number, end: number, after: number, quoted: boolean): void => {
-    if (at(LIST_KEY_NEXT, after)) return;
+    if (!ternary && at(LIST_KEY_NEXT, after)) return;
     if (!hideListItem(text.slice(start, end), stack[stack.length - 1]!, quoted && direct && at(LIST_ITEM_END, after))) return;
     pieces.push(text.slice(from, start), ph("secret"));
     from = end;
@@ -1267,6 +1294,9 @@ function redactSecretLists(text: string, st: State): string {
     if (stack.length === 0) {
       i = text.indexOf("[", i);
       if (i < 0) break;
+      limit = -1;
+      comment = "";
+      commentEnd = Infinity;
     }
     if (limit >= 0 && i >= limit) {
       stack.length = Math.min(stack.length, base);
@@ -1275,63 +1305,117 @@ function redactSecretLists(text: string, st: State): string {
       direct = false;
       continue;
     }
+    if (i >= commentEnd) {
+      i = commentEnd + 2;
+      endComment();
+      continue;
+    }
     const c = text[i]!;
-    const opener = i === 0 || /[\s[({,:=+>!]/.test(text[i - 1]!) ? quoteOpenerAt(text, i) : null;
     if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) {
       // Entered quoted text never crosses a line: `limit` was handled above.
-      if (!listGoesOn(text, i)) stack.length = 0;
+      if (comment === "line") endComment();
+      if (comment === "" && tail !== "" && !",[{(:=+|".includes(tail) && !at(LIST_GOES_ON, i)) stack.length = 0;
+      tail = "";
       i++;
-    } else if (c === " " || c === "\t" || c === "\r") {
+      continue;
+    }
+    if (/\s/.test(c)) {
       i++;
-    } else if (at(LIST_MARKER, i)) {
-      i = LIST_MARKER.lastIndex;
+      continue;
+    }
+    let slashes = 0;
+    while (text[i + slashes] === "\\") slashes++;
+    const next = text[i + slashes]!;
+    if (slashes > 0 && (next === "n" || next === "r" || next === "t")) {
+      if (comment === "line") endComment();
+      i += slashes + 1;
+      escapeEnd = i;
+      continue;
+    }
+    const tokenStart = i === 0 || i === escapeEnd || /[\s[({,:=+>!]/.test(text[i - 1]!);
+    if (comment === "" && limit < 0 && (i === 0 || i === escapeEnd || /[\s[,]/.test(text[i - 1]!))) {
+      const slash = c === "/" ? text[i + 1] : "";
+      // Cached, so the search stays linear; "no closer" becomes a position past the text.
+      if (slash === "*" && nextClose < i + 2) nextClose = text.indexOf("*/", i + 2) >>> 0;
+      if (c === "#" || slash === "/" || (slash === "*" && nextClose < text.length)) {
+        comment = slash === "*" ? "block" : "line";
+        commentEnd = slash === "*" ? nextClose : Infinity;
+        commentBase = stack.length;
+        saved = direct;
+        // `#` may start a value, so it stays part of the first token.
+        if (c !== "#") {
+          i += 2;
+          continue;
+        }
+      }
+    }
+    let end = i + 1;
+    if (at(LIST_MARKER, i)) {
+      end = LIST_MARKER.lastIndex;
       direct = false;
     } else if (c === "[") {
-      const info = listHead(text, i, stack.length > 0) ?? stack[stack.length - 1];
+      const info = listHead(text, i) ?? stack[stack.length - 1];
       if (info) stack.push(info);
       direct = true;
-      i++;
     } else if (c === "]") {
-      // A bracket inside quoted text does not close a list opened outside it.
-      if (stack.length > (limit < 0 ? 0 : base)) stack.pop();
+      // A bracket inside quoted text or a comment does not close a list opened outside it.
+      if (stack.length > (limit >= 0 ? base : comment ? commentBase : 0)) stack.pop();
       direct = false;
-      i++;
     } else if ("{}(),".includes(c)) {
       direct = c === ",";
-      i++;
-    } else if (opener !== null) {
-      const run = quotedRunEnd(text, i, opener);
-      const start = i + opener.len;
-      const end = run.closed ? run.end - opener.len : run.end;
-      if ((limit < 0 || run.end <= limit) && !/[\s[\](){}]/.test(text.slice(start, end))) {
-        check(start, end, run.end, true);
-        i = run.end;
+    } else if (tokenStart && slashes < 32 && (next === '"' || next === "'" || next === "`")) {
+      const start = i + slashes + 1;
+      const run = listQuoteRun(text, start, next, slashes);
+      const value = text.slice(start, run.end);
+      const info = stack[stack.length - 1]!;
+      // A value with brackets is one token only as a direct password item (`"aB3(dE5)fG7"`).
+      const whole =
+        run.next <= Math.min(limit >= 0 ? limit : Infinity, commentEnd) &&
+        !/\s|\\[nrt]/.test(value) &&
+        (!/[[\](){}]/.test(value) || (direct && info.passwordLike && at(LIST_ITEM_END, run.next) && hideListItem(value, info, true)));
+      if (whole) {
+        check(start, run.end, run.next, true);
+        end = run.next;
       } else {
         if (limit < 0) {
-          limit = end;
-          closer = run.end - end;
+          limit = run.end;
+          closer = run.closed ? run.next - run.end : 0;
           base = stack.length;
         }
-        i = start;
+        end = start;
       }
       direct = false;
     } else if (at(LIST_BARE, i)) {
-      const end = LIST_BARE.lastIndex;
+      end = Math.min(LIST_BARE.lastIndex, commentEnd);
       // A YAML tag or anchor before a value keeps that value a direct item.
       if ((c === "!" || c === "&") && !at(LIST_ITEM_END, end)) direct = true;
       else {
         check(i, end, end, false);
         direct = false;
       }
-      i = end;
     } else {
+      end = i + Math.max(slashes, 1);
       direct = false;
-      i++;
     }
+    ternary = text[end - 1] === "?";
+    if (comment === "") tail = text[end - 1]!;
+    i = end;
   }
   if (pieces.length === 0) return text;
   pieces.push(text.slice(from));
   return pieces.join("");
+}
+
+/**
+ * The list scan on finished text, so that it cannot take context away from a rule. When it changes something, `entry`
+ * (rules, then this scan) runs on the result, until nothing changes; both only add redactions.
+ */
+function redactFinishedLists(done: RedactResult, opts: RedactOptions, entry: (text: string, opts: RedactOptions) => RedactResult): RedactResult {
+  const st: State = { count: 0 };
+  const scanned = redactSecretLists(done.text, st);
+  if (scanned === done.text) return done;
+  const again = entry(scanned, opts);
+  return { text: again.text, count: done.count + st.count + again.count };
 }
 
 function redactNextLine(text: string, st: State): string {
@@ -2366,6 +2450,11 @@ function redactedValues(before: string, after: string): string[] {
 }
 
 export function redact(input: string, opts: RedactOptions = {}): RedactResult {
+  return redactFinishedLists(redactRules(input, opts), opts, redact);
+}
+
+/** Every rule except the list scan. Exported for the differential test. */
+export function redactRules(input: string, opts: RedactOptions = {}): RedactResult {
   if (!input.includes("\x1b")) return redactCore(input, opts);
   // Terminal escape sequences are removed first: their residue (`[31m`, `]8;;url`) would break the word-boundary
   // lookbehind of the token rules, and a CSI in the middle of a token would split it.
@@ -2434,12 +2523,12 @@ export function redactThenFlat(input: string, opts: RedactOptions = {}): RedactR
   let count = 0;
   let text = input;
   if (HAS_BREAK.test(input)) {
-    const first = redact(normalizeBreaks(input), opts);
+    const first = redactRules(normalizeBreaks(input), opts);
     count += first.count;
     text = first.text;
   }
-  const second = redact(collapseWs(text), opts);
-  return { text: second.text, count: count + second.count };
+  const second = redactRules(collapseWs(text), opts);
+  return redactFinishedLists({ text: second.text, count: count + second.count }, opts, redactThenFlat);
 }
 
 /** Flattened text for a later cut. Both passes when the input has a line break; otherwise collapse only. */
@@ -2454,14 +2543,14 @@ export function flatRedacted(input: string, opts: RedactOptions = {}): string {
  * `"password":\n"V"` still redacts.
  */
 export function redactKeepBreaks(input: string, opts: RedactOptions = {}): RedactResult {
-  const kept = redact(input, opts);
-  if (!HAS_BREAK.test(input)) return kept;
+  const kept = redactRules(input, opts);
+  if (!HAS_BREAK.test(input)) return redactFinishedLists(kept, opts, redactKeepBreaks);
   // Pass 1 is `kept` (or its line-break-normalised twin); only pass 2 (flat) is new work.
   const normalized = normalizeBreaks(input);
-  const first = normalized === input ? kept : redact(normalized, opts);
-  const second = redact(collapseWs(first.text), opts);
+  const first = normalized === input ? kept : redactRules(normalized, opts);
+  const second = redactRules(collapseWs(first.text), opts);
   const total = first.count + second.count;
-  return total > kept.count ? { text: second.text, count: total } : kept;
+  return redactFinishedLists(total > kept.count ? { text: second.text, count: total } : kept, opts, redactKeepBreaks);
 }
 
 /** Escaping is removed one level at a time; a level whose redaction finds nothing still drives the next level. */
@@ -2582,7 +2671,6 @@ function redactOnce(input: string, opts: RedactOptions, st: State): string {
   t = redactXml(t, st);
   t = redactFatArrow(t, st);
   t = redactEnvDefaults(t, st);
-  t = redactSecretLists(t, st); // last key and value pass: it only adds redactions
 
   t = pass(t, st, EMAIL, ["@"], false, redactEmail);
 
