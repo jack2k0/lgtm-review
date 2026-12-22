@@ -11,16 +11,17 @@
    - `semver@6`: `^6.3.2`
    - `semver@7`: `^7.8.6`
 3. Regenerate `pnpm-lock.yaml` with the pinned pnpm (`packageManager` in the root `package.json`). Do not run `pnpm update`, and do not touch any `package.json`.
-4. The lockfile diff may contain only these packages, the override block, and dependencies that the new versions themselves require. List every other resolution change in the report; an unrelated one is a reason to stop.
+4. The lockfile diff may contain only the override block, the four updated packages, references to them in importers and snapshots (including `vite` peer suffixes, with unchanged parent versions), and dependencies that the new versions themselves require. List every other resolution change in the report; an unrelated one is a reason to stop.
 
-Out of scope: major upgrades, `ignore` entries for advisories, CI changes (row 9), source code.
+Out of scope: major upgrades, `ignore` entries for advisories, CI workflow changes, source code.
 
 ## Acceptance
 
-- `pnpm audit` prints `No known vulnerabilities found` and exits 0, with no ignored advisories.
+- `pnpm audit` and `pnpm audit --audit-level=high` both print `No known vulnerabilities found` and exit 0, and `pnpm-workspace.yaml` has no audit ignore keys.
+- `pnpm why -r vite parse5 semver` shows `vite` 6.x (at least 6.4.6), `parse5` 8.x (at least 8.1.1) and two separate `semver` versions: 6.x (at least 6.3.2) under `@babel/*` and 7.x (at least 7.8.6) under `@typescript-eslint/typescript-estree` and `make-dir`.
 - `pnpm install --frozen-lockfile` succeeds.
 - `pnpm why -r --prod vite parse5 semver` shows no production path.
-- `pnpm check` passes, and the packed tarball still has 7 entries.
+- `pnpm check` passes. The report quotes the `smoke ok: tarball … 7 entries` line, because the script logs the count without asserting it.
 
 ```gate
 allow: ^pnpm-(workspace\.yaml|lock\.yaml)$
