@@ -889,6 +889,49 @@ describe("CI gate (S-49)", () => {
     assert.match(concurrency ?? "", /^ {2}cancel-in-progress: true$/m);
   });
 
+  test("separates the dependency audit from check and covers Node 26", () => {
+    const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    assert.doesNotMatch(ci, /pnpm audit/);
+    assert.match(ci, /^ {8}node: \[22, 24, 26\]$/m);
+    for (const job of ["check", "coverage", "e2e", "other-os"]) assert.match(ci, new RegExp(`^ {2}${job}:$`, "m"));
+    // A job-level name would rename a check that branch protection requires.
+    assert.doesNotMatch(ci, /^ {4}name:/m);
+    assert.match(ci, /^ {8}os: \[macos-latest\]$/m);
+    assert.match(ci, /^ {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm check\n\n {2}coverage:$/m);
+
+    // The whole file is compared: an extra trigger, permission, action or a masked exit code must not slip in.
+    const pin = (action) => new RegExp(`uses: (${action}@[0-9a-f]{40} # v\\d+)$`, "m").exec(ci)?.[1] ?? assert.fail(action);
+    const audit = readFileSync(new URL("../.github/workflows/audit.yml", import.meta.url), "utf8");
+    assert.equal(audit, `name: Audit
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${pin("actions/checkout")}
+        with:
+          persist-credentials: false
+      - uses: ${pin("pnpm/action-setup")}
+      - uses: ${pin("actions/setup-node")}
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit --audit-level=high
+`);
+  });
+
   function history(runCase) {
     const dir = mkdtempSync(join(tmpdir(), "gate-ci-history-"));
     const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
