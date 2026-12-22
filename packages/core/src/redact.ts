@@ -1215,6 +1215,8 @@ const LIST_KEY_NEXT = /(?:[ \t]|\\+[nrt])*[:=]/y;
 const LIST_ITEM_END = /(?:[ \t]|\\+[nrt])*(?=[,\]\r\n#]|\/[/*]|$)/y;
 /** Blanks and whole comments, up to the next thing on a later line. */
 const LIST_SKIP = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n])|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*/y;
+// The same without block comments, for text with no `*/` ahead: an unclosed one would be searched to the end each time.
+const LIST_SKIP_LINE = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n]))*/y;
 
 function listHead(text: string, bracketAt: number): ListKeyInfo | null {
   let k = bracketAt;
@@ -1333,11 +1335,15 @@ function flowItemSpans(text: string): Span[] {
   // The last skip over blanks and comments: a line break inside it ends at the same place, so it is not read again.
   let skipFrom = 0;
   let skipTo = 0;
+  const lastClose = text.lastIndexOf("*/");
+  /** Flattened text: a line comment has no end there, so a `]` in it closes the list. */
+  const oneLine = !/[\r\n]/.test(text);
   const goesOn = (nl: number): boolean => {
     if (nl < skipFrom || nl >= skipTo) {
-      at(LIST_SKIP, nl);
+      const skip = nl < lastClose ? LIST_SKIP : LIST_SKIP_LINE;
+      at(skip, nl);
       skipFrom = nl;
-      skipTo = LIST_SKIP.lastIndex;
+      skipTo = skip.lastIndex;
     }
     return skipTo < text.length && "])},".includes(text[skipTo]!);
   };
@@ -1430,7 +1436,7 @@ function flowItemSpans(text: string): Span[] {
       direct = true;
     } else if (c === "]") {
       // A bracket inside quoted text or a comment does not close a list opened outside it.
-      if (stack.length > (limit >= 0 ? base : comment ? commentBase : 0)) stack.pop();
+      if (stack.length > (limit >= 0 ? base : comment && !(oneLine && comment === "line") ? commentBase : 0)) stack.pop();
       direct = false;
     } else if ("{}(),".includes(c)) {
       direct = c === ",";

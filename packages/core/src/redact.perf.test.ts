@@ -416,6 +416,8 @@ describe("redact: list readers stay linear (redact-short-list)", () => {
     ["# heads on comment lines", redact, "passwords: [x\n" + "# passwords: [x\n".repeat(1 << 14)],
     ["// heads on comment lines", redact, "passwords: [x\n" + "// passwords: [x\n".repeat(1 << 14)],
     ["/* */ heads on comment lines", redact, "passwords: [x\n" + "/* passwords: [x */\n".repeat(1 << 14)],
+    ["unclosed /* heads", redact, "/* passwords: [x\n".repeat(1 << 14)],
+    ["/* heads with one close at the end", redact, "/* passwords: [x\n".repeat(1 << 14) + "*/"],
   ];
 
   test.each(rows)("%s", { timeout: 120_000 }, (_name, entry, text) => {

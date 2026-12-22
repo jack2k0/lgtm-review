@@ -2479,6 +2479,19 @@ describe("redactThenFlat hides list items, not the same words elsewhere", () => 
     expect(redactThenFlat(input).text).toBe(expected);
   });
 
+  test.each([
+    [
+      'const passwords = [\n  // staging\n  "hunter2",\n];\nconst roles = ["editor", "viewer"];',
+      'const passwords = [ // staging "[redacted:secret]", ]; const roles = ["editor", "viewer"];',
+    ],
+    ['PASSWORDS = [\n    "hunter2",  # prod\n]\nUse python311, then run step2.', 'PASSWORDS = [ "[redacted:secret]", # prod ] Use python311, then run step2.'],
+    ['passwords: [\n  "a1b2", // x] y\n  "swordfish"\n]\nmode: node18', 'passwords: [ "[redacted:secret]", // x] y "[redacted:secret]" ] mode: node18'],
+  ])("a line comment does not keep a closed list open: %j", (input, expected) => {
+    const once = redactThenFlat(input).text;
+    expect(once).toBe(expected);
+    expect(redactThenFlat(once)).toEqual({ text: once, count: 0 });
+  });
+
   test("redactKeepBreaks reads a line separator inside a list as a line break", () => {
     const out = redactKeepBreaks("passwords:\u2028- hunter2\u2028- s3cr3t").text;
     expect(out).not.toMatch(/hunter2|s3cr3t/);
