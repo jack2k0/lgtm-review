@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -419,6 +419,42 @@ export async function runArchive(roots: readonly SessionRoot[], projectsDir: str
 /** The repository directory as shown in `--json` without `--raw`: `<repo>`. */
 const REPO_PLACEHOLDER = "<repo>";
 
+/** `--dir` is missing when it is absent or a path under a regular file. An existing file is not missing. */
+function dirIsMissing(dir: string): boolean {
+  try {
+    statSync(dir);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+/** The caller prints `warnings` when it uses the result: the other modes read the directory again and report for themselves. */
+async function loadRootSessions(
+  roots: readonly SessionRoot[],
+  projectDir: string,
+): Promise<{ files: SessionFile[]; warnings: string[] } | { exitCode: number }> {
+  const warnings: string[] = [];
+  let files: SessionFile[];
+  try {
+    files = await discoverRootSessions(roots, warnings);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") files = [];
+    else {
+      console.error(`lgtm-review: cannot read ${projectDir}: ${err instanceof Error ? err.message : err}`);
+      return { exitCode: 1 };
+    }
+  }
+  return { files, warnings };
+}
+
+function printEmptySessions(dir: string, json: boolean, raw: boolean): void {
+  if (json) console.log(JSON.stringify({ dir: raw === true ? dir : REPO_PLACEHOLDER, sessions: [] } satisfies Analysis, null, 2));
+  else console.log(`No Claude Code sessions found for ${dir}`);
+}
+
 export async function runListOrJson(
   dir: string,
   files: SessionFile[],
@@ -455,6 +491,24 @@ async function main(): Promise<number> {
   const roots = await sessionRoots(dir, projectsDir, archiveRoot, { worktrees: values["no-worktrees"] !== true });
   const projectDir = roots[0]!.projectDir;
   const archiveDir = roots[0]!.archiveDir!;
+
+  let loaded: Awaited<ReturnType<typeof loadRootSessions>> | undefined;
+  if (dirIsMissing(dir)) {
+    loaded = await loadRootSessions(roots, projectDir);
+    if ("exitCode" in loaded) return loaded.exitCode;
+    if (loaded.files.length === 0) {
+      for (const w of loaded.warnings) console.error(`warning: ${w}`);
+      console.error(`lgtm-review: directory does not exist: ${dir}`);
+      if (values.list || values.json) {
+        printEmptySessions(dir, values.json === true, values.raw === true);
+        return 0;
+      }
+      if (values.summary || values.export !== undefined) {
+        console.error(`lgtm-review: no Claude Code sessions found for ${dir}`);
+      }
+      return 1;
+    }
+  }
 
   let llm: TitlerOptions | undefined;
   if (llmEndpoint !== undefined) {
@@ -493,27 +547,22 @@ async function main(): Promise<number> {
     return serve(dir, projectsDir, roots, port, values["no-open"] === true, llm);
   }
 
-  const discoveryWarnings: string[] = [];
-  let files: SessionFile[];
-  try {
-    files = await discoverRootSessions(roots, discoveryWarnings);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") files = [];
-    else {
-      console.error(`lgtm-review: cannot read ${projectDir}: ${err instanceof Error ? err.message : err}`);
-      return 1;
-    }
-  }
-  for (const w of discoveryWarnings) console.error(`warning: ${w}`);
+  loaded ??= await loadRootSessions(roots, projectDir);
+  if ("exitCode" in loaded) return loaded.exitCode;
+  const { files } = loaded;
+  for (const w of loaded.warnings) console.error(`warning: ${w}`);
 
   if (files.length === 0) {
     if (values.summary) {
       console.error(`lgtm-review: no Claude Code sessions found for ${dir}`);
       return 1;
     }
-    if (values.json) console.log(JSON.stringify({ dir: values.raw === true ? dir : REPO_PLACEHOLDER, sessions: [] } satisfies Analysis, null, 2));
-    else console.log(`No Claude Code sessions found for ${dir}`);
+    printEmptySessions(dir, values.json === true, values.raw === true);
+    if (!values.json) {
+      console.log(`Searched: ${projectDir}`);
+      if (roots.length > 1) console.log("The repository's other worktrees were searched too.");
+      console.log("Run Claude Code in this repository, or pass --dir or --projects-dir.");
+    }
     return 0;
   }
 

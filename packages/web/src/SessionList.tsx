@@ -11,7 +11,14 @@ export function SessionList({ data, show = "all", worktree }: { data: SessionsRe
     ...(worktree !== undefined ? { worktree } : {}),
   });
   if (data.sessions.length === 0) {
-    return <h2 className="empty repo-summary" tabIndex={-1}>No sessions found for {data.dir}</h2>;
+    return (
+      <>
+        <h2 className="empty repo-summary" tabIndex={-1}>No sessions found for {data.dir}</h2>
+        <p className="empty-next">
+          lgtm-review reads the logs Claude Code keeps for this directory. Run Claude Code in this repository and the session appears here, or restart lgtm-review with --dir for another repository.
+        </p>
+      </>
+    );
   }
   const total = data.sessions.length;
   const multi = hasWorktrees(data.sessions);

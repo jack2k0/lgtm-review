@@ -460,3 +460,19 @@ test("archive refuses to write when checkout marker inspection fails", () => {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("missing --dir with no sessions exits 1, prints the message, and creates no archive", () => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "lgtm-archive-missing-")));
+  try {
+    const gone = join(tmp, "gone");
+    const projectsDir = join(tmp, "projects");
+    const archiveRoot = join(tmp, "archive");
+    mkdirSync(projectsDir);
+    const r = run(["--archive", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    expect(existsSync(archiveRoot)).toBe(false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
