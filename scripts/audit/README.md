@@ -47,6 +47,29 @@ Real logs contain secrets. The scripts print counts and category names only, nev
 and any intermediate file hold session ids, prompt uuids and flags derived from private logs: write them outside the repository (a scratch
 directory) and never commit them or paste their content. Only aggregates go into `context/archive/*/reviews/`.
 
+## K1 snapshot (private)
+
+Metadata only. The preparer never prints ids, project names, paths or prompt text. Write the snapshot and the draw selection outside the repository and never commit them.
+
+```
+PRIV=/absolute/private/k1-dir          # not inside a Git checkout
+mkdir -p "$PRIV"
+chmod 700 "$PRIV"
+# one session id per line; empty file is allowed
+: > "$PRIV/tuned.txt"
+python3 -I scripts/audit/k1-prepare.py \
+  --as-of 2026-12-25T22:33:49Z \
+  --tuned "$PRIV/tuned.txt" \
+  --out "$PRIV/snapshot.json" \
+  --projects-dir "$HOME/.claude/projects"
+node scripts/k1-sample.mjs < "$PRIV/snapshot.json"
+node --input-type=module -e 'import { readFileSync, writeFileSync } from "node:fs"; import { draw } from "./scripts/k1-sample.mjs"; const snapshot = JSON.parse(readFileSync(process.argv[1], "utf8")); const { selected, digest } = draw(snapshot); writeFileSync(process.argv[2], JSON.stringify({ selected, digest }), { mode: 0o600, flag: "wx" });' "$PRIV/snapshot.json" "$PRIV/selection.json"
+# record hashes (the preparer already prints the SHA-256 of the snapshot)
+shasum -a 256 "$PRIV/snapshot.json" "$PRIV/selection.json"
+```
+
+`cTarget` is omitted: stratum C is a full census. A capture more than 24 hours after the cutoff prints that the preregistration asks for a review before use.
+
 ## Fixtures
 
 `fixtures/make_fixture.py` regenerates `fixtures/projects` (synthetic logs: one session of 33 prompts, one subagent transcript, one fork copy)
