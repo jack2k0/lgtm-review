@@ -2082,3 +2082,108 @@ describe("redact: bare key and named key with the value on the next line (redact
     expect(redact(once.text).text).toBe(once.text);
   });
 });
+
+describe("short values in lists under a secret key (redact-short-list)", () => {
+  const H = "[redacted:secret]";
+  const values = ["hunter2", "s3cr3t", "abc123", "Tr0ub4d", "password123X"] as const;
+  const keys = ["password", "passwords", "secrets", "api_keys"] as const;
+
+  const shapes: { name: string; input: (k: string, v: string) => string; want: (k: string) => string }[] = [
+    { name: "block plain", input: (k, v) => `${k}:\n- ${v}`, want: (k) => `${k}:\n- ${H}` },
+    { name: "block quoted", input: (k, v) => `${k}:\n- "${v}"`, want: (k) => `${k}:\n- "${H}"` },
+    { name: "block comment", input: (k, v) => `${k}:\n- ${v} # note`, want: (k) => `${k}:\n- ${H} # note` },
+    { name: "block CRLF", input: (k, v) => `${k}:\r\n- ${v}`, want: (k) => `${k}:\r\n- ${H}` },
+    { name: "flow list", input: (k, v) => `${k}: [${v}]`, want: (k) => `${k}: [${H}]` },
+    { name: "flow quoted", input: (k, v) => `${k}: ["${v}"]`, want: (k) => `${k}: ["${H}"]` },
+    { name: "JSON one-line", input: (k, v) => `"${k}": ["${v}"]`, want: (k) => `"${k}": ["${H}"]` },
+    { name: "JSON multi-line", input: (k, v) => `"${k}": [\n  "${v}"\n]`, want: (k) => `"${k}": [\n  "${H}"\n]` },
+    { name: "escaped JSON", input: (k, v) => `{\\"${k}\\": [\\"${v}\\"]}`, want: (k) => `{"${k}": ["${H}"]}` },
+    { name: "truncated list", input: (k, v) => `${k}: [${v}, s3cr3t`, want: (k) => `${k}: [${H}, ${H}` },
+    { name: "cut quoted item", input: (k, v) => `${k}: ["${v}", "s3cr3t`, want: (k) => `${k}: ["${H}", "${H}` },
+  ];
+
+  const rows: [string, string, string][] = [];
+  for (const key of keys) {
+    for (const value of values) {
+      for (const shape of shapes) {
+        rows.push([`${key} ${value} ${shape.name}`, shape.input(key, value), shape.want(key)]);
+      }
+    }
+  }
+
+  test.each(rows)("%s", (_name, input, expected) => {
+    const once = redact(input);
+    expect(once.text).toBe(expected);
+    expect(once.text).not.toContain("hunter2");
+    expect(once.text).not.toContain("s3cr3t");
+    expect(once.text).not.toContain("abc123");
+    expect(once.text).not.toContain("Tr0ub4d");
+    expect(once.text).not.toContain("password123X");
+    expect(once.count).toBeGreaterThan(0);
+    expect(redact(once.text).text).toBe(once.text);
+    expect(redact(once.text).count).toBe(0);
+    expect(once.text.split("\n").length).toBe(input.split("\n").length);
+  });
+
+  test('"passwords": ["swordfish"] hides the quoted letters-only item', () => {
+    const input = `"passwords": ["swordfish"]`;
+    const once = redact(input);
+    expect(once.text).toBe(`"passwords": ["${H}"]`);
+    expect(redact(once.text).count).toBe(0);
+  });
+
+  test("a secret list inside an object item is found", () => {
+    const input = `{"secrets": [{"passwords": ["hunter2"]}]}`;
+    const once = redact(input);
+    expect(once.text).toBe(`{"secrets": [{"passwords": ["${H}"]}]}`);
+    expect(once.text).not.toContain("hunter2");
+  });
+
+  test("an unclosed list ends before a later ordinary line", () => {
+    const input = "passwords: [hunter2\nmode: safe";
+    const once = redact(input);
+    expect(once.text).toBe(`passwords: [${H}\nmode: safe`);
+    expect(once.text).toContain("mode: safe");
+  });
+
+  test("an unclosed tokens list does not hide a later passwords list", () => {
+    const input = `tokens: [12\npasswords: ["hunter2"]`;
+    const once = redact(input);
+    expect(once.text).toBe(`tokens: [12\npasswords: ["${H}"]`);
+  });
+
+  test("text after the list is still scanned", () => {
+    const input = "passwords: [hunter2], token: abc123def";
+    const once = redact(input);
+    expect(once.text).toBe(`passwords: [${H}], token: ${H}`);
+    expect(once.text).not.toContain("hunter2");
+    expect(once.text).not.toContain("abc123def");
+  });
+
+  const readable: [string, string][] = [
+    ["tokens flow numbers", "tokens: [12, 40]"],
+    ["keys flow", "keys: [name, id]"],
+    ["keys JSON", `"keys": ["name", "id"]`],
+    ["secrets inherit", "secrets: [inherit]"],
+    ["secrets env names", `secrets: ["DB_PASSWORD", "API_KEY"]`],
+    ["empty passwords", "passwords: []"],
+    ["password SQL types", "password: [string, string]"],
+    ["secrets github action", "secrets: [${{ secrets.X }}" + "]"],
+    ["max_tokens numbers", "max_tokens: [1024, 2048]"],
+    ["tokens block numbers", "tokens:\n  - 12"],
+    ["keys block", "keys:\n  - name"],
+    ["password marker", "password: [redacted:secret]"],
+    ["nested token marker", "passwords: [[redacted:github-token]]"],
+    ["comprehension", "password = [x for x in items]"],
+    ["unquoted letters-only JSON", 'password:\r\n      [one, two]'],
+    ["block letters-only", "password:\n- Important"],
+    ["block gpt model", "password:\n- gpt-4o-mini"],
+    ["block path", "password:\n- config/db1.yml"],
+  ];
+
+  test.each(readable)("readable: %s", (_name, input) => {
+    const once = redact(input);
+    expect(once.text).toBe(input);
+    expect(once.count).toBe(0);
+  });
+});

@@ -371,4 +371,23 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     const [ms] = bestTimes([() => void redact(text)]);
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
   });
+
+  test("1 MB flow list under a password key", { timeout: 60_000 }, () => {
+    const item = '"a1b2",';
+    const text = ("password: [" + item.repeat(Math.ceil(MB / item.length)) + "]").slice(0, MB);
+    expect(text.length).toBe(MB);
+    let r!: ReturnType<typeof redact>;
+    const [ms] = bestTimes([() => void (r = redact(text))]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+    expect(r.text).not.toContain("a1b2");
+    expect(redact(r.text).text).toBe(r.text);
+  });
+
+  test("1 MB unclosed password: [ heads", { timeout: 60_000 }, () => {
+    const unit = "password: [";
+    const text = unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
+    expect(text.length).toBe(MB);
+    const [ms] = bestTimes([() => void redact(text)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+  });
 });

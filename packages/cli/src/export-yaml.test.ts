@@ -148,6 +148,49 @@ test("literal tildes inside secrets do not cancel displayed redactions", () => {
   expect(hidden.redactions - control.redactions).toBe(1);
 });
 
+test("Edit export redacts a YAML block list under a secret key", () => {
+  const { html } = analyzeEdit("Update credentials.", [[
+    " passwords:",
+    `-  - ${OLD}`,
+    `+  - ${NEW}`,
+    `   - ${SHARED}`,
+    "  retries: 3",
+  ]]);
+  for (const secret of [OLD, NEW, SHARED]) expectHidden(html, secret);
+  expect(html).toContain("retries: 3");
+  expect(html).toContain('class="dl dl-del"><span class="dp">-</span>  - [redacted:secret]');
+  expect(html).toContain('class="dl dl-add"><span class="dp">+</span>  - [redacted:secret]');
+  expect(html).toContain('class="dl dl-ctx"><span class="dp"> </span>  - [redacted:secret]');
+});
+
+test("Edit export redacts a YAML flow list under a secret key", () => {
+  const { html } = analyzeEdit("Update credentials.", [[
+    `-passwords: [${OLD}, ${SHARED}]`,
+    `+passwords: [${NEW}, ${SHARED}]`,
+    " retries: 3",
+  ]]);
+  for (const secret of [OLD, NEW, SHARED]) expectHidden(html, secret);
+  expect(html).toContain("retries: 3");
+  expect(html).toContain("passwords: [[redacted:secret], [redacted:secret]]");
+});
+
+test("Edit export redacts a multi-line JSON array under a secret key", () => {
+  const { html } = analyzeEdit("Update credentials.", [[
+    ' "passwords": [',
+    `-  "${OLD}",`,
+    `+  "${NEW}",`,
+    `   "${SHARED}"`,
+    " ]",
+    " retries: 3",
+  ]]);
+  for (const secret of [OLD, NEW, SHARED]) expectHidden(html, secret);
+  expect(html).toContain("retries: 3");
+  expect(html).toContain('class="dl dl-del"><span class="dp">-</span>  &quot;[redacted:secret]&quot;,');
+  expect(html).toContain('class="dl dl-add"><span class="dp">+</span>  &quot;[redacted:secret]&quot;,');
+  expect(html).toContain('class="dl dl-ctx"><span class="dp"> </span>  &quot;[redacted:secret]&quot;');
+});
+
+
 test("YAML punctuation stays private in each version and in text outputs", () => {
   const oldSuffix = "w3hD6r";
   const newSuffix = "y4jF9n";
