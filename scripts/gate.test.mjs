@@ -897,6 +897,7 @@ describe("CI gate (S-49)", () => {
     // A job-level name would rename a check that branch protection requires.
     assert.doesNotMatch(ci, /^ {4}name:/m);
     assert.match(ci, /^ {8}os: \[macos-latest\]$/m);
+    assert.match(ci, /^ {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm check\n\n {2}coverage:$/m);
 
     // The whole file is compared: an extra trigger, permission, action or a masked exit code must not slip in.
     const pin = (action) => new RegExp(`uses: (${action}@[0-9a-f]{40} # v\\d+)$`, "m").exec(ci)?.[1] ?? assert.fail(action);

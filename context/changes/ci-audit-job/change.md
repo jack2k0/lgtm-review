@@ -1,7 +1,7 @@
 ---
 change_id: ci-audit-job
 title: Run the dependency audit in its own workflow
-status: planned
+status: impl_reviewed
 created: 2026-12-22
 updated: 2026-12-22
 archived_at: null
