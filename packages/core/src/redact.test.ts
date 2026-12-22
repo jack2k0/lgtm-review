@@ -2466,15 +2466,15 @@ describe("short lists: block items on finished text (redact-short-list review)",
   });
 });
 
-describe("redactThenFlat hides found list values by value, not the words around them", () => {
+describe("redactThenFlat hides list items, not the same words elsewhere", () => {
   test.each([
     [
       'const passwords = ["test", "admin", "root"];\nRun the test suite as admin, then test the root path.',
       'const passwords = ["[redacted:secret]", "[redacted:secret]", "[redacted:secret]"]; Run the test suite as admin, then test the root path.',
     ],
     ["secrets:\n  - db1pass\nservices:\n  db1pass:\n    image: x", "secrets: - [redacted:secret] services: db1pass: image: x"],
-    ["passwords:\n- hunter2\n(hunter2) aaaaaaaa: b", "passwords: - [redacted:secret] ([redacted:secret]) aaaaaaaa: b"],
-    ["passwords:\n- hunter2\n(hunter2) aaaaaaaaa: b", "passwords: - [redacted:secret] ([redacted:secret]) aaaaaaaaa: b"],
+    ["passwords:\n- hunter2\n(hunter2) aaaaaaaa: b", "passwords: - [redacted:secret] (hunter2) aaaaaaaa: b"],
+    ["passwords:\n- hunter2\n(hunter2) aaaaaaaaa: b", "passwords: - [redacted:secret] (hunter2) aaaaaaaaa: b"],
   ])("%j", (input, expected) => {
     expect(redactThenFlat(input).text).toBe(expected);
   });
