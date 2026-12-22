@@ -390,4 +390,13 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     const [ms] = bestTimes([() => void redact(text)]);
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
   });
+
+  test("100,000 nested list and object levels do not throw", { timeout: 60_000 }, () => {
+    const nestedList = "password: [" + "[".repeat(100_000);
+    const nestedObj = "secrets: [" + '{"a":'.repeat(100_000);
+    expect(() => redact(nestedList)).not.toThrow();
+    expect(() => redact(nestedObj)).not.toThrow();
+    const [ms] = bestTimes([() => void redact(nestedList), () => void redact(nestedObj)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(2_000);
+  });
 });

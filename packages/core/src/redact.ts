@@ -1225,14 +1225,31 @@ function skipCrlf(text: string, i: number): number {
   return i;
 }
 
-/** Skip horizontal whitespace, `#` comments and blank lines (used after `[` or `,`). */
+function skipLineComment(text: string, i: number): number {
+  if (text[i] === "#" || (text[i] === "/" && text[i + 1] === "/")) return lineEndAt(text, i);
+  return i;
+}
+
+function skipBlockComment(text: string, i: number): number {
+  if (text[i] !== "/" || text[i + 1] !== "*") return i;
+  const end = text.indexOf("*/", i + 2);
+  return end < 0 ? text.length : end + 2;
+}
+
+/** Skip horizontal whitespace, hash and slash comments, and blank lines (used after `[` or `,`). */
 function skipBlanksAndComments(text: string, i: number): number {
   const n = text.length;
   for (;;) {
     i = skipHorizWs(text, i);
     if (i >= n) return i;
-    if (text[i] === "#") {
-      i = lineEndAt(text, i);
+    const line = skipLineComment(text, i);
+    if (line !== i) {
+      i = line;
+      continue;
+    }
+    const block = skipBlockComment(text, i);
+    if (block !== i) {
+      i = block;
       continue;
     }
     if (text[i] === "\n" || text[i] === "\r") {
@@ -1247,20 +1264,27 @@ function scanQuotedListItem(
   text: string,
   open: number,
 ): { end: number; contentFrom: number; contentTo: number; closed: boolean } {
-  const quote = text[open]!;
+  const opener = quoteOpenerAt(text, open);
+  if (opener === null) return { end: open, contentFrom: open, contentTo: open, closed: false };
+  const run = quotedRunEnd(text, open, opener);
+  const contentFrom = open + opener.len;
+  return { end: run.end, contentFrom, contentTo: run.closed ? run.end - opener.len : run.end, closed: run.closed };
+}
+
+/** A leading YAML tag or anchor plus the space after it. */
+function skipYamlPrefix(text: string, i: number): number {
+  if (text[i] !== "!" && text[i] !== "&") return i;
   const n = text.length;
-  let j = open + 1;
-  while (j < n) {
-    const c = text[j]!;
-    if (c === "\n" || c === "\r") return { end: j, contentFrom: open + 1, contentTo: j, closed: false };
-    if (c === "\\" && j + 1 < n && text[j + 1] !== "\n" && text[j + 1] !== "\r") {
-      j += 2;
-      continue;
-    }
-    if (c === quote) return { end: j + 1, contentFrom: open + 1, contentTo: j, closed: true };
-    j++;
+  const start = i;
+  i++;
+  if (text[start] === "!" && text[i] === "!") i++;
+  while (i < n) {
+    const c = text[i]!;
+    if (c === " " || c === "\t" || c === "," || c === "]" || c === "\n" || c === "\r" || c === "#" || c === "{" || c === "[") break;
+    i++;
   }
-  return { end: j, contentFrom: open + 1, contentTo: j, closed: false };
+  const j = skipHorizWs(text, i);
+  return j > i ? j : start;
 }
 
 function scanUnquotedListItem(
@@ -1277,7 +1301,23 @@ function scanUnquotedListItem(
     if (c === "," || c === "]" || c === "\n" || c === "\r") break;
     if (c === "#" && (j === start || text[j - 1] === " " || text[j - 1] === "\t")) break;
     if (c === " " || c === "\t") {
-      if (seenNonWs) return { end: start, contentFrom: start, contentTo: start, notAValue: true };
+      if (seenNonWs) {
+        let k = j;
+        while (k < n && (text[k] === " " || text[k] === "\t")) k++;
+        const rest = text[k];
+        if (
+          rest === "#" ||
+          rest === "," ||
+          rest === "]" ||
+          rest === "\n" ||
+          rest === "\r" ||
+          rest === undefined ||
+          (rest === "/" && (text[k + 1] === "/" || text[k + 1] === "*"))
+        ) {
+          break;
+        }
+        return { end: start, contentFrom: start, contentTo: start, notAValue: true };
+      }
     } else {
       if (!seenNonWs) tokenStart = j;
       seenNonWs = true;
@@ -1289,165 +1329,223 @@ function scanUnquotedListItem(
   return { end: tokenEnd, contentFrom: tokenStart, contentTo: tokenEnd, notAValue: false };
 }
 
+const F_LIST = 0;
+const F_SKIP = 1;
+const F_SCAN = 2;
+
+interface ListFrame {
+  k: 0 | 1 | 2;
+  info: ListKeyInfo;
+  after: boolean;
+  depth: number;
+  limit: number;
+  resume: number;
+  done: boolean;
+}
+
 function walkSecretList(
   text: string,
   i: number,
   info: ListKeyInfo,
   replace: (start: number, end: number) => void,
 ): number {
-  let afterOpenOrComma = true;
   const n = text.length;
-  while (i < n) {
-    if (afterOpenOrComma) {
+  const frame = (k: 0 | 1 | 2, inf: ListKeyInfo, after = false, limit = 0, resume = 0): ListFrame => ({
+    k,
+    info: inf,
+    after,
+    depth: 0,
+    limit,
+    resume,
+    done: false,
+  });
+  const stack: ListFrame[] = [frame(F_LIST, info, true)];
+  const cap = n * 8 + 64;
+  let steps = 0;
+  const top = (): ListFrame => stack[stack.length - 1]!;
+  const openListAt = (at: number): boolean => {
+    const marked = markerLenAt(text, at);
+    if (marked > 0) {
+      i = at + marked;
+      return true;
+    }
+    const found = listKeyAtBracket(text, at, true);
+    if (found !== null) {
+      i = at + 1;
+      stack.push(frame(F_LIST, found, true));
+      return true;
+    }
+    return false;
+  };
+  /** Returns true when a SCAN/LIST frame was pushed. */
+  const enterQuote = (hide: boolean): boolean => {
+    const q = scanQuotedListItem(text, i);
+    if (q.end <= i) {
+      i++;
+      return false;
+    }
+    const f = top();
+    const hasList = text.slice(q.contentFrom, q.contentTo).includes("[");
+    if (hide) {
+      if (hideListItem(text.slice(q.contentFrom, q.contentTo), f.info, true)) {
+        replace(q.contentFrom, q.contentTo);
+        f.after = false;
+        i = q.end;
+        if (!q.closed) f.done = true;
+        return false;
+      }
+      f.after = false;
+      if (!q.closed) f.done = true;
+    }
+    if (hasList) {
+      stack.push(frame(F_SCAN, f.info, false, q.contentTo, q.end));
+      i = q.contentFrom;
+      return true;
+    }
+    i = q.end;
+    return false;
+  };
+
+  while (stack.length > 0) {
+    if (++steps > cap || i >= n) {
+      stack.pop();
+      continue;
+    }
+    const f = top();
+    if (f.k === F_SCAN) {
+      if (i >= f.limit) {
+        i = Math.max(i, f.resume);
+        stack.pop();
+        continue;
+      }
+      const rel = text.slice(i, f.limit).indexOf("[");
+      if (rel < 0) {
+        i = Math.max(i, f.resume);
+        stack.pop();
+        continue;
+      }
+      if (!openListAt(i + rel)) i = i + rel + 1;
+      continue;
+    }
+    if (f.k === F_SKIP) {
+      let nested = false;
+      while (i < n && !nested) {
+        const c = text[i]!;
+        if (c === " " || c === "\t") {
+          i++;
+          continue;
+        }
+        if (c === "\n" || c === "\r") break;
+        if ((c === '"' || c === "'" || c === "\\") && quoteOpenerAt(text, i) !== null) {
+          nested = enterQuote(false);
+          continue;
+        }
+        if ((c === "," || c === "]" || c === "}") && f.depth === 0) break;
+        if (c === "]" || c === "}" || c === ")") {
+          if (f.depth > 0) f.depth--;
+          i++;
+          continue;
+        }
+        if (c === "[") {
+          if (openListAt(i)) {
+            nested = true;
+            break;
+          }
+          f.depth++;
+          i++;
+          continue;
+        }
+        if (c === "{" || c === "(") {
+          f.depth++;
+          i++;
+          continue;
+        }
+        i++;
+      }
+      if (!nested) stack.pop();
+      continue;
+    }
+    if (f.done) {
+      stack.pop();
+      continue;
+    }
+    if (f.after) {
       i = skipBlanksAndComments(text, i);
-      if (i >= n) return i;
     } else {
       i = skipHorizWs(text, i);
-      if (i < n && text[i] === "#") i = lineEndAt(text, i);
+      const line = skipLineComment(text, i);
+      if (line !== i) i = line;
+      else {
+        const block = skipBlockComment(text, i);
+        if (block !== i) {
+          i = block;
+          continue;
+        }
+      }
       if (i < n && (text[i] === "\n" || text[i] === "\r")) {
         const peek = skipHorizWs(text, skipCrlf(text, i));
         if (peek < n && (text[peek] === "]" || text[peek] === ",")) i = peek;
-        else return i;
+        else {
+          stack.pop();
+          continue;
+        }
       }
     }
-    if (i >= n) return i;
-    const c = text[i]!;
-    if (c === "]") return i + 1;
-    if (c === ",") {
-      afterOpenOrComma = true;
-      i++;
+    if (i >= n) {
+      stack.pop();
       continue;
     }
-    if (c === "{") {
-      i = walkListObject(text, i + 1, replace);
-      afterOpenOrComma = false;
+    const c = text[i]!;
+    if (c === "]") {
+      i++;
+      stack.pop();
+      continue;
+    }
+    if (c === ",") {
+      f.after = true;
+      i++;
       continue;
     }
     const marked = markerLenAt(text, i);
     if (marked > 0) {
       i += marked;
-      afterOpenOrComma = false;
+      f.after = false;
       continue;
     }
     if (c === "[") {
-      i = walkSecretList(text, i + 1, info, replace);
-      afterOpenOrComma = false;
+      const found = listKeyAtBracket(text, i);
+      i++;
+      stack.push(frame(F_LIST, found ?? f.info, true));
+      f.after = false;
       continue;
     }
-    if (c === '"' || c === "'") {
-      const q = scanQuotedListItem(text, i);
-      if (hideListItem(text.slice(q.contentFrom, q.contentTo), info, true)) replace(q.contentFrom, q.contentTo);
-      i = q.end;
-      afterOpenOrComma = false;
-      if (!q.closed) return i;
+    if ((c === '"' || c === "'" || c === "\\") && quoteOpenerAt(text, i) !== null) {
+      const nested = enterQuote(true);
+      if (!nested && f.done) stack.pop();
       continue;
     }
-    const u = scanUnquotedListItem(text, i);
-    if (u.notAValue) return i;
-    if (hideListItem(text.slice(u.contentFrom, u.contentTo), info, false)) replace(u.contentFrom, u.contentTo);
+    if (c === "{" || c === "(") {
+      stack.push(frame(F_SKIP, f.info));
+      f.after = false;
+      continue;
+    }
+    const itemAt = skipYamlPrefix(text, i);
+    const u = scanUnquotedListItem(text, itemAt);
+    const raw = text.slice(itemAt, u.end);
+    if (u.notAValue || /[([{]/.test(raw)) {
+      stack.push(frame(F_SKIP, f.info));
+      f.after = false;
+      continue;
+    }
+    if (hideListItem(text.slice(u.contentFrom, u.contentTo), f.info, false)) replace(u.contentFrom, u.contentTo);
     i = u.end;
-    afterOpenOrComma = false;
-  }
-  return i;
-}
-
-function walkListObject(text: string, i: number, replace: (start: number, end: number) => void): number {
-  const n = text.length;
-  while (i < n) {
-    i = skipBlanksAndComments(text, i);
-    if (i >= n) return i;
-    if (text[i] === "}") return i + 1;
-    if (text[i] === ",") {
-      i++;
-      continue;
-    }
-    let ident: string;
-    if (text[i] === '"' || text[i] === "'") {
-      const q = scanQuotedListItem(text, i);
-      ident = text.slice(q.contentFrom, q.contentTo);
-      i = q.end;
-      if (!q.closed) return i;
-    } else if (text[i] !== undefined && /[A-Za-z_]/.test(text[i]!)) {
-      const s = i;
-      i++;
-      while (i < n && /[A-Za-z0-9_.-]/.test(text[i]!)) i++;
-      ident = text.slice(s, i);
-    } else {
-      i++;
-      continue;
-    }
-    i = skipHorizWs(text, i);
-    if (i + 1 < n && text.startsWith(":=", i)) i += 2;
-    else if (text[i] === ":" || text[i] === "=") i++;
-    else continue;
-    i = skipHorizWs(text, i);
-    if (i < n && (text[i] === "\n" || text[i] === "\r")) i = skipHorizWs(text, skipCrlf(text, i));
-    if (i >= n) return i;
-    const info = listKeyKind(ident);
-    const marked = markerLenAt(text, i);
-    if (text[i] === "[" && marked > 0) {
-      i += marked;
-      continue;
-    }
-    if (text[i] === "[" && info !== null) {
-      i = walkSecretList(text, i + 1, info, replace);
-      continue;
-    }
-    if (text[i] === "[") {
-      i = skipPlainArray(text, i + 1, replace);
-      continue;
-    }
-    if (text[i] === "{") {
-      i = walkListObject(text, i + 1, replace);
-      continue;
-    }
-    if (text[i] === '"' || text[i] === "'") {
-      const q = scanQuotedListItem(text, i);
-      i = q.end;
-      if (!q.closed) return i;
-      continue;
-    }
-    while (i < n && text[i] !== "," && text[i] !== "}" && text[i] !== "\n" && text[i] !== "\r") i++;
-  }
-  return i;
-}
-
-function skipPlainArray(text: string, i: number, replace: (start: number, end: number) => void): number {
-  const n = text.length;
-  while (i < n) {
-    i = skipBlanksAndComments(text, i);
-    if (i >= n) return i;
-    if (text[i] === "]") return i + 1;
-    if (text[i] === ",") {
-      i++;
-      continue;
-    }
-    if (text[i] === "{") {
-      i = walkListObject(text, i + 1, replace);
-      continue;
-    }
-    const marked = markerLenAt(text, i);
-    if (marked > 0) {
-      i += marked;
-      continue;
-    }
-    if (text[i] === "[") {
-      i = skipPlainArray(text, i + 1, replace);
-      continue;
-    }
-    if (text[i] === '"' || text[i] === "'") {
-      const q = scanQuotedListItem(text, i);
-      i = q.end;
-      if (!q.closed) return i;
-      continue;
-    }
-    while (i < n && text[i] !== "," && text[i] !== "]" && text[i] !== "\n" && text[i] !== "\r" && text[i] !== "#") i++;
+    f.after = false;
   }
   return i;
 }
 
 /** True when `bracketAt` is the `[` of a `key: [` / `key= [` / `key:= [` head (optional quotes, one line break). */
-function listKeyAtBracket(text: string, bracketAt: number): ListKeyInfo | null {
+function listKeyAtBracket(text: string, bracketAt: number, escapedQuotes = false): ListKeyInfo | null {
   let i = bracketAt;
   while (i > 0 && (text[i - 1] === " " || text[i - 1] === "\t")) i--;
   if (i >= 2 && text[i - 2] === "\r" && text[i - 1] === "\n") {
@@ -1476,17 +1574,27 @@ function listKeyAtBracket(text: string, bracketAt: number): ListKeyInfo | null {
     s++;
   }
   let quote = "";
+  let quoteLen = 1;
   if (i > 0 && (text[i - 1] === '"' || text[i - 1] === "'")) {
     quote = text[i - 1]!;
     i--;
+    if (escapedQuotes && i > 0 && text[i - 1] === "\\") {
+      i--;
+      quoteLen = 2;
+    }
   }
   const identEnd = i;
   while (i > 0 && /[A-Za-z0-9_.-]/.test(text[i - 1]!)) i--;
   const ident = text.slice(i, identEnd);
   if (!LIST_IDENT.test(ident)) return null;
   if (quote !== "") {
-    if (i === 0 || text[i - 1] !== quote) return null;
-    i--;
+    if (quoteLen === 2) {
+      if (i < 2 || text[i - 1] !== quote || text[i - 2] !== "\\") return null;
+      i -= 2;
+    } else {
+      if (i === 0 || text[i - 1] !== quote) return null;
+      i--;
+    }
   }
   if (i > 0 && /[A-Za-z0-9_.-]/.test(text[i - 1]!)) return null;
   return listKeyKind(ident);
@@ -1597,7 +1705,7 @@ function redactNextLine(text: string, st: State): string {
             const itemInfo: ListKeyInfo = {
               kind: "secret",
               passwordLike: false,
-              pwdPath: ident.replace(/^-+/, "").toLowerCase() === "pwd",
+              pwdPath: false,
             };
             if (
               (tokensKey ? isTokenListValue(value) : hideListItem(value, itemInfo, false)) &&

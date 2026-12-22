@@ -2186,4 +2186,78 @@ describe("short values in lists under a secret key (redact-short-list)", () => {
     expect(once.text).toBe(input);
     expect(once.count).toBe(0);
   });
+
+  const pwdBlockInputs = [
+    "pwd:\n- .Xk29fLqP8aZ",
+    "pwd:\n- /Xk29fLqP8aZ",
+    "pwd:\n- ~Xk29fLqP8aZ",
+    'pwd:\n- ".Xk29fLqP8aZ"',
+    "pwd:\n- '/Xk29fLqP8aZ'",
+    'pwd:\n- "~Xk29fLqP8aZ"',
+    "PWD:\n- .Xk29fLqP8aZ",
+    "PWD:\n- /Xk29fLqP8aZ",
+    "PWD:\n- ~Xk29fLqP8aZ",
+    'PWD:\n- ".Xk29fLqP8aZ"',
+    "PWD:\n- '/Xk29fLqP8aZ'",
+    'PWD:\n- "~Xk29fLqP8aZ"',
+  ];
+
+  test.each(pwdBlockInputs)("pwd block item stays hidden: %s", (input) => {
+    const once = redact(input);
+    expect(once.text).not.toContain("Xk29fLqP8aZ");
+    expect(once.text).toContain(H);
+    expect(once.count).toBeGreaterThan(0);
+    expect(redact(once.text).count).toBe(0);
+  });
+
+  test("a non-plain item does not hide later secrets", () => {
+    const rows: [string, string][] = [
+      ["passwords: [foo bar, \"hunter2\"]", `passwords: [foo bar, "${H}"]`],
+      ["passwords: [\"swordfish\", my value, \"hunter2\"]", `passwords: ["${H}", my value, "${H}"]`],
+      ["passwords: [\"hunter2\" + x, \"s3cr3t\"]", `passwords: ["${H}" + x, "${H}"]`],
+      ["passwords: [!!str hunter2, s3cr3t]", `passwords: [!!str ${H}, ${H}]`],
+      ["passwords: [&a hunter2, *a, s3cr3t]", `passwords: [&a ${H}, *a, ${H}]`],
+      ["secrets: [${{ secrets.X }}, hunter2]", `secrets: [\${{ secrets.X }}, ${H}]`],
+    ];
+    for (const [input, want] of rows) {
+      const once = redact(input);
+      expect(once.text, input).toBe(want);
+      expect(once.text).not.toContain("hunter2");
+      expect(once.text).not.toContain("s3cr3t");
+      expect(once.text).not.toContain("swordfish");
+    }
+  });
+
+  test("line comments in a multi-line array do not hide later secrets", () => {
+    const first = "passwords: [\n  // staging\n  \"hunter2\"\n]";
+    const after = "passwords: [\n  \"hunter2\",\n  // staging\n  \"s3cr3t\"\n]";
+    const block = "passwords: [\n  /* staging */\n  \"hunter2\",\n  /* later */ \"s3cr3t\"\n]";
+    const js = "const passwords = [\n  // staging\n  \"h7pQ2s\",\n  // staging\n  \"u6wN4t\"\n]";
+    expect(redact(first).text).toBe(`passwords: [\n  // staging\n  "${H}"\n]`);
+    expect(redact(after).text).toBe(`passwords: [\n  "${H}",\n  // staging\n  "${H}"\n]`);
+    expect(redact(block).text).toBe(`passwords: [\n  /* staging */\n  "${H}",\n  /* later */ "${H}"\n]`);
+    expect(redact(js).text).toBe(`const passwords = [\n  // staging\n  "${H}",\n  // staging\n  "${H}"\n]`);
+  });
+
+  test("a secret list inside a skipped string or expression is found", () => {
+    const rows: [string, string][] = [
+      [
+        `{"secrets":[{"body": "{\\"passwords\\": [\\"hunter2\\"]}"}]}`,
+        `{"secrets":[{"body": "{\\"passwords\\": [\\"${H}\\"]}"}]}`,
+      ],
+      ["secrets: ['passwords: [hunter2]']", `secrets: ['passwords: [${H}]']`],
+      ["tokens = [f(passwords=[\"hunter2\"])]", `tokens = [f(passwords=["${H}"])]`],
+      ["secrets: [{x: fn({passwords: [\"hunter2\"]})}]", `secrets: [{x: fn({passwords: ["${H}"]})}]`],
+    ];
+    for (const [input, want] of rows) {
+      const once = redact(input);
+      expect(once.text, input).toBe(want);
+      expect(once.text).not.toContain("hunter2");
+    }
+  });
+
+  test("deeply nested lists and objects do not throw", () => {
+    expect(() => redact("secrets: [" + '{"a":'.repeat(10_000))).not.toThrow();
+    expect(() => redact("secrets: [" + "[".repeat(10_000))).not.toThrow();
+  });
 });

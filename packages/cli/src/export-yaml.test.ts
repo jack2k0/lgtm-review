@@ -174,6 +174,25 @@ test("Edit export redacts a YAML flow list under a secret key", () => {
   expect(html).toContain("passwords: [[redacted:secret], [redacted:secret]]");
 });
 
+test("Edit export redacts a JS array under a password key with line comments", () => {
+  const { html } = analyzeEdit("Update credentials.", [[
+    " const passwords = [",
+    "   // staging",
+    `-  "${OLD}",`,
+    `+  "${NEW}",`,
+    "   // staging",
+    `   "${SHARED}"`,
+    " ]",
+    " retries: 3",
+  ]]);
+  for (const secret of [OLD, NEW, SHARED]) expectHidden(html, secret);
+  expect(html).toContain("retries: 3");
+  expect(html).toContain("// staging");
+  expect(html).toContain('class="dl dl-del"><span class="dp">-</span>  &quot;[redacted:secret]&quot;,');
+  expect(html).toContain('class="dl dl-add"><span class="dp">+</span>  &quot;[redacted:secret]&quot;,');
+  expect(html).toContain('class="dl dl-ctx"><span class="dp"> </span>  &quot;[redacted:secret]&quot;');
+});
+
 test("Edit export redacts a multi-line JSON array under a secret key", () => {
   const { html } = analyzeEdit("Update credentials.", [[
     ' "passwords": [',

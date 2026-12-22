@@ -249,7 +249,7 @@ What is redacted:
 Known gaps (these can stay in the file):
 
 - A secret shorter than 3 characters (4 for a `key: value` with a plain word), and capital-only values (below).
-- Unquoted letters-only words in a list, letters-only words in a YAML block list, and secrets written in prose (`the password is hunter2`).
+- Unquoted letters-only words in a list, letters-only words in a YAML block list, secrets written in prose (`the password is hunter2`), and items of a YAML block list after a comment or blank line.
 - A high-entropy string shorter than 40 characters with neither a context word nor a known prefix.
 - Passwords made only of capital letters and `_`.
 - A `.pgpass` line whose password has spaces, only lower-case letters and no digit (it cannot be told apart from an ordinary `host:port:db:user:message` log line), and a `.pgpass` line that does not start the line.
