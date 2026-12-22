@@ -21,6 +21,19 @@ describe("SessionList", () => {
     expect(html).toContain("No sessions found for /repo");
   });
 
+  test("empty list shows the next step", () => {
+    const html = renderToStaticMarkup(<SessionList data={{ dir: "/repo", sessions: [] }} />);
+    expect(html).toContain("No sessions found for /repo");
+    expect(html).toContain("lgtm-review reads the logs Claude Code keeps for this directory");
+    expect(html).toContain("Run Claude Code in this repository and the session appears here, or restart lgtm-review with --dir for another repository.");
+  });
+
+  test("a list with sessions does not show the empty-state next step", () => {
+    const html = renderToStaticMarkup(<SessionList data={{ dir: "/repo", sessions: [summary()] }} />);
+    expect(html).toContain("My session title");
+    expect(html).not.toContain("lgtm-review reads the logs Claude Code keeps for this directory");
+  });
+
   test("live session does not show archived badge", () => {
     const html = renderToStaticMarkup(<SessionList data={{ dir: "/repo", sessions: [summary()] }} />);
     expect(html).toContain("My session title");
