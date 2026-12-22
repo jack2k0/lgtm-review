@@ -893,34 +893,42 @@ describe("CI gate (S-49)", () => {
     const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
     assert.doesNotMatch(ci, /pnpm audit/);
     assert.match(ci, /^ {8}node: \[22, 24, 26\]$/m);
-    for (const job of ["check", "coverage", "e2e", "other-os"]) {
-      assert.match(ci, new RegExp(`^ {2}${job}:$`, "m"));
-      assert.doesNotMatch(ci, new RegExp(`^ {2}${job}:\\n {4}name:`, "m"));
-    }
+    for (const job of ["check", "coverage", "e2e", "other-os"]) assert.match(ci, new RegExp(`^ {2}${job}:$`, "m"));
+    // A job-level name would rename a check that branch protection requires.
+    assert.doesNotMatch(ci, /^ {4}name:/m);
     assert.match(ci, /^ {8}os: \[macos-latest\]$/m);
 
+    // The whole file is compared: an extra trigger, permission, action or a masked exit code must not slip in.
+    const pin = (action) => new RegExp(`uses: (${action}@[0-9a-f]{40} # v\\d+)$`, "m").exec(ci)?.[1] ?? assert.fail(action);
     const audit = readFileSync(new URL("../.github/workflows/audit.yml", import.meta.url), "utf8");
-    assert.match(audit, /^ {2}audit:$/m);
-    const onBlock = /^on:\n((?: {2}\S[^\n]*\n(?: {4}[^\n]+\n)*)+)/m.exec(audit)?.[1] ?? "";
-    assert.deepEqual(
-      [...onBlock.matchAll(/^ {2}(\w+):/gm)].map((match) => match[1]),
-      ["push", "pull_request", "schedule", "workflow_dispatch"],
-    );
-    assert.match(onBlock, /^ {2}push:\n {4}branches: \[main, master\]$/m);
-    const permissions = /^permissions:\n((?: {2}[^\n]+\n)+)/m.exec(audit)?.[1] ?? "";
-    assert.equal(permissions.replace(/\n$/, ""), "  contents: read");
-    assert.match(audit, /persist-credentials: false/);
-    const used = (text) => [...text.matchAll(/^\s+- uses: ([^\s#]+)/gm)].map((match) => match[1]);
-    const ciPins = new Set(used(ci));
-    const auditUses = used(audit);
-    assert.ok(auditUses.length > 0);
-    for (const ref of auditUses) {
-      assert.match(ref, /@[0-9a-f]{40}$/, ref);
-      assert.ok(ciPins.has(ref), ref);
-    }
-    assert.match(audit, /pnpm install --frozen-lockfile --ignore-scripts/);
-    assert.match(audit, /pnpm audit --audit-level=high/);
-    assert.doesNotMatch(audit, /continue-on-error/);
+    assert.equal(audit, `name: Audit
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${pin("actions/checkout")}
+        with:
+          persist-credentials: false
+      - uses: ${pin("pnpm/action-setup")}
+      - uses: ${pin("actions/setup-node")}
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit --audit-level=high
+`);
   });
 
   function history(runCase) {
