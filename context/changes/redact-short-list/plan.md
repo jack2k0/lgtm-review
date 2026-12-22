@@ -20,27 +20,30 @@ An item under a key that satisfies `isSecretKey` is hidden when it is not alread
 
 Under a plural `tokens` key (`TOKENS_KEY`) the rule stays `isTokenListValue`, in block and in flow lists, so `tokens: [12, 40]` stays readable.
 
-In a flow list or JSON array only, a password-like key (`PASSWORD_KEY`, also with a plural `s`) hides every item that the scalar rule would hide: 3 or more characters and not `isNonLiteral` (`isNonLiteralQuotedSecret` for quoted items). This matches `password: swordfish` today. Block lists cannot do this: existing expectations keep `password:\n- Important` readable. Letters-only words in a block list are therefore a documented gap.
+In a flow list or JSON array only, a **quoted** item under a password-like key (`PASSWORD_KEY`, also with a plural `s`, keeping the path exemption of `pwd`) is hidden when it has 3 or more characters and is not `isNonLiteralQuotedSecret`. This matches `"password": "swordfish"` today. Unquoted letters-only items stay readable everywhere, because existing tests keep `password:\n- Important` and `password:\r\n      [one, two]`. They are a documented gap.
 
 ### Readers
 
 1. `redactNextLine`: use the item rule for `-` items. Everything else in that loop (indent, quotes, comments, glued items, CRLF, empty quotes) stays as it is.
-2. A new pass for `[` after a secret or `tokens` key, with or without key quotes, separator `:`, `=` or `:=`, and optional whitespace or one line break before `[`. It walks the items with quotes and escapes respected, across lines, until the matching `]`. A missing `]` ends the walk at the end of the text, so truncated lists are covered. Only the inner value is replaced with `[redacted:secret]`: quotes, commas, comments, indentation and line breaks stay, and the line count never changes, because the exported diff aligns rows by line.
-   - Items that are objects or nested arrays are not hidden as a whole. Their own assignments are handled by the existing passes. Scalars inside a directly nested array follow the same rule.
-   - The marker itself (`password: [redacted:secret]`, `WHOLE_REDACTION_MARKER`) is not a list. Redacting twice gives the same text.
-   - The total cost is linear in the text length: the scan never reads the same list twice, also for many unclosed `password: [` heads.
+2. A new pass for `[` after a secret or `tokens` key, with or without key quotes, separator `:`, `=` or `:=`, and optional whitespace or one line break before `[`. It runs in `redactOnce` right after `redactAssignRegions`, so vendor tokens and URL credentials keep their specific markers. Only the inner value is replaced with `[redacted:secret]`: quotes, commas, comments, indentation and line breaks stay, and the line count never changes, because the exported diff aligns rows by line.
+   - **Quoted items** respect escapes and never cross a line end. An item without a closing quote is tested and hidden up to the end of its line, keeps its opening quote, and ends the walk there.
+   - **Unquoted items** stop at `,`, `]`, a line end or a `#` comment that follows whitespace. An item with whitespace inside is not a value, so `password = [x for x in items]` stays.
+   - **Across lines** the list continues to the next line that is not blank or a comment only after `[` or `,`, or when that line starts with `]` or `,`. Otherwise an unclosed list ends at that line, so later lines and later lists are still scanned. End of text ends the walk, so truncated lists are covered.
+   - **Markers** (`WHOLE_REDACTION_MARKER` of any kind) are finished placeholders, directly after the key and as items at any depth (`passwords: [[redacted:secret]]`). They are never entered as a list. Redacting twice gives the same text and count 0.
+   - **Objects** inside a list are not hidden as a whole; the existing passes handle their assignments. A secret or `tokens` list inside an object is still found (`{"secrets": [{"passwords": ["hunter2"]}]}`). Scalars in a directly nested array follow the rule of the outer key.
+   - The walk is one linear pass (a stack, not a rescan), also for many unclosed `password: [` heads.
 
 ### Tests
 
-- `redact.test.ts`: `hunter2`, `s3cr3t`, `abc123`, `Tr0ub4d` and `password123X` under `password`, `passwords`, `secrets` and `api_keys`, each as a block item (plain, quoted, with a comment, CRLF), a flow list, a one-line and a multi-line JSON array, an escaped JSON string (`{\"passwords\": [\"hunter2\"]}`), and a truncated list. Assert the exact output, not only the missing value.
-- Readable and unchanged: `tokens: [12, 40]`, `keys: [name, id]`, `"keys": ["name", "id"]`, `secrets: [inherit]`, `secrets: ["DB_PASSWORD", "API_KEY"]`, `passwords: []`, `password: [string, string]`, `secrets: [${{ secrets.X }}]`, `max_tokens: [1024, 2048]`, `tokens:\n  - 12`, `keys:\n  - name`, `password: [redacted:secret]`, and all existing list rows.
+- `redact.test.ts`: `hunter2`, `s3cr3t`, `abc123`, `Tr0ub4d` and `password123X` under `password`, `passwords`, `secrets` and `api_keys`, each as a block item (plain, quoted, with a comment, CRLF), a flow list, a one-line and a multi-line JSON array, an escaped JSON string (`{\"passwords\": [\"hunter2\"]}`), a truncated list, and a list cut inside a quoted item (`passwords: ["hunter2", "s3cr3t`). Also `"passwords": ["swordfish"]`, a secret list inside an object item, `passwords: [hunter2\nmode: safe` (the second line stays) and `tokens: [12\npasswords: ["hunter2"]`. Assert the exact output, not only the missing value.
+- Readable and unchanged: `tokens: [12, 40]`, `keys: [name, id]`, `"keys": ["name", "id"]`, `secrets: [inherit]`, `secrets: ["DB_PASSWORD", "API_KEY"]`, `passwords: []`, `password: [string, string]`, `secrets: [${{ secrets.X }}]`, `max_tokens: [1024, 2048]`, `tokens:\n  - 12`, `keys:\n  - name`, `password: [redacted:secret]`, `passwords: [[redacted:github-token]]`, `password = [x for x in items]`, and all existing list rows.
 - Text after the list is still scanned: `passwords: [hunter2], token: abc123def` hides both.
 - `redact.perf.test.ts`: a long list and many unclosed heads stay linear.
-- `packages/cli/src/export-yaml.test.ts` (or `export-html.test.ts` if that is where the diff helper lives): synthetic Edit records whose diff adds, removes and keeps list items, for a block list, a flow list and a multi-line JSON array. The final HTML must not contain the values, and neighbouring ordinary rows must be intact.
+- `packages/cli/src/export-yaml.test.ts`: synthetic Edit records whose diff adds, removes and keeps list items, for a block list, a flow list and a multi-line JSON array. The final HTML must not contain the values, and neighbouring ordinary rows must be intact.
 
 ### Documentation
 
-`packages/cli/README.md`, redaction section: lists under a secret key are covered; known gaps are letters-only words in a YAML block list and secrets written in prose ("the password is hunter2").
+`packages/cli/README.md`, redaction section: lists under a secret key are covered; known gaps are unquoted letters-only words in a list, letters-only words in a YAML block list, and secrets written in prose ("the password is hunter2").
 
 ## Out of scope
 
@@ -48,14 +51,14 @@ Secrets in prose, a key line outside the diff hunk, keys that are not secret key
 
 ## Acceptance
 
-- The new rows fail on `e75f5de` and pass after the change; no existing expectation changes.
+- The short block items and all flow-list and JSON-array items fail on `e75f5de` and pass after the change. The readable rows pass before and after. No existing expectation changes.
 - The final HTML export of the synthetic diffs contains none of the values.
 - `pnpm check` passes, including the performance suite.
 
 ```gate
 allow: ^packages/core/src/redact\.ts$
-allow: ^packages/core/src/redact(-yaml|\.perf)?\.test\.ts$
-allow: ^packages/cli/src/export-(yaml|html)\.test\.ts$
+allow: ^packages/core/src/redact(\.perf)?\.test\.ts$
+allow: ^packages/cli/src/export-yaml\.test\.ts$
 allow: ^packages/cli/README\.md$
 allow: ^context/changes/redact-short-list/
 deps: no
