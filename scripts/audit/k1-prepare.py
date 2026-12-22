@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import stat
 import sys
 import time
 from datetime import datetime, timezone
@@ -29,6 +30,11 @@ HOUR_MS = 60 * 60 * 1000
 
 SESSION_KEYS = ("project", "family", "id", "started", "written", "tuned", "tools", "prompts", "copied")
 SNAPSHOT_KEYS = ("asOf", "capturedAt", "sessions")
+# What String.prototype.trim() removes; k1-sample.mjs rejects a value made of these.
+JS_SPACE = (
+    "\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+    "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def _now_ms():
@@ -61,6 +67,10 @@ def parse_ts(value):
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     delta = utc - epoch
     return delta.days * 86400000 + delta.seconds * 1000 + delta.microseconds // 1000
+
+
+def valid(value):
+    return isinstance(value, str) and value.strip(JS_SPACE) != ""
 
 
 def mtime_ms(path):
@@ -125,7 +135,7 @@ def print_counts(stats, stream=None):
 def is_under(path, root):
     path = os.path.realpath(path)
     root = os.path.realpath(root)
-    return path == root or path.startswith(root + os.sep)
+    return os.path.commonpath([path, root]) == root
 
 
 def in_git_checkout(path):
@@ -142,45 +152,43 @@ def in_git_checkout(path):
 
 
 def refuse_out(out_path, projects_dir):
-    real = os.path.realpath(os.path.abspath(out_path))
-    if in_git_checkout(real):
+    # No abspath(): it would collapse "link/.." before the link is resolved.
+    real = os.path.realpath(out_path)
+    if os.path.islink(out_path) or in_git_checkout(real) or is_under(real, projects_dir):
         raise PrepareError("refused --out")
-    if is_under(real, projects_dir):
-        raise PrepareError("refused --out")
+    return real
 
 
 def write_out(out_path, payload, projects_dir):
-    refuse_out(out_path, projects_dir)
-    parent = os.path.dirname(os.path.abspath(out_path))
-    if parent and not os.path.isdir(parent):
-        raise PrepareError("refused --out")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    real = refuse_out(out_path, projects_dir)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     try:
-        fd = os.open(out_path, flags, 0o600)
-    except FileExistsError:
-        raise PrepareError("refused --out")
+        fd = os.open(real, flags, 0o600)
     except OSError:
         raise PrepareError("refused --out")
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w") as fh:
+            os.fchmod(fh.fileno(), 0o600)
             fh.write(payload)
-            fd = None
-    finally:
-        if fd is not None:
-            os.close(fd)
+    except BaseException:
+        os.unlink(real)  # O_EXCL: this run created the file
+        raise
 
 
 def read_tuned(path):
-    ids = []
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                s = line.split("#", 1)[0].strip()
-                if s:
-                    ids.append(s)
-    except OSError:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
         raise PrepareError("unreadable")
+    ids = []
+    for line in text.splitlines():
+        s = line.split("#", 1)[0].strip()
+        if not s:
+            continue
+        if " " in s or not s.isprintable():
+            raise PrepareError("invalid tuned id")
+        ids.append(s)
     return ids
 
 
@@ -190,8 +198,8 @@ def read_jsonl(path, as_of_ms, stats):
     except OSError:
         raise PrepareError("unreadable", stats)
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = [line.rstrip("\n") for line in fh]
+        with open(path, "rb") as fh:
+            lines = fh.readlines()
     except OSError:
         raise PrepareError("unreadable", stats)
     last = -1
@@ -202,15 +210,11 @@ def read_jsonl(path, as_of_ms, stats):
     for i, line in enumerate(lines):
         if not line.strip():
             continue
-        obj = None
-        bad = False
         try:
-            obj = json.loads(line)
-        except ValueError:
-            bad = True
-        if not bad and not isinstance(obj, dict):
-            bad = True
-        if bad:
+            obj = json.loads(line.decode("utf-8"))
+        except ValueError:  # includes UnicodeDecodeError
+            obj = None
+        if not isinstance(obj, dict):
             active = mt > as_of_ms - IDLE_MS
             if active and i == last:
                 stats["malformed"] += 1
@@ -231,7 +235,7 @@ def collect_tools(recs, tools):
             if not isinstance(b, dict) or b.get("type") != "tool_use":
                 continue
             name = b.get("name")
-            if isinstance(name, str) and name.strip() and name not in tools:
+            if valid(name) and name not in tools:
                 tools.append(name)
 
 
@@ -246,7 +250,7 @@ def collect_prompts(recs):
         if not ok:
             continue
         uid = o.get("uuid")
-        if not isinstance(uid, str) or not uid.strip():
+        if not valid(uid):
             raise PrepareError("missing prompt id")
         if uid in seen:
             continue
@@ -264,26 +268,37 @@ def timestamps(recs):
     return out
 
 
+def is_absent(path):
+    try:
+        os.lstat(path)
+    except OSError as e:
+        return isinstance(e, (FileNotFoundError, NotADirectoryError))
+    return False
+
+
+def entry_mode(ent, stats):
+    """Mode of the symlink target; a dangling or unreadable entry stops the run."""
+    try:
+        return ent.stat().st_mode
+    except OSError:
+        raise PrepareError("unreadable", stats)
+
+
 def scan_subagents(session_dir, as_of_ms, stats):
     subdir = os.path.join(session_dir, "subagents")
     try:
-        exists = os.path.isdir(subdir)
-    except OSError:
-        raise PrepareError("unreadable", stats)
-    if not exists:
-        return [], []
-    try:
         entries = list(os.scandir(subdir))
     except OSError:
-        raise PrepareError("unreadable", stats)
+        dangling = os.path.islink(session_dir) and not os.path.exists(session_dir)
+        if dangling or not is_absent(subdir):
+            raise PrepareError("unreadable", stats)
+        return [], []
     recs_all = []
     mtimes = []
     for ent in sorted(entries, key=lambda e: e.name):
-        try:
-            is_file = ent.is_file(follow_symlinks=True)
-        except OSError:
-            raise PrepareError("unreadable", stats)
-        if not is_file or not ent.name.endswith(".jsonl") or not ent.name.startswith("agent-"):
+        if not ent.name.endswith(".jsonl") or not ent.name.startswith("agent-"):
+            continue
+        if not stat.S_ISREG(entry_mode(ent, stats)):
             continue
         stats["files"] += 1
         recs, mt = read_jsonl(ent.path, as_of_ms, stats)
@@ -300,11 +315,8 @@ def discover(projects_dir, as_of_ms, stats):
     found = []
     seen_ids = set()
     for ent in sorted(entries, key=lambda e: e.name):
-        try:
-            is_dir = ent.is_dir(follow_symlinks=True)
-        except OSError:
-            raise PrepareError("unreadable", stats)
-        if not is_dir:
+        # Any name can be a project, so every dangling entry here stops the run.
+        if not stat.S_ISDIR(entry_mode(ent, stats)):
             continue
         project = ent.name
         try:
@@ -312,13 +324,13 @@ def discover(projects_dir, as_of_ms, stats):
         except OSError:
             raise PrepareError("unreadable", stats)
         for f in sorted(files, key=lambda e: e.name):
-            try:
-                is_file = f.is_file(follow_symlinks=True)
-            except OSError:
-                raise PrepareError("unreadable", stats)
-            if not is_file or not f.name.endswith(".jsonl") or f.name.startswith("."):
-                continue
             sid = f.name[: -len(".jsonl")]
+            if not f.name.endswith(".jsonl") or f.name.startswith("."):
+                continue
+            if not stat.S_ISREG(entry_mode(f, stats)):
+                continue
+            if not valid(project) or not valid(sid):
+                raise PrepareError("blank name", stats)
             if sid in seen_ids:
                 raise PrepareError("duplicate session", stats)
             seen_ids.add(sid)
@@ -403,8 +415,7 @@ def assign_families(sessions):
     return len(groups)
 
 
-def build(projects_dir, as_of_ms, tuned_ids, now_ms=None):
-    stats = empty_stats()
+def build(projects_dir, as_of_ms, tuned_ids, stats, now_ms=None):
     found = discover(projects_dir, as_of_ms, stats)
     sessions = []
     discovered_ids = {row["id"] for row in found}
@@ -462,7 +473,7 @@ def build(projects_dir, as_of_ms, tuned_ids, now_ms=None):
             for s in sorted(sessions, key=lambda x: (x["project"], x["id"]))
         ],
     }
-    return snapshot, stats
+    return snapshot
 
 
 def parse_args(argv):
@@ -477,8 +488,7 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
-def run(args, now_ms=None):
-    stats = empty_stats()
+def run(args, stats, now_ms=None):
     if args.as_of not in CUTOFF_MS:
         raise PrepareError("unregistered cutoff", stats)
     as_of_ms = CUTOFF_MS[args.as_of]
@@ -487,12 +497,11 @@ def run(args, now_ms=None):
         raise PrepareError("cutoff is in the future", stats)
     tuned_ids = read_tuned(args.tuned)
     refuse_out(args.out, args.projects_dir)
-    snapshot, stats = build(args.projects_dir, as_of_ms, tuned_ids, now_ms)
+    snapshot = build(args.projects_dir, as_of_ms, tuned_ids, stats, now_ms)
     payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":")) + "\n"
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    stats["sha256"] = digest
     write_out(args.out, payload, args.projects_dir)
-    return snapshot, stats
+    stats["sha256"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return snapshot
 
 
 def main(argv=None, now_ms=None):
@@ -501,11 +510,16 @@ def main(argv=None, now_ms=None):
         args = parse_args(argv)
     except SystemExit as e:
         return int(e.code) if isinstance(e.code, int) else 1
+    stats = empty_stats()
     try:
-        _snapshot, stats = run(args, now_ms=now_ms)
+        run(args, stats, now_ms=now_ms)
     except PrepareError as e:
         print(e.public, file=sys.stderr)
-        print_counts(e.stats or empty_stats(), stream=sys.stderr)
+        print_counts(e.stats or stats, stream=sys.stderr)
+        return 1
+    except Exception:  # a traceback or exception text would show paths or log content
+        print("unexpected error", file=sys.stderr)
+        print_counts(stats, stream=sys.stderr)
         return 1
     print_counts(stats, stream=sys.stdout)
     return 0

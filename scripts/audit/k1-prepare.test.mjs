@@ -255,6 +255,12 @@ test("fork chain, copied prompts, Agent in subagent, tuned, historical relative,
     assert.equal(byId["sess-noprompt-iiii"], undefined);
     assert.match(r.stdout, /exclusions 2/);
     const drawn = draw(snap);
+    assert.deepEqual(drawn.aggregate.counts, {
+      A: { families: 1, prompts: 3, sampledFamilies: 1, sampledPrompts: 3 },
+      C: { families: 1, prompts: 1, sampledFamilies: 1, sampledPrompts: 1 },
+    });
+    const sampled = [...drawn.selected.A, ...drawn.selected.C].flatMap((g) => g.members);
+    for (const out of [SID_TUNED, SID_HIST, SID_SOLO]) assert.equal(sampled.includes(out), false);
     const forkFamily = drawn.selected.A.find((g) => g.members.includes(SID_SOURCE));
     assert.ok(forkFamily);
     assert.deepEqual(forkFamily.originals.find((row) => row[0] === UUID_ROOT), [UUID_ROOT, SID_SOURCE]);
@@ -306,6 +312,7 @@ test("active session is captured and draw() drops its family", () => {
       rec({ uuid: UUID_ACTIVE, timestamp: TS_WINDOW }),
       rec({ uuid: UUID_ACTIVE + "-late", timestamp: "2026-12-18T22:30:00Z" }),
     ], AS_OF1 - 60_000);
+    writeSession(projects, PROJ_A, SID_SOURCE, [rec({ uuid: UUID_ROOT, timestamp: TS_WINDOW })], AS_OF1 + 500);
     const tuned = writeTuned(dir, "");
     const out = join(dir, "snapshot.json");
     const r = spawnPrepare({
@@ -316,7 +323,10 @@ test("active session is captured and draw() drops its family", () => {
     const snap = readSnap(out);
     const byId = Object.fromEntries(snap.sessions.map((s) => [s.id, s]));
     assert.ok(byId[SID_ACTIVE].written > AS_OF1 - IDLE);
+    assert.ok(byId[SID_SOURCE].written > snap.asOf);
+    assert.ok(byId[SID_SOURCE].written <= snap.capturedAt);
     const drawn = draw(snap);
+    assert.equal(drawn.selected.A.some((g) => g.members.includes(SID_SOURCE)), false);
     assert.equal(drawn.selected.A.some((g) => g.members.includes(SID_ACTIVE)), false);
     assert.equal(drawn.selected.A.some((g) => g.members.includes(SID_SOLO)), true);
     assertPrivate(r, [projects, out]);
@@ -672,4 +682,234 @@ test("CLI with python3 -I and empty tuned file; snapshot has no extra keys", () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function withTmp(fn) {
+  const dir = tmp();
+  try {
+    fn(dir, join(dir, "projects"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Always passes --projects-dir, so no run can fall back to the default directory.
+function prepare(dir, projects, { tuned = "", out = join(dir, "snap.json") } = {}) {
+  const r = spawnPrepare({
+    args: ["--as-of", CUTOFF1, "--tuned", writeTuned(dir, tuned), "--out", out, "--projects-dir", projects],
+    nowMs: AS_OF1 + 1000,
+  });
+  return { ...r, out };
+}
+
+function assertStops(r, message) {
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(r.stderr.split("\n")[0], message);
+  assert.match(r.stderr, /^k1-prepare: files /m);
+  assert.equal(r.stderr.includes("Traceback"), false, r.stderr);
+  assert.equal(existsSync(r.out), false);
+  assertPrivate(r, [r.out, dirname(r.out)]);
+}
+
+test("--out with symlink/.. cannot reach a checkout or the projects directory", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(join(repo, "sub"));
+    mkdirSync(join(dir, "safe"));
+    symlinkSync(join(repo, "sub"), join(dir, "safe", "to-repo"));
+    symlinkSync(join(projects, PROJ_A), join(dir, "safe", "to-projects"));
+    for (const [link, target] of [["to-repo", repo], ["to-projects", projects]]) {
+      // String concatenation: join() would collapse ".." before the script sees it.
+      const r = prepare(dir, projects, { out: `${dir}/safe/${link}/../leak.json` });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(existsSync(join(target, "leak.json")), false);
+    }
+  });
+});
+
+test("--out that is a dangling symlink is refused", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    const out = join(dir, "link.json");
+    symlinkSync(join(dir, "target.json"), out);
+    const r = prepare(dir, projects, { out });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(existsSync(join(dir, "target.json")), false);
+  });
+});
+
+test("is_under is right for root /", () => {
+  const code = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("k1prepare", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+assert mod.is_under("/a/b", "/")
+assert mod.is_under("/a", "/a")
+assert not mod.is_under("/ab", "/a")
+`;
+  const r = spawnSync("python3", ["-I", "-c", code, SCRIPT], { encoding: "utf8", env: ENV });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+for (const locked of [[SID_SOLO], [SID_SOLO, "subagents"]]) {
+  test(`unreadable ${locked.length === 1 ? "session" : "subagents"} directory stops the run`, () => {
+    withTmp((dir, projects) => {
+      writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+      writeSubagent(projects, PROJ_A, SID_SOLO, "a", [tool("Agent")]);
+      const path = join(projects, PROJ_A, ...locked);
+      chmodSync(path, 0);
+      try {
+        assertStops(prepare(dir, projects), "unreadable");
+      } finally {
+        chmodSync(path, 0o700);
+      }
+    });
+  });
+}
+
+for (const [what, parts] of [
+  ["project", ["proj-broken-k1"]],
+  ["session file", [PROJ_A, "sess-broken.jsonl"]],
+  ["session directory", [PROJ_A, SID_SOLO]],
+  ["subagents directory", [PROJ_A, SID_SOLO, "subagents"]],
+  ["subagent file", [PROJ_A, SID_SOLO, "subagents", "agent-broken.jsonl"]],
+]) {
+  test(`dangling ${what} symlink stops the run`, () => {
+    withTmp((dir, projects) => {
+      writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+      const link = join(projects, ...parts);
+      mkdirSync(dirname(link), { recursive: true });
+      symlinkSync(join(dir, "nowhere"), link);
+      assertStops(prepare(dir, projects), "unreadable");
+    });
+  });
+}
+
+test("dangling symlinks with non-matching names are ignored", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    writeSubagent(projects, PROJ_A, SID_SOLO, "a", [tool("Agent")]);
+    for (const parts of [["notes.txt"], [SID_SOLO, "subagents", "other.jsonl"], [SID_SOLO, "subagents", "agent-a.meta"]]) {
+      symlinkSync(join(dir, "nowhere"), join(projects, PROJ_A, ...parts));
+    }
+    const r = prepare(dir, projects);
+    assert.equal(r.status, 0, r.stderr);
+  });
+});
+
+for (const [what, record] of [
+  ["null text block", rec({ message: { role: "user", content: [{ type: "text", text: null }] } })],
+  ["out-of-range timestamp", rec({ timestamp: "0001-01-01T00:00:00+05:00" })],
+]) {
+  test(`${what} ends cleanly`, () => {
+    withTmp((dir, projects) => {
+      writeSession(projects, PROJ_A, SID_SOLO, [record]);
+      assertStops(prepare(dir, projects), "unexpected error");
+    });
+  });
+}
+
+test("a failed write ends cleanly and leaves no partial file", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    const out = join(dir, "snap.json");
+    const code = `
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("k1prepare", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+def full(*a):
+    raise OSError(28, "No space left on device", sys.argv[2])
+os.fchmod = full
+sys.exit(mod.main(sys.argv[3:], now_ms=${AS_OF1 + 1000}))
+`;
+    const r = spawnSync(
+      "python3",
+      ["-I", "-c", code, SCRIPT, out, "--as-of", CUTOFF1, "--tuned", writeTuned(dir, ""), "--out", out, "--projects-dir", projects],
+      { encoding: "utf8", env: ENV },
+    );
+    assertStops({ ...r, out }, "unexpected error");
+    assert.doesNotMatch(r.stderr, /sha256/);
+  });
+});
+
+for (const [what, record] of [
+  ["prompt id", rec({ uuid: "u-BAD" })],
+  ["tool name", tool("AgentBAD", { uuid: "tool-utf8-k1" })],
+]) {
+  test(`invalid UTF-8 in a ${what} is a malformed line`, () => {
+    withTmp((dir, projects) => {
+      const path = sessionPath(projects, PROJ_A, SID_SOLO);
+      mkdirSync(dirname(path), { recursive: true });
+      const [head, tail] = JSON.stringify(record).split("BAD");
+      const bad = Buffer.concat([Buffer.from(head), Buffer.from([0xff, 0xfe]), Buffer.from(`${tail}\n`)]);
+      writeFileSync(path, Buffer.concat([bad, Buffer.from(`${JSON.stringify(rec())}\n`)]));
+      touch(path, TS_IDLE_MS);
+      assertStops(prepare(dir, projects), "malformed line");
+
+      writeFileSync(path, Buffer.concat([Buffer.from(`${JSON.stringify(rec())}\n`), bad]));
+      touch(path, AS_OF1 - 60_000);
+      const r = prepare(dir, projects);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /malformed 1/);
+    });
+  });
+}
+
+test("invalid UTF-8 in --tuned stops the run", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    const tuned = Buffer.concat([Buffer.from(`${SID_SOLO} # `), Buffer.from([0xff, 0xfe, 0x0a])]);
+    assertStops(prepare(dir, projects, { tuned }), "unreadable");
+  });
+});
+
+test("--tuned is split on every line boundary", () => {
+  for (const sep of ["\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]) {
+    withTmp((dir, projects) => {
+      writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+      const r = prepare(dir, projects, { tuned: `# note${sep}${SID_SOLO}\n` });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(readSnap(r.out).sessions[0].tuned, true, `separator ${JSON.stringify(sep)}`);
+    });
+  }
+});
+
+test("a tuned id with inner whitespace or control characters is rejected", () => {
+  for (const id of ["sess k1", "sess\tk1", "sess\x1fk1", "sess\x7fk1", "sess\xa0k1"]) {
+    withTmp((dir, projects) => {
+      writeSession(projects, PROJ_A, id, [rec()]);
+      assertStops(prepare(dir, projects, { tuned: `${id}\n` }), "invalid tuned id");
+    });
+  }
+});
+
+for (const [what, project, id, uuid] of [
+  ["blank project name", "   ", SID_SOLO, UUID_SOLO],
+  ["BOM-only project name", "\ufeff", SID_SOLO, UUID_SOLO],
+  ["blank session id", PROJ_A, "   ", UUID_SOLO],
+  ["BOM-only session id", PROJ_A, "\ufeff", UUID_SOLO],
+  ["BOM-only prompt id", PROJ_A, SID_SOLO, "\ufeff"],
+]) {
+  test(`${what} stops the run`, () => {
+    withTmp((dir, projects) => {
+      writeSession(projects, project, id, [rec({ uuid })]);
+      assertStops(prepare(dir, projects), uuid === UUID_SOLO ? "blank name" : "missing prompt id");
+    });
+  });
+}
+
+test("blank and BOM-only tool names are left out; what draw() accepts is kept", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec({ uuid: "\x85" }), tool("   "), tool("\ufeff"), tool("\x85")]);
+    const r = prepare(dir, projects);
+    assert.equal(r.status, 0, r.stderr);
+    const snap = readSnap(r.out);
+    assert.deepEqual(snap.sessions[0].prompts, ["\x85"]);
+    assert.deepEqual(snap.sessions[0].tools, ["\x85"]);
+    draw(snap);
+  });
 });
