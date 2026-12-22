@@ -1,7 +1,7 @@
 ---
 change_id: dev-audit-dec
 title: Resolve the December development dependency advisories
-status: planned
+status: impl_reviewed
 created: 2026-12-22
 updated: 2026-12-22
 archived_at: null
