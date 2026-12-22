@@ -409,3 +409,18 @@ describe("redact: comment markers on one line before U+2028 (redact-short-list)"
     expect(performance.now() - start).toBeLessThan(1_000);
   });
 });
+
+describe("redact: list readers stay linear (redact-short-list)", () => {
+  const rows: [string, typeof redact, string][] = [
+    ["literal \\n after a block list", redactThenFlat, "passwords:\n- hunter2\n" + "\\n".repeat(1 << 18)],
+    ["# heads on comment lines", redact, "passwords: [x\n" + "# passwords: [x\n".repeat(1 << 14)],
+    ["// heads on comment lines", redact, "passwords: [x\n" + "// passwords: [x\n".repeat(1 << 14)],
+    ["/* */ heads on comment lines", redact, "passwords: [x\n" + "/* passwords: [x */\n".repeat(1 << 14)],
+  ];
+
+  test.each(rows)("%s", { timeout: 120_000 }, (_name, entry, text) => {
+    const start = performance.now();
+    entry(text);
+    expect(performance.now() - start).toBeLessThan(1_500);
+  });
+});

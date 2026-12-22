@@ -1163,7 +1163,7 @@ function isTokenListValue(v: string): boolean {
   return isStrictValue(v) || (v.length >= 8 && hasTokenPrefixAt(v, 0));
 }
 
-/** Last word is pass/password/passwd/passphrase/pwd, optional plural `s` (`DB_PASSWORDS`, `userPassword`, `userPass`). */
+/** Last word is pass/password/passwd/passphrase/pwd, optional plural `s` (`DB_PASSWORDS`, `userPassword`, `sshPass`). */
 const PASSWORD_LIKE_KEY = /(?:pass[_-]?(?:word|wd|phrase)|pwd|(?:^|[_.-])pass)s?$/i;
 const CAMEL_PASS_KEY = /[a-z0-9]Pass$/;
 const SHORT_MIXED_LIST = /^[A-Za-z0-9!@#$%^&*+=~]+$/;
@@ -1213,8 +1213,8 @@ const LIST_BARE = /(?:[^\s"'`,[\]{}():=\\]+|(?<!\\)\\+(?=[^\s\\"'`,[\]{}():=nrt]
 /** Literal `\n`, `\r` and `\t` count as whitespace. */
 const LIST_KEY_NEXT = /(?:[ \t]|\\+[nrt])*[:=]/y;
 const LIST_ITEM_END = /(?:[ \t]|\\+[nrt])*(?=[,\]\r\n#]|\/[/*]|$)/y;
-/** The next line that is not blank and not only a comment starts with a closer or a comma. */
-const LIST_GOES_ON = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n])|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*[\])},]/y;
+/** Blanks and whole comments, up to the next thing on a later line. */
+const LIST_SKIP = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n])|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*/y;
 
 function listHead(text: string, bracketAt: number): ListKeyInfo | null {
   let k = bracketAt;
@@ -1255,8 +1255,8 @@ function isListReference(v: string): boolean {
 
 /** `${NAME}` is one token. */
 const LIST_VARIABLE = /\$\{[A-Za-z_][\w.]*\}/y;
-/** The text before the quote of a subscript of a member access: `os.environ["`. */
-const LIST_SUBSCRIPT = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\[$/;
+/** The text before the quote of a subscript: `os.environ["`, `row["`. */
+const LIST_SUBSCRIPT = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\[$/;
 
 /** The block-list items under a secret key, read as `redactNextLine` reads them; only what the item rule accepts. */
 function blockItemSpans(text: string): Span[] {
@@ -1330,6 +1330,17 @@ function flowItemSpans(text: string): Span[] {
   let tail = "";
   /** Where the last literal `\n`, `\r` or `\t` ended: a token may start there. */
   let escapeEnd = -1;
+  // The last skip over blanks and comments: a line break inside it ends at the same place, so it is not read again.
+  let skipFrom = 0;
+  let skipTo = 0;
+  const goesOn = (nl: number): boolean => {
+    if (nl < skipFrom || nl >= skipTo) {
+      at(LIST_SKIP, nl);
+      skipFrom = nl;
+      skipTo = LIST_SKIP.lastIndex;
+    }
+    return skipTo < text.length && "])},".includes(text[skipTo]!);
+  };
   const at = (re: RegExp, pos: number): boolean => {
     re.lastIndex = pos;
     return re.test(text);
@@ -1371,7 +1382,7 @@ function flowItemSpans(text: string): Span[] {
     if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) {
       // Entered quoted text never crosses a line: `limit` was handled above.
       if (comment === "line") endComment();
-      if (comment === "" && tail !== "" && !",[{(:=+|".includes(tail) && !at(LIST_GOES_ON, i)) stack.length = 0;
+      if (comment === "" && tail !== "" && !",[{(:=+|".includes(tail) && !goesOn(i)) stack.length = 0;
       tail = "";
       i++;
       continue;
@@ -1394,7 +1405,7 @@ function flowItemSpans(text: string): Span[] {
       const slash = c === "/" ? text[i + 1] : "";
       // Cached, so the search stays linear; "no closer" becomes a position past the text.
       if (slash === "*" && nextClose < i + 2) nextClose = text.indexOf("*/", i + 2) >>> 0;
-      if (c === "#" || slash === "/" || (slash === "*" && nextClose < text.length)) {
+      if ((c === "#" && (i === 0 || i === escapeEnd || /\s/.test(text[i - 1]!))) || slash === "/" || (slash === "*" && nextClose < text.length)) {
         comment = slash === "*" ? "block" : "line";
         commentEnd = slash === "*" ? nextClose : Infinity;
         commentBase = stack.length;
@@ -1465,14 +1476,19 @@ function flowItemSpans(text: string): Span[] {
   return spans;
 }
 
-/** Hides what either list reader reports. `lines` is `text`, or its twin with the same positions and more line breaks. */
-function hideListValues(text: string, lines: string, st: State, found?: Set<string>): string {
-  const spans = [...blockItemSpans(lines), ...flowItemSpans(lines)].sort((a, b) => a[0] - b[0]);
+/** What either list reader reports, in order and without overlaps. */
+function listSpans(lines: string): Span[] {
+  let end = 0;
+  return [...blockItemSpans(lines), ...flowItemSpans(lines)]
+    .sort((a, b) => a[0] - b[0])
+    .filter(([from, to]) => from >= end && (end = to) > 0);
+}
+
+/** Replaces the spans, which are in order and do not overlap. */
+function hideSpans(text: string, spans: Span[], st: State): string {
   let out = "";
   let from = 0;
   for (const [start, end] of spans) {
-    if (start < from) continue;
-    found?.add(text.slice(start, end));
     out += text.slice(from, start) + ph("secret");
     from = end;
     st.count++;
@@ -1480,28 +1496,47 @@ function hideListValues(text: string, lines: string, st: State, found?: Set<stri
   return out + text.slice(from);
 }
 
+const MAX_UNALIGNED = 100;
+
 /**
- * Flattening loses the line structure the readers need, so what they hide in the text with line breaks is hidden in the
- * flat text too: as a block item, a quoted value or a bare token.
+ * Flattening loses the line structure the readers need, so their spans in `lines` are carried by position into `flat`,
+ * which is `collapseWs(lines)` after the rules: first through the collapse, then by aligning the literal pieces between
+ * the markers of `flat` from left to right. A piece that does not align stays as the rules left it.
  */
-function hideFoundValues(flat: string, lines: string, st: State): string {
-  const found = new Set<string>();
-  hideListValues(lines, lines, { count: 0 }, found);
-  if (found.size === 0) return flat;
-  const hide = (word: string): string => {
-    if (!found.has(word)) return word;
-    st.count++;
-    return ph("secret");
-  };
-  // A letters-only value (`"admin"`) is also an ordinary word: outside quotes it stays.
-  const bare = (word: string): string => (/^[A-Za-z]+$/.test(word) ? word : hide(word));
-  return flat
-    .replace(/\S+/g, bare)
-    .replace(/(?<=["'`])(?:[^\s"'`\\]|\\+(?![\\"'`]))+(?=\\*["'`])/g, hide)
-    .replace(new RegExp(`${LIST_MARKER.source}|${LIST_BARE.source}`, "g"), (word, at: number, whole: string) => {
-      LIST_KEY_NEXT.lastIndex = at + word.length;
-      return LIST_KEY_NEXT.test(whole) ? word : bare(word);
-    });
+function carriedSpans(lines: string, flat: string): Span[] {
+  const spans = listSpans(lines);
+  if (spans.length === 0) return [];
+  const collapsed = collapseWs(lines);
+  const gaps = lines.matchAll(/\s+/g);
+  let gap = gaps.next();
+  let removed = 0;
+  const moved = spans.map(([start, end]): Span => {
+    for (; !gap.done && gap.value.index < start; gap = gaps.next()) removed += gap.value[0].length - (gap.value.index === 0 ? 0 : 1);
+    return [start - removed, end - removed];
+  });
+
+  const out: Span[] = [];
+  const marker = new RegExp(LIST_MARKER.source, "g");
+  let pieceAt = 0;
+  let cursor = 0;
+  let first = 0;
+  // Each failed search reads to the end of the text, so their number is bounded.
+  for (let unaligned = 0; pieceAt <= flat.length && unaligned < MAX_UNALIGNED; ) {
+    const found = marker.exec(flat);
+    const piece = flat.slice(pieceAt, found?.index ?? flat.length);
+    const tail = collapsed.length - piece.length;
+    const at = found === null && tail >= cursor && collapsed.endsWith(piece) ? tail : collapsed.indexOf(piece, cursor);
+    if (piece !== "" && at >= 0) {
+      cursor = at + piece.length;
+      while (first < moved.length && moved[first]![1] <= at) first++;
+      for (let k = first; k < moved.length && moved[k]![0] < cursor; k++) {
+        out.push([pieceAt + Math.max(moved[k]![0], at) - at, pieceAt + Math.min(moved[k]![1], cursor) - at]);
+      }
+    } else if (piece !== "") unaligned++;
+    if (found === null) break;
+    pieceAt = marker.lastIndex;
+  }
+  return out;
 }
 
 /**
@@ -1511,9 +1546,9 @@ function hideFoundValues(flat: string, lines: string, st: State): string {
  */
 function redactFinishedLists(done: RedactResult & { broken?: string | undefined }, opts: RedactOptions, entry: (text: string, opts: RedactOptions) => RedactResult): RedactResult {
   const st: State = { count: 0 };
-  let text = done.broken === undefined ? done.text : hideFoundValues(done.text, done.broken, st);
+  let text = done.broken === undefined ? done.text : hideSpans(done.text, carriedSpans(done.broken, done.text), st);
   // `redactKeepBreaks` reads every line break as one, as its flattening does; the replacement is as long.
-  text = hideListValues(text, entry === redact ? text : normalizeBreaks(text), st);
+  text = hideSpans(text, listSpans(entry === redact ? text : normalizeBreaks(text)), st);
   if (text === done.text) return { text, count: done.count };
   const again = entry(text, opts);
   return { text: again.text, count: done.count + st.count + again.count };

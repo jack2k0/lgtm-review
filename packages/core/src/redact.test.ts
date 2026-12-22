@@ -2484,3 +2484,35 @@ describe("redactThenFlat hides found list values by value, not the words around 
     expect(out).not.toMatch(/hunter2|s3cr3t/);
   });
 });
+
+describe("short lists: spans are carried into flattened text by position (redact-short-list review)", () => {
+  const H = "[redacted:secret]";
+  const forList = 'passwords: [\n  "for",\n  "get",\n  "new"\n]\nfor (const x of list) { const y = new Foo(); get(y); }';
+  const listOf = (...items: string[]): string => `passwords: [\n  ${items.map((v) => `"${v}"`).join(",\n  ")}\n]\n`;
+  const flatList = (n: number): string => `passwords: [ ${Array.from({ length: n }, () => `"${H}"`).join(", ")} ] `;
+
+  const rows: [string, typeof redactThenFlat, string, string][] = [
+    ["key check offset", redactThenFlat, 'passwords:\n- hunter2\npasswords: [\n  "swordfish\n] xxxxxxx:', `passwords: - ${H} passwords: [ "${H} ] xxxxxxx:`],
+    ["key check offset", redactKeepBreaks, 'password:\n"otherpw"\npasswords:\n- hunter2\npasswords: [\n  "swordfish\n] xxxxxxx:', `password: "${H}" passwords: - ${H} passwords: [ "${H} ] xxxxxxx:`],
+    ["a key that equals an item", redactThenFlat, "passwords:\n- hunter2\n- a1b2\na1b2: safe", `passwords: - ${H} - ${H} a1b2: safe`],
+    ["a later head keeps its key", redactThenFlat, 'passwords:\n- hunter2\npasswords: [\n  "pass"\n]\npass:\n\n[a1b2]', `passwords: - ${H} passwords: [ "${H}" ] pass: [${H}]`],
+    ["ordinary code words", redactThenFlat, forList, `${flatList(3)}for (const x of list) { const y = new Foo(); get(y); }`],
+    ["contractions", redactThenFlat, `${listOf("don", "can")}I don't think we can't do this.`, `${flatList(2)}I don't think we can't do this.`],
+    ["a quoted contraction", redactThenFlat, `${listOf("don")}"don't touch this"`, `${flatList(1)}"don't touch this"`],
+    ["a Windows path", redactThenFlat, `${listOf("temp")}C:\\temp`, `${flatList(1)}C:\\temp`],
+    ["a literal escape", redactThenFlat, `${listOf("n1a2")}foo\\n1a2`, `${flatList(1)}foo\\n1a2`],
+    ["a URL port", redactThenFlat, `${listOf("8080")}http://localhost:8080`, `${flatList(1)}http://localhost:8080`],
+    ["a glued item", redactThenFlat, "passwords:\n- hunter2\n-s3cr3t", `passwords: - ${H} -${H}`],
+    ["a glued item", redactKeepBreaks, 'password:\n"otherpw"\npasswords:\n- hunter2\n-s3cr3t', `password: "${H}" passwords: - ${H} -${H}`],
+    ["a quoted item cut at the line end", redactThenFlat, 'passwords: [\n  "aB3(dE5)fG7\n]', `passwords: [ "${H} ]`],
+    ["# inside a list is a value", redact, 'passwords: [#hunter2]\nusers: ["alice", "bob"]', `passwords: [${H}]\nusers: ["alice", "bob"]`],
+    ["# colour changes nothing", redact, 'passwords: [#fff]\nusers: ["alice", "bob"]', 'passwords: [#fff]\nusers: ["alice", "bob"]'],
+    ["subscripts", redact, 'passwords = [row["password"], row["salt"]]', 'passwords = [row["password"], row["salt"]]'],
+  ];
+
+  test.each(rows)("%s %#", (_name, entry, input, expected) => {
+    const once = entry(input);
+    expect(once.text).toBe(expected);
+    expect(entry(once.text)).toEqual({ text: once.text, count: 0 });
+  });
+});
