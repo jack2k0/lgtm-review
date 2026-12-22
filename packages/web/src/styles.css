@@ -125,6 +125,7 @@ summary { cursor: pointer; }
 .error { color: var(--error); font-weight: 600; }
 .repo-summary { overflow-wrap: anywhere; font-size: inherit; font-weight: normal; margin-block: 1em; }
 .empty { color: var(--muted); padding: 24px 0; }
+.empty-next { color: var(--muted); margin: 0 0 1.5em; max-width: 42em; }
 .nowrap { white-space: nowrap; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 

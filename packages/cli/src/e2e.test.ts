@@ -1,10 +1,11 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { Analysis } from "@lgtm/core";
+import { archiveDirFor, projectDirFor } from "@lgtm/core/node";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "../dist/cli.js");
@@ -14,8 +15,8 @@ const PROJECT = "/home/user/project";
 let tmp: string;
 let projects: string;
 
-function run(args: string[], env: Record<string, string> = {}) {
-  return spawnSync("node", [cli, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
+function run(args: string[], env: Record<string, string> = {}, opts: { timeout?: number } = {}) {
+  return spawnSync("node", [cli, ...args], { encoding: "utf8", env: { ...process.env, ...env }, timeout: opts.timeout });
 }
 
 beforeAll(() => {
@@ -414,5 +415,198 @@ describe("built CLI, --export", () => {
     expect(jsonRaw.status).toBe(0);
     expect(jsonRaw.stdout).toContain("hunter2secret");
     expect(() => Analysis.parse(JSON.parse(jsonRaw.stdout))).not.toThrow();
+  });
+});
+
+const LIVE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ARCHIVED_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+function writeMinimalSession(dir: string, id: string, cwd: string) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, `${id}.jsonl`),
+    JSON.stringify({
+      type: "user",
+      uuid: "00000000-0000-4000-8000-000000000001",
+      sessionId: id,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      cwd,
+      gitBranch: "main",
+      version: "2.1.0",
+      message: { role: "user", content: "hello" },
+    }) + "\n",
+  );
+}
+
+describe("built CLI, empty result and missing directory", () => {
+  let work: string;
+  beforeAll(() => {
+    work = mkdtempSync(join(tmp, "first-run-"));
+  });
+
+  const isolated = (name: string) => {
+    const root = mkdtempSync(join(work, `${name}-`));
+    const projectsDir = join(root, "projects");
+    const archiveRoot = join(root, "archive");
+    mkdirSync(projectsDir);
+    return { root, projectsDir, archiveRoot };
+  };
+
+  test("missing directory in server mode exits 1, prints the message and never prints a URL", () => {
+    const { projectsDir, archiveRoot } = isolated("srv-miss");
+    const gone = join(work, "gone-server");
+    const r = run(
+      ["--no-open", "--port", "0", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot],
+      {},
+      { timeout: 5000 },
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    expect(r.stdout).not.toMatch(/http:\/\/127\.0\.0\.1/);
+  });
+
+  test("missing directory in server mode with --llm-url exits 1 with no cache warning and no URL", () => {
+    const { projectsDir, archiveRoot } = isolated("srv-llm");
+    const gone = join(work, "gone-llm");
+    const r = run(
+      [
+        "--no-open",
+        "--port",
+        "0",
+        "--dir",
+        gone,
+        "--projects-dir",
+        projectsDir,
+        "--archive-dir",
+        archiveRoot,
+        "--llm-url",
+        "http://127.0.0.1:9",
+        "--llm-model",
+        "test",
+        "--llm-cache-dir",
+        join(work, "titles"),
+      ],
+      {},
+      { timeout: 5000 },
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    expect(r.stderr).not.toContain("title cache");
+    expect(r.stderr).not.toContain("LLM titles:");
+    expect(r.stdout).not.toMatch(/http:\/\/127\.0\.0\.1/);
+  });
+
+  test("a path below a regular file is a missing directory (ENOTDIR)", () => {
+    const { projectsDir, archiveRoot } = isolated("enotdir");
+    const file = join(work, "not-a-dir");
+    writeFileSync(file, "x");
+    const child = join(file, "child");
+    const list = run(["--list", "--dir", child, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    expect(list.status).toBe(0);
+    expect(list.stderr).toContain(`lgtm-review: directory does not exist: ${child}`);
+    expect(list.stdout).toBe(`No Claude Code sessions found for ${child}\n`);
+    const srv = run(
+      ["--no-open", "--port", "0", "--dir", child, "--projects-dir", projectsDir, "--archive-dir", archiveRoot],
+      {},
+      { timeout: 5000 },
+    );
+    expect(srv.status).toBe(1);
+    expect(srv.stderr).toContain(`lgtm-review: directory does not exist: ${child}`);
+    expect(srv.stdout).not.toMatch(/http:\/\/127\.0\.0\.1/);
+  });
+
+  test("--summary and --export of a missing directory exit 1 with the message", () => {
+    const { projectsDir, archiveRoot } = isolated("modes-miss");
+    const gone = join(work, "gone-modes");
+    const out = join(work, "never-missing.html");
+    const summary = run(["--summary", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    expect(summary.status).toBe(1);
+    expect(summary.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    const exported = run(["--export", "aaaa", "--out", out, "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    expect(exported.status).toBe(1);
+    expect(exported.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  test("--list and --json of a missing directory keep exit 0, valid stdout, and the message on stderr", () => {
+    const { projectsDir, archiveRoot } = isolated("list-miss");
+    const gone = join(work, "gone-list");
+    const list = run(["--list", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot], { NO_COLOR: "1" });
+    expect(list.status).toBe(0);
+    expect(list.stdout).toBe(`No Claude Code sessions found for ${gone}\n`);
+    expect(list.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    const json = run(["--json", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    expect(json.status).toBe(0);
+    expect(json.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
+    const parsed = Analysis.parse(JSON.parse(json.stdout));
+    expect(parsed.sessions).toEqual([]);
+  });
+
+  test("an existing empty directory: --list prints searched path and next step; --json keeps empty stderr", () => {
+    const { projectsDir, archiveRoot } = isolated("empty-dir");
+    const empty = realpathSync(mkdtempSync(join(work, "empty-")));
+    const list = run(["--list", "--dir", empty, "--projects-dir", projectsDir, "--archive-dir", archiveRoot], { NO_COLOR: "1" });
+    expect(list.status).toBe(0);
+    expect(list.stdout).toContain(`No Claude Code sessions found for ${empty}`);
+    expect(list.stdout).toContain(`Searched: ${projectDirFor(empty, projectsDir)}`);
+    expect(list.stdout).toContain("Run Claude Code in this repository, or pass --dir or --projects-dir.");
+    expect(list.stdout).not.toContain("other worktrees");
+    const json = run(["--json", "--dir", empty, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    expect(json.status).toBe(0);
+    expect(json.stderr).not.toContain("lgtm-review:");
+    expect(json.stderr).not.toContain("Searched:");
+    const parsed = Analysis.parse(JSON.parse(json.stdout));
+    expect(parsed.sessions).toEqual([]);
+  });
+
+  test("an empty repository with a second worktree says other worktrees were searched", () => {
+    const { projectsDir, archiveRoot } = isolated("empty-wt");
+    const repo = join(work, "wt-repo");
+    mkdirSync(repo);
+    const repoReal = realpathSync(repo);
+    const git = (...a: string[]) =>
+      execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "init");
+    git("worktree", "add", "-q", join(work, "wt-side"), "-b", "side");
+    const list = run(["--list", "--dir", repoReal, "--projects-dir", projectsDir, "--archive-dir", archiveRoot], { NO_COLOR: "1" });
+    expect(list.status).toBe(0);
+    expect(list.stdout).toContain(`No Claude Code sessions found for ${repoReal}`);
+    expect(list.stdout).toContain(`Searched: ${projectDirFor(repoReal, projectsDir)}`);
+    expect(list.stdout).toContain("The repository's other worktrees were searched too.");
+    expect(list.stdout).toContain("Run Claude Code in this repository, or pass --dir or --projects-dir.");
+  });
+
+  test("a missing directory with a live session still lists and serves", async () => {
+    const { projectsDir, archiveRoot } = isolated("live-gone");
+    const gone = join(work, "gone-live");
+    writeMinimalSession(projectDirFor(gone, projectsDir), LIVE_ID, gone);
+    const list = run(["--list", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot], { NO_COLOR: "1" });
+    expect(list.status).toBe(0);
+    expect(list.stdout).toContain("aaaaaaaa");
+    expect(list.stderr).not.toContain("directory does not exist");
+    const h = await startCli(["--no-open", "--port", "0", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    try {
+      expect(h.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/);
+    } finally {
+      expect(await h.kill()).toBe(0);
+    }
+  });
+
+  test("a missing directory with only an archived session still lists and serves", async () => {
+    const { projectsDir, archiveRoot } = isolated("arch-gone");
+    const gone = join(work, "gone-arch");
+    writeMinimalSession(archiveDirFor(projectDirFor(gone, projectsDir), archiveRoot), ARCHIVED_ID, gone);
+    const list = run(["--list", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot], { NO_COLOR: "1" });
+    expect(list.status).toBe(0);
+    expect(list.stdout).toContain("bbbbbbbb");
+    expect(list.stdout).toContain("(archived)");
+    expect(list.stderr).not.toContain("directory does not exist");
+    const h = await startCli(["--no-open", "--port", "0", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
+    try {
+      expect(h.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/);
+    } finally {
+      expect(await h.kill()).toBe(0);
+    }
   });
 });
