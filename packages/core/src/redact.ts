@@ -1163,6 +1163,403 @@ function isTokenListValue(v: string): boolean {
   return isStrictValue(v) || (v.length >= 8 && hasTokenPrefixAt(v, 0));
 }
 
+/** Last word is pass/password/passwd/passphrase/pwd, optional plural `s` (`DB_PASSWORDS`, `userPassword`, `sshPass`). */
+const PASSWORD_LIKE_KEY = /(?:pass[_-]?(?:word|wd|phrase)|pwd|(?:^|[_.-])pass)s?$/i;
+const CAMEL_PASS_KEY = /[a-z0-9]Pass$/;
+const SHORT_MIXED_LIST = /^[A-Za-z0-9!@#$%^&*+=~]+$/;
+
+interface ListKeyInfo {
+  kind: "secret" | "tokens";
+  passwordLike: boolean;
+  pwdPath: boolean;
+}
+
+function listKeyKind(ident: string): ListKeyInfo | null {
+  const stripped = ident.replace(/^-+/, "");
+  if (isSecretKey(ident)) {
+    return {
+      kind: "secret",
+      passwordLike: PASSWORD_LIKE_KEY.test(stripped) || CAMEL_PASS_KEY.test(stripped),
+      pwdPath: stripped.toLowerCase() === "pwd",
+    };
+  }
+  if (TOKENS_KEY.test(ident)) return { kind: "tokens", passwordLike: false, pwdPath: false };
+  return null;
+}
+
+/** Block `-` items use the item rule without the quoted-word and `pwd` path clauses. */
+const BLOCK_ITEM: ListKeyInfo = { kind: "secret", passwordLike: false, pwdPath: false };
+
+function isShortMixedListValue(v: string): boolean {
+  if (v.length < 4 || !SHORT_MIXED_LIST.test(v)) return false;
+  if (!/[A-Za-z]/.test(v) || !/\d/.test(v)) return false;
+  return !isReference(v) && !PASSWORD_SQL_TYPE.test(v) && !PASSWORD_HASH_NAME.test(v);
+}
+
+function hideListItem(value: string, info: ListKeyInfo, quotedDirect: boolean): boolean {
+  if (value === "" || isPlaceholder(value) || WHOLE_REDACTION_MARKER.test(value)) return false;
+  if (info.pwdPath && /^[.~/]/.test(value)) return false;
+  if (info.kind === "tokens") return isTokenListValue(value);
+  if (quotedDirect && info.passwordLike && value.length >= 3 && !isNonLiteralQuotedSecret(value)) return true;
+  if (isStrictValue(value) || (value.length >= 8 && hasTokenPrefixAt(value, 0))) return true;
+  return isShortMixedListValue(value);
+}
+
+/** The left side of a `[`: a key with optional (also escaped) quotes, `:`, `=` or `:=`, at most one line break. */
+const LIST_HEAD = /(?<![A-Za-z0-9_.-])((?:\\{0,32}["'`])?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1[ \t]{0,3}(?::=|[:=])[ \t]{0,8}(?:(?:\r\n|\n|\r)[ \t]{0,8})?$/;
+const LIST_MARKER = /\[redacted(?::[A-Za-z0-9_-]+)?\]/y;
+/** A run without whitespace, quotes, commas and brackets; `:` and `=` end it, except `=` padding at its end. */
+const LIST_BARE = /(?:[^\s"'`,[\]{}():=\\]+|(?<!\\)\\+(?=[^\s\\"'`,[\]{}():=nrt])|(?<!=)=+(?=[\s"'`,[\]{}()\\]|$))+/y;
+/** Literal `\n`, `\r` and `\t` count as whitespace. */
+const LIST_KEY_NEXT = /(?:[ \t]|\\+[nrt])*[:=]/y;
+const LIST_ITEM_END = /(?:[ \t]|\\+[nrt])*(?=[,\]\r\n#]|\/[/*]|$)/y;
+/** Blanks and whole comments, up to the next thing on a later line. */
+const LIST_SKIP = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n])|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*/y;
+// The same without block comments, for text with no `*/` ahead: an unclosed one would be searched to the end each time.
+const LIST_SKIP_LINE = /(?:\s|(?:#|\/\/)[^\r\n]*(?![^\r\n]))*/y;
+
+function listHead(text: string, bracketAt: number): ListKeyInfo | null {
+  let k = bracketAt;
+  while (k > 0 && bracketAt - k < 20 && /\s/.test(text[k - 1]!)) k--;
+  if (text[k - 1] !== ":" && text[k - 1] !== "=") return null;
+  const m = LIST_HEAD.exec(text.slice(Math.max(0, bracketAt - 256), bracketAt));
+  if (m === null) return null;
+  // `\npasswords:` in a string: the `n` belongs to the escape, not to the key.
+  const escape = m[1] === "" && text[bracketAt - m[0].length - 1] === "\\" && /^[nrt]/.test(m[2]!);
+  return listKeyKind(escape ? m[2]!.slice(1) : m[2]!);
+}
+
+/** A quoted run whose quote carries `depth` backslashes; it closes at the same depth, on the same line. */
+function listQuoteRun(text: string, from: number, quote: string, depth: number): { end: number; next: number; closed: boolean } {
+  let j = from;
+  for (; j < text.length && text[j] !== "\n" && text[j] !== "\r"; j++) {
+    if (text[j] !== quote) continue;
+    let b = 0;
+    while (j - b > from && text[j - 1 - b] === "\\") b++;
+    if (b % (2 * depth + 2) === depth) return { end: j - depth, next: j + 1, closed: true };
+    // A quote of an enclosing level ends the run.
+    if (b < depth) {
+      j -= b;
+      break;
+    }
+  }
+  let end = j;
+  while (end > from && text[end - 1] === "\\") end--;
+  return { end, next: j, closed: false };
+}
+
+type Span = [start: number, end: number];
+
+/** A bare member access names a value (`process.env.API_KEY_1`), as for a scalar. */
+function isListReference(v: string): boolean {
+  return /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+$/.test(v) && !v.split(".").some(isRandomSegment);
+}
+
+/** `${NAME}` is one token. */
+const LIST_VARIABLE = /\$\{[A-Za-z_][\w.]*\}/y;
+/** The text before the quote of a subscript: `os.environ["`, `row["`. */
+const LIST_SUBSCRIPT = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\[$/;
+
+/** The block-list items under a secret key, read as `redactNextLine` reads them; only what the item rule accepts. */
+function blockItemSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  const head = /(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1[ \t]*[:=][ \t]*(?:(""|'')[ \t]*)?(?=\r?\n)/g;
+  let m: RegExpExecArray | null;
+  while ((m = head.exec(text)) !== null) {
+    const ident = m[2]!;
+    const isSec = isSecretKey(ident);
+    const tokensKey = !isSec && !/authorization$/i.test(ident) && TOKENS_KEY.test(ident) && /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, m.index - 80), m.index));
+    if (!(isSec || tokensKey) || (m[3] !== undefined && !isSec)) continue;
+    let pos = text.indexOf("\n", m.index + m[0].length) + 1;
+    let indent = -1;
+    while (pos > 0 && pos < text.length) {
+      let end = pos;
+      while (end < text.length && text[end] !== "\r" && text[end] !== "\n") end++;
+      const line = text.slice(pos, end);
+      if (indent < 0) {
+        if (!LIST_LINE.test(line)) break;
+        indent = indentCols(line);
+      } else if (!(LIST_LINE.test(line) || GLUED_ITEM.test(line)) || indentCols(line) < indent) break;
+      // An item that is itself a key with an empty value is left to the next head.
+      if (/[:=][ \t]*(?:""|'')?[ \t]*$/.test(line) && LIST_LINE.test(line)) {
+        head.lastIndex = pos;
+        break;
+      }
+      head.lastIndex = end;
+      // No item matches a line with U+2028 or U+2029; testing one would take quadratic time.
+      const item = /[\u2028\u2029]/.test(line) ? null : /^([ \t]*[-*][ \t]+|[ \t]*-)(\S+)([ \t]*(?:#.*)?)$/.exec(line);
+      if (item !== null) {
+        const [, prefix, word] = item as unknown as [string, string, string];
+        const quoted = word.length >= 2 && (word[0] === '"' || word[0] === "'") && word[word.length - 1] === word[0];
+        const value = quoted ? word.slice(1, -1) : word;
+        const glued = !/[ \t]$/.test(prefix);
+        const hidden = tokensKey ? isTokenListValue(value) : hideListItem(value, BLOCK_ITEM, false) && (quoted || !isListReference(value));
+        if (hidden && (!glued || (!quoted && !word.startsWith("-")))) {
+          const start = pos + prefix.length + (quoted ? 1 : 0);
+          spans.push([start, start + value.length]);
+        }
+      }
+      pos = text[end] === "\r" ? end + 1 : end;
+      if (text[pos] !== "\n") break;
+      pos++;
+    }
+  }
+  return spans;
+}
+
+/**
+ * Flow lists and JSON arrays after a secret or `tokens` key, as a token scan that parses no language: every token
+ * between the head and the end of its list is tested. One forward loop; only values are reported.
+ */
+function flowItemSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  const stack: ListKeyInfo[] = [];
+  let i = 0;
+  // Quoted text being entered: where it closes, the length of its closer and the list depth outside it.
+  let limit = -1;
+  let closer = 0;
+  let base = 0;
+  // The comment being read: where it closes, the list depth and the `direct` state before it.
+  let comment: "" | "line" | "block" = "";
+  let commentEnd = Infinity;
+  let commentBase = 0;
+  let saved = false;
+  let nextClose = -1;
+  /** The token before is `[`, `,`, a tag or an anchor. */
+  let direct = false;
+  let ternary = false;
+  /** The last character of the current line outside comments. */
+  let tail = "";
+  /** Where the last literal `\n`, `\r` or `\t` ended: a token may start there. */
+  let escapeEnd = -1;
+  // The last skip over blanks and comments: a line break inside it ends at the same place, so it is not read again.
+  let skipFrom = 0;
+  let skipTo = 0;
+  const lastClose = text.lastIndexOf("*/");
+  /** Flattened text: a line comment has no end there, so a `]` in it closes the list. */
+  const oneLine = !/[\r\n]/.test(text);
+  const goesOn = (nl: number): boolean => {
+    if (nl < skipFrom || nl >= skipTo) {
+      const skip = nl < lastClose ? LIST_SKIP : LIST_SKIP_LINE;
+      at(skip, nl);
+      skipFrom = nl;
+      skipTo = skip.lastIndex;
+    }
+    return skipTo < text.length && "])},".includes(text[skipTo]!);
+  };
+  const at = (re: RegExp, pos: number): boolean => {
+    re.lastIndex = pos;
+    return re.test(text);
+  };
+  const endComment = (): void => {
+    stack.length = Math.min(stack.length, commentBase);
+    comment = "";
+    commentEnd = Infinity;
+    direct = saved;
+  };
+  const check = (start: number, end: number, after: number, quoted: boolean): void => {
+    if (!ternary && at(LIST_KEY_NEXT, after)) return;
+    const value = text.slice(start, end);
+    if (!quoted && isListReference(value)) return;
+    if (hideListItem(value, stack[stack.length - 1]!, quoted && direct && at(LIST_ITEM_END, after))) spans.push([start, end]);
+  };
+
+  while (i < text.length) {
+    if (stack.length === 0) {
+      i = text.indexOf("[", i);
+      if (i < 0) break;
+      limit = -1;
+      comment = "";
+      commentEnd = Infinity;
+    }
+    if (limit >= 0 && i >= limit) {
+      stack.length = Math.min(stack.length, base);
+      i = limit + closer;
+      limit = -1;
+      direct = false;
+      continue;
+    }
+    if (i >= commentEnd) {
+      i = commentEnd + 2;
+      endComment();
+      continue;
+    }
+    const c = text[i]!;
+    if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) {
+      // Entered quoted text never crosses a line: `limit` was handled above.
+      if (comment === "line") endComment();
+      if (comment === "" && tail !== "" && !",[{(:=+|".includes(tail) && !goesOn(i)) stack.length = 0;
+      tail = "";
+      i++;
+      continue;
+    }
+    if (/\s/.test(c)) {
+      i++;
+      continue;
+    }
+    let slashes = 0;
+    while (text[i + slashes] === "\\") slashes++;
+    const next = text[i + slashes]!;
+    if (slashes > 0 && (next === "n" || next === "r" || next === "t")) {
+      if (comment === "line") endComment();
+      i += slashes + 1;
+      escapeEnd = i;
+      continue;
+    }
+    const tokenStart = i === 0 || i === escapeEnd || /[\s[({,:=+>!]/.test(text[i - 1]!);
+    if (comment === "" && limit < 0 && (i === 0 || i === escapeEnd || /[\s[,]/.test(text[i - 1]!))) {
+      const slash = c === "/" ? text[i + 1] : "";
+      // Cached, so the search stays linear; "no closer" becomes a position past the text.
+      if (slash === "*" && nextClose < i + 2) nextClose = text.indexOf("*/", i + 2) >>> 0;
+      if ((c === "#" && (i === 0 || i === escapeEnd || /\s/.test(text[i - 1]!))) || slash === "/" || (slash === "*" && nextClose < text.length)) {
+        comment = slash === "*" ? "block" : "line";
+        commentEnd = slash === "*" ? nextClose : Infinity;
+        commentBase = stack.length;
+        saved = direct;
+        // `#` may start a value, so it stays part of the first token.
+        if (c !== "#") {
+          i += 2;
+          continue;
+        }
+      }
+    }
+    let end = i + 1;
+    if (at(LIST_MARKER, i)) {
+      end = LIST_MARKER.lastIndex;
+      direct = false;
+    } else if (c === "$" && at(LIST_VARIABLE, i)) {
+      end = LIST_VARIABLE.lastIndex;
+      direct = false;
+    } else if (c === "[") {
+      const info = listHead(text, i) ?? stack[stack.length - 1];
+      if (info) stack.push(info);
+      direct = true;
+    } else if (c === "]") {
+      // A bracket inside quoted text or a comment does not close a list opened outside it.
+      if (stack.length > (limit >= 0 ? base : comment && !(oneLine && comment === "line") ? commentBase : 0)) stack.pop();
+      direct = false;
+    } else if ("{}(),".includes(c)) {
+      direct = c === ",";
+    } else if (tokenStart && slashes < 32 && (next === '"' || next === "'" || next === "`")) {
+      const start = i + slashes + 1;
+      const run = listQuoteRun(text, start, next, slashes);
+      const value = text.slice(start, run.end);
+      const info = stack[stack.length - 1]!;
+      // A value with brackets is one token only as a direct password item (`"aB3(dE5)fG7"`).
+      const whole =
+        run.next <= Math.min(limit >= 0 ? limit : Infinity, commentEnd) &&
+        !/\s|\\[nrt]/.test(value) &&
+        (!/[[\](){}]/.test(value) || (direct && info.passwordLike && at(LIST_ITEM_END, run.next) && hideListItem(value, info, true)));
+      if (whole) {
+        // `os.environ["KEY1"]` names the value.
+        if (!(text[run.next] === "]" && LIST_SUBSCRIPT.test(text.slice(Math.max(0, i - 100), i)))) check(start, run.end, run.next, true);
+        end = run.next;
+      } else {
+        if (limit < 0) {
+          limit = run.end;
+          closer = run.closed ? run.next - run.end : 0;
+          base = stack.length;
+        }
+        end = start;
+      }
+      direct = false;
+    } else if (at(LIST_BARE, i)) {
+      end = Math.min(LIST_BARE.lastIndex, commentEnd);
+      // A YAML tag or anchor before a value keeps that value a direct item.
+      if ((c === "!" || c === "&") && !at(LIST_ITEM_END, end)) direct = true;
+      else {
+        check(i, end, end, false);
+        direct = false;
+      }
+    } else {
+      end = i + Math.max(slashes, 1);
+      direct = false;
+    }
+    ternary = text[end - 1] === "?";
+    if (comment === "") tail = text[end - 1]!;
+    i = end;
+  }
+  return spans;
+}
+
+/** What either list reader reports, in order and without overlaps. */
+function listSpans(lines: string): Span[] {
+  let end = 0;
+  return [...blockItemSpans(lines), ...flowItemSpans(lines)]
+    .sort((a, b) => a[0] - b[0])
+    .filter(([from, to]) => from >= end && (end = to) > 0);
+}
+
+/** Replaces the spans, which are in order and do not overlap. */
+function hideSpans(text: string, spans: Span[], st: State): string {
+  let out = "";
+  let from = 0;
+  for (const [start, end] of spans) {
+    out += text.slice(from, start) + ph("secret");
+    from = end;
+    st.count++;
+  }
+  return out + text.slice(from);
+}
+
+const MAX_UNALIGNED = 100;
+
+/**
+ * Flattening loses the line structure the readers need, so their spans in `lines` are carried by position into `flat`,
+ * which is `collapseWs(lines)` after the rules: first through the collapse, then by aligning the literal pieces between
+ * the markers of `flat` from left to right. A piece that does not align stays as the rules left it.
+ */
+function carriedSpans(lines: string, flat: string): Span[] {
+  const spans = listSpans(lines);
+  if (spans.length === 0) return [];
+  const collapsed = collapseWs(lines);
+  const gaps = lines.matchAll(/\s+/g);
+  let gap = gaps.next();
+  let removed = 0;
+  const moved = spans.map(([start, end]): Span => {
+    for (; !gap.done && gap.value.index < start; gap = gaps.next()) removed += gap.value[0].length - (gap.value.index === 0 ? 0 : 1);
+    return [start - removed, end - removed];
+  });
+
+  const out: Span[] = [];
+  const marker = new RegExp(LIST_MARKER.source, "g");
+  let pieceAt = 0;
+  let cursor = 0;
+  let first = 0;
+  // Each failed search reads to the end of the text, so their number is bounded.
+  for (let unaligned = 0; pieceAt <= flat.length && unaligned < MAX_UNALIGNED; ) {
+    const found = marker.exec(flat);
+    const piece = flat.slice(pieceAt, found?.index ?? flat.length);
+    const tail = collapsed.length - piece.length;
+    const at = found === null && tail >= cursor && collapsed.endsWith(piece) ? tail : collapsed.indexOf(piece, cursor);
+    if (piece !== "" && at >= 0) {
+      cursor = at + piece.length;
+      while (first < moved.length && moved[first]![1] <= at) first++;
+      for (let k = first; k < moved.length && moved[k]![0] < cursor; k++) {
+        out.push([pieceAt + Math.max(moved[k]![0], at) - at, pieceAt + Math.min(moved[k]![1], cursor) - at]);
+      }
+    } else if (piece !== "") unaligned++;
+    if (found === null) break;
+    pieceAt = marker.lastIndex;
+  }
+  return out;
+}
+
+/**
+ * The list readers on finished text, so that they cannot take context away from a rule. When they change something,
+ * `entry` (rules, then this step) runs on the result, until nothing changes; both only add redactions.
+ * `done.broken` is the text with line breaks that `done.text` was flattened from.
+ */
+function redactFinishedLists(done: RedactResult & { broken?: string | undefined }, opts: RedactOptions, entry: (text: string, opts: RedactOptions) => RedactResult): RedactResult {
+  const st: State = { count: 0 };
+  let text = done.broken === undefined ? done.text : hideSpans(done.text, carriedSpans(done.broken, done.text), st);
+  // `redactKeepBreaks` reads every line break as one, as its flattening does; the replacement is as long.
+  text = hideSpans(text, listSpans(entry === redact ? text : normalizeBreaks(text)), st);
+  if (text === done.text) return { text, count: done.count };
+  const again = entry(text, opts);
+  return { text: again.text, count: done.count + st.count + again.count };
+}
+
 function redactNextLine(text: string, st: State): string {
   // Every eligible line ends in its separator or a closing empty quote, plus optional horizontal whitespace.
   if (!text.includes("\n") || !/[:="'][ \t]*\r?\n/.test(text)) return text;
@@ -2195,6 +2592,11 @@ function redactedValues(before: string, after: string): string[] {
 }
 
 export function redact(input: string, opts: RedactOptions = {}): RedactResult {
+  return redactFinishedLists(redactRules(input, opts), opts, redact);
+}
+
+/** Every rule except the list scan. Exported for the differential test. */
+export function redactRules(input: string, opts: RedactOptions = {}): RedactResult {
   if (!input.includes("\x1b")) return redactCore(input, opts);
   // Terminal escape sequences are removed first: their residue (`[31m`, `]8;;url`) would break the word-boundary
   // lookbehind of the token rules, and a CSI in the middle of a token would split it.
@@ -2262,13 +2664,14 @@ function collapseWs(s: string): string {
 export function redactThenFlat(input: string, opts: RedactOptions = {}): RedactResult {
   let count = 0;
   let text = input;
+  let broken: string | undefined;
   if (HAS_BREAK.test(input)) {
-    const first = redact(normalizeBreaks(input), opts);
+    const first = redactRules(normalizeBreaks(input), opts);
     count += first.count;
-    text = first.text;
+    text = broken = first.text;
   }
-  const second = redact(collapseWs(text), opts);
-  return { text: second.text, count: count + second.count };
+  const second = redactRules(collapseWs(text), opts);
+  return redactFinishedLists({ text: second.text, count: count + second.count, broken }, opts, redactThenFlat);
 }
 
 /** Flattened text for a later cut. Both passes when the input has a line break; otherwise collapse only. */
@@ -2283,14 +2686,14 @@ export function flatRedacted(input: string, opts: RedactOptions = {}): string {
  * `"password":\n"V"` still redacts.
  */
 export function redactKeepBreaks(input: string, opts: RedactOptions = {}): RedactResult {
-  const kept = redact(input, opts);
-  if (!HAS_BREAK.test(input)) return kept;
+  const kept = redactRules(input, opts);
+  if (!HAS_BREAK.test(input)) return redactFinishedLists(kept, opts, redactKeepBreaks);
   // Pass 1 is `kept` (or its line-break-normalised twin); only pass 2 (flat) is new work.
   const normalized = normalizeBreaks(input);
-  const first = normalized === input ? kept : redact(normalized, opts);
-  const second = redact(collapseWs(first.text), opts);
+  const first = normalized === input ? kept : redactRules(normalized, opts);
+  const second = redactRules(collapseWs(first.text), opts);
   const total = first.count + second.count;
-  return total > kept.count ? { text: second.text, count: total } : kept;
+  return redactFinishedLists(total > kept.count ? { text: second.text, count: total, broken: first.text } : kept, opts, redactKeepBreaks);
 }
 
 /** Escaping is removed one level at a time; a level whose redaction finds nothing still drives the next level. */

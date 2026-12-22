@@ -237,7 +237,7 @@ What is redacted:
 
 - PEM blocks (private keys, certificates) and vendor token formats (for example GitHub, AWS, Slack, JWT).
 - `Authorization` / `Cookie` style headers, credentials in URLs, and cookies.
-- `key=value` / `key: value` assignments with secret-like names (`password`, `token`, `secret`, `api_key`, ...), `--password <value>` style flags, and every value in `.env*` files.
+- `key=value` / `key: value` assignments with secret-like names (`password`, `token`, `secret`, `api_key`, ...), YAML/JSON lists under those keys (block items, flow lists and arrays), `--password <value>` style flags, and every value in `.env*` files.
 - Tool password flags (`docker login -p`, `redis-cli -a`, `mysql -p<value>`, `sshpass -p`), `.netrc` entries (`machine h login u password <value>`), the text of XML elements whose name ends in a secret word (`<password>`, `<dbPassword>`, `<apiKey>`; not `<passwordPolicy>`), `=>` assignments (`'password' => '...'`, `:token => "..."`), and the literal default of a secret-named variable (`process.env.API_TOKEN || "..."`, `os.environ.get("X", "...")`, `getenv("X", "...")`).
 - Also: `ldapsearch -w <value>` (and the other `ldap*` tools, `ldappasswd -s/-a`), `htpasswd -b` passwords, `.pgpass` lines (`host:port:db:user:password`), Docker config `"auth": "<base64 user:password>"`, `dckr_pat_` tokens, `SSHPASS=`, `?key=` / `&key=` URL parameters, and the lines of a YAML block scalar (`|`, `>`, `|-`, ...) under a secret-named key (a long block is redacted to its end; blank lines stay). Display layers strip indents, so when the first content line is not indented under the key the block is read leniently: redaction runs on until a blank line, a `key:` line, a list item, a comment, a code fence, `---`, `...` or a line that is only `}` or `]`.
 - Control characters are removed from the text listing (`--list` output) before redaction; `--raw` keeps the raw text.
@@ -249,6 +249,7 @@ What is redacted:
 Known gaps (these can stay in the file):
 
 - A secret shorter than 3 characters (4 for a `key: value` with a plain word), and capital-only values (below).
+- Unquoted letters-only words in a list, typed declarations and subscript keys (`const passwords: string[] = [...]`, `config["passwords"] = [...]`), quoted phrases with spaces, letters-only words in a YAML block list, secrets written in prose (`the password is hunter2`), and items of a YAML block list after a comment or blank line.
 - A high-entropy string shorter than 40 characters with neither a context word nor a known prefix.
 - Passwords made only of capital letters and `_`.
 - A `.pgpass` line whose password has spaces, only lower-case letters and no digit (it cannot be told apart from an ordinary `host:port:db:user:message` log line), and a `.pgpass` line that does not start the line.

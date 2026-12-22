@@ -371,4 +371,58 @@ describe("redact: performance (1 MB adversarial inputs)", () => {
     const [ms] = bestTimes([() => void redact(text)]);
     expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
   });
+
+  test("1 MB flow list under a password key", { timeout: 60_000 }, () => {
+    const item = '"a1b2",';
+    const text = ("password: [" + item.repeat(Math.ceil(MB / item.length)) + "]").slice(0, MB);
+    expect(text.length).toBe(MB);
+    let r!: ReturnType<typeof redact>;
+    const [ms] = bestTimes([() => void (r = redact(text))]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+    expect(r.text).not.toContain("a1b2");
+    expect(redact(r.text).text).toBe(r.text);
+  });
+
+  test("1 MB unclosed password: [ heads", { timeout: 60_000 }, () => {
+    const unit = "password: [";
+    const text = unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
+    expect(text.length).toBe(MB);
+    const [ms] = bestTimes([() => void redact(text)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(500);
+  });
+
+  test("100,000 nested list and object levels do not throw", { timeout: 60_000 }, () => {
+    const nestedList = "password: [" + "[".repeat(100_000);
+    const nestedObj = "secrets: [" + '{"a":'.repeat(100_000);
+    expect(() => redact(nestedList)).not.toThrow();
+    expect(() => redact(nestedObj)).not.toThrow();
+    const [ms] = bestTimes([() => void redact(nestedList), () => void redact(nestedObj)]);
+    expect(ms, `${ms!.toFixed(0)} ms`).toBeLessThan(2_000);
+  });
+});
+
+describe("redact: comment markers on one line before U+2028 (redact-short-list)", () => {
+  test.each([" #", " //"])("1 MB of %j stays linear", { timeout: 60_000 }, (unit) => {
+    const text = "passwords: [" + unit.repeat(Math.ceil((1 << 20) / unit.length)) + "\u2028x\ny";
+    const start = performance.now();
+    redact(text);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+});
+
+describe("redact: list readers stay linear (redact-short-list)", () => {
+  const rows: [string, typeof redact, string][] = [
+    ["literal \\n after a block list", redactThenFlat, "passwords:\n- hunter2\n" + "\\n".repeat(1 << 18)],
+    ["# heads on comment lines", redact, "passwords: [x\n" + "# passwords: [x\n".repeat(1 << 14)],
+    ["// heads on comment lines", redact, "passwords: [x\n" + "// passwords: [x\n".repeat(1 << 14)],
+    ["/* */ heads on comment lines", redact, "passwords: [x\n" + "/* passwords: [x */\n".repeat(1 << 14)],
+    ["unclosed /* heads", redact, "/* passwords: [x\n".repeat(1 << 14)],
+    ["/* heads with one close at the end", redact, "/* passwords: [x\n".repeat(1 << 14) + "*/"],
+  ];
+
+  test.each(rows)("%s", { timeout: 120_000 }, (_name, entry, text) => {
+    const start = performance.now();
+    entry(text);
+    expect(performance.now() - start).toBeLessThan(1_500);
+  });
 });

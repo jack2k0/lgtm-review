@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { isEnvFilePath, redact } from "./redact.js";
+import { redactRules } from "./redact.js";
 import { cutForDisplay, cutPath, trimPartialSecret } from "./redact.js";
 import { redactThenFlat } from "./redact.js";
 import { redactKeepBreaks } from "./redact.js";
@@ -2080,5 +2081,452 @@ describe("redact: bare key and named key with the value on the next line (redact
     expect(once.text).toBe(input);
     expect(once.count).toBe(0);
     expect(redact(once.text).text).toBe(once.text);
+  });
+});
+
+/** `redact`, checked against the other two entry points: the same text, flattened by `redactThenFlat`. */
+function everyEntryPoint(input: string): ReturnType<typeof redact> {
+  const result = redact(input);
+  expect(redactThenFlat(input).text, `redactThenFlat ${input}`).toBe(result.text.replace(/\s+/g, " ").trim());
+  expect(redactKeepBreaks(input).text, `redactKeepBreaks ${input}`).toBe(result.text);
+  return result;
+}
+
+describe("short values in lists under a secret key (redact-short-list)", () => {
+  const H = "[redacted:secret]";
+  const redact = everyEntryPoint;
+  const values = ["hunter2", "s3cr3t", "abc123", "Tr0ub4d", "password123X"] as const;
+  const keys = ["password", "passwords", "secrets", "api_keys"] as const;
+
+  const shapes: { name: string; input: (k: string, v: string) => string; want: (k: string) => string }[] = [
+    { name: "block plain", input: (k, v) => `${k}:\n- ${v}`, want: (k) => `${k}:\n- ${H}` },
+    { name: "block quoted", input: (k, v) => `${k}:\n- "${v}"`, want: (k) => `${k}:\n- "${H}"` },
+    { name: "block comment", input: (k, v) => `${k}:\n- ${v} # note`, want: (k) => `${k}:\n- ${H} # note` },
+    { name: "block CRLF", input: (k, v) => `${k}:\r\n- ${v}`, want: (k) => `${k}:\r\n- ${H}` },
+    { name: "flow list", input: (k, v) => `${k}: [${v}]`, want: (k) => `${k}: [${H}]` },
+    { name: "flow quoted", input: (k, v) => `${k}: ["${v}"]`, want: (k) => `${k}: ["${H}"]` },
+    { name: "JSON one-line", input: (k, v) => `"${k}": ["${v}"]`, want: (k) => `"${k}": ["${H}"]` },
+    { name: "JSON multi-line", input: (k, v) => `"${k}": [\n  "${v}"\n]`, want: (k) => `"${k}": [\n  "${H}"\n]` },
+    { name: "escaped JSON", input: (k, v) => `{\\"${k}\\": [\\"${v}\\"]}`, want: (k) => `{\\"${k}\\": [\\"${H}\\"]}` },
+    { name: "truncated list", input: (k, v) => `${k}: [${v}, s3cr3t`, want: (k) => `${k}: [${H}, ${H}` },
+    { name: "cut quoted item", input: (k, v) => `${k}: ["${v}", "s3cr3t`, want: (k) => `${k}: ["${H}", "${H}` },
+  ];
+
+  const rows: [string, string, string][] = [];
+  for (const key of keys) {
+    for (const value of values) {
+      for (const shape of shapes) {
+        rows.push([`${key} ${value} ${shape.name}`, shape.input(key, value), shape.want(key)]);
+      }
+    }
+  }
+
+  test.each(rows)("%s", (_name, input, expected) => {
+    const once = redact(input);
+    expect(once.text).toBe(expected);
+    expect(once.text).not.toContain("hunter2");
+    expect(once.text).not.toContain("s3cr3t");
+    expect(once.text).not.toContain("abc123");
+    expect(once.text).not.toContain("Tr0ub4d");
+    expect(once.text).not.toContain("password123X");
+    expect(once.count).toBeGreaterThan(0);
+    expect(redact(once.text).text).toBe(once.text);
+    expect(redact(once.text).count).toBe(0);
+    expect(once.text.split("\n").length).toBe(input.split("\n").length);
+  });
+
+  test('"passwords": ["swordfish"] hides the quoted letters-only item', () => {
+    const input = `"passwords": ["swordfish"]`;
+    const once = redact(input);
+    expect(once.text).toBe(`"passwords": ["${H}"]`);
+    expect(redact(once.text).count).toBe(0);
+  });
+
+  test("a secret list inside an object item is found", () => {
+    const input = `{"secrets": [{"passwords": ["hunter2"]}]}`;
+    const once = redact(input);
+    expect(once.text).toBe(`{"secrets": [{"passwords": ["${H}"]}]}`);
+    expect(once.text).not.toContain("hunter2");
+  });
+
+  test("an unclosed list ends before a later ordinary line", () => {
+    const input = "passwords: [hunter2\nmode: safe";
+    const once = redact(input);
+    expect(once.text).toBe(`passwords: [${H}\nmode: safe`);
+    expect(once.text).toContain("mode: safe");
+  });
+
+  test("an unclosed tokens list does not hide a later passwords list", () => {
+    const input = `tokens: [12\npasswords: ["hunter2"]`;
+    const once = redact(input);
+    expect(once.text).toBe(`tokens: [12\npasswords: ["${H}"]`);
+  });
+
+  test("text after the list is still scanned", () => {
+    const input = "passwords: [hunter2], token: abc123def";
+    const once = redact(input);
+    expect(once.text).toBe(`passwords: [${H}], token: ${H}`);
+    expect(once.text).not.toContain("hunter2");
+    expect(once.text).not.toContain("abc123def");
+  });
+
+  const readable: [string, string][] = [
+    ["tokens flow numbers", "tokens: [12, 40]"],
+    ["keys flow", "keys: [name, id]"],
+    ["keys JSON", `"keys": ["name", "id"]`],
+    ["secrets inherit", "secrets: [inherit]"],
+    ["secrets env names", `secrets: ["DB_PASSWORD", "API_KEY"]`],
+    ["empty passwords", "passwords: []"],
+    ["password SQL types", "password: [string, string]"],
+    ["secrets github action", "secrets: [${{ secrets.X }}" + "]"],
+    ["max_tokens numbers", "max_tokens: [1024, 2048]"],
+    ["tokens block numbers", "tokens:\n  - 12"],
+    ["keys block", "keys:\n  - name"],
+    ["password marker", "password: [redacted:secret]"],
+    ["nested token marker", "passwords: [[redacted:github-token]]"],
+    ["comprehension", "password = [x for x in items]"],
+    ["unquoted letters-only JSON", 'password:\r\n      [one, two]'],
+    ["block letters-only", "password:\n- Important"],
+    ["block gpt model", "password:\n- gpt-4o-mini"],
+    ["block path", "password:\n- config/db1.yml"],
+  ];
+
+  test.each(readable)("readable: %s", (_name, input) => {
+    const once = redact(input);
+    expect(once.text).toBe(input);
+    expect(once.count).toBe(0);
+  });
+
+  const pwdBlockInputs = [
+    "pwd:\n- .Xk29fLqP8aZ",
+    "pwd:\n- /Xk29fLqP8aZ",
+    "pwd:\n- ~Xk29fLqP8aZ",
+    'pwd:\n- ".Xk29fLqP8aZ"',
+    "pwd:\n- '/Xk29fLqP8aZ'",
+    'pwd:\n- "~Xk29fLqP8aZ"',
+    "PWD:\n- .Xk29fLqP8aZ",
+    "PWD:\n- /Xk29fLqP8aZ",
+    "PWD:\n- ~Xk29fLqP8aZ",
+    'PWD:\n- ".Xk29fLqP8aZ"',
+    "PWD:\n- '/Xk29fLqP8aZ'",
+    'PWD:\n- "~Xk29fLqP8aZ"',
+  ];
+
+  test.each(pwdBlockInputs)("pwd block item stays hidden: %s", (input) => {
+    const once = redact(input);
+    expect(once.text).not.toContain("Xk29fLqP8aZ");
+    expect(once.text).toContain(H);
+    expect(once.count).toBeGreaterThan(0);
+    expect(redact(once.text).count).toBe(0);
+  });
+
+  test("a non-plain item does not hide later secrets", () => {
+    const rows: [string, string][] = [
+      ["passwords: [foo bar, \"hunter2\"]", `passwords: [foo bar, "${H}"]`],
+      ["passwords: [\"swordfish\", my value, \"hunter2\"]", `passwords: ["${H}", my value, "${H}"]`],
+      ["passwords: [\"hunter2\" + x, \"s3cr3t\"]", `passwords: ["${H}" + x, "${H}"]`],
+      ["passwords: [!!str hunter2, s3cr3t]", `passwords: [!!str ${H}, ${H}]`],
+      ["passwords: [&a hunter2, *a, s3cr3t]", `passwords: [&a ${H}, *a, ${H}]`],
+      ["secrets: [${{ secrets.X }}, hunter2]", `secrets: [\${{ secrets.X }}, ${H}]`],
+    ];
+    for (const [input, want] of rows) {
+      const once = redact(input);
+      expect(once.text, input).toBe(want);
+      expect(once.text).not.toContain("hunter2");
+      expect(once.text).not.toContain("s3cr3t");
+      expect(once.text).not.toContain("swordfish");
+    }
+  });
+
+  test("line comments in a multi-line array do not hide later secrets", () => {
+    const first = "passwords: [\n  // staging\n  \"hunter2\"\n]";
+    const after = "passwords: [\n  \"hunter2\",\n  // staging\n  \"s3cr3t\"\n]";
+    const block = "passwords: [\n  /* staging */\n  \"hunter2\",\n  /* later */ \"s3cr3t\"\n]";
+    const js = "const passwords = [\n  // staging\n  \"h7pQ2s\",\n  // staging\n  \"u6wN4t\"\n]";
+    expect(redact(first).text).toBe(`passwords: [\n  // staging\n  "${H}"\n]`);
+    expect(redact(after).text).toBe(`passwords: [\n  "${H}",\n  // staging\n  "${H}"\n]`);
+    expect(redact(block).text).toBe(`passwords: [\n  /* staging */\n  "${H}",\n  /* later */ "${H}"\n]`);
+    expect(redact(js).text).toBe(`const passwords = [\n  // staging\n  "${H}",\n  // staging\n  "${H}"\n]`);
+  });
+
+  test("a secret list inside a skipped string or expression is found", () => {
+    const rows: [string, string][] = [
+      [
+        `{"secrets":[{"body": "{\\"passwords\\": [\\"hunter2\\"]}"}]}`,
+        `{"secrets":[{"body": "{\\"passwords\\": [\\"${H}\\"]}"}]}`,
+      ],
+      ["secrets: ['passwords: [hunter2]']", `secrets: ['passwords: [${H}]']`],
+      ["tokens = [f(passwords=[\"hunter2\"])]", `tokens = [f(passwords=["${H}"])]`],
+      ["secrets: [{x: fn({passwords: [\"hunter2\"]})}]", `secrets: [{x: fn({passwords: ["${H}"]})}]`],
+    ];
+    for (const [input, want] of rows) {
+      const once = redact(input);
+      expect(once.text, input).toBe(want);
+      expect(once.text).not.toContain("hunter2");
+    }
+  });
+
+  test("round 2 inputs", () => {
+    const rows: [string, string][] = [
+      ['secrets: [/*.pem]\npasswords: ["hunter2"]', `secrets: [/*.pem]\npasswords: ["${H}"]`],
+      ['passwords: [!!str "hunter2", &a "s3cr3t"]', `passwords: [!!str "${H}", &a "${H}"]`],
+      [
+        'secrets: [\n  {\n    "name": "x"\n  },\n  "hunter2"\n]',
+        `secrets: [\n  {\n    "name": "x"\n  },\n  "${H}"\n]`,
+      ],
+      [
+        'passwords: [\n  foo(\n    1\n  ),\n  "hunter2"\n]',
+        `passwords: [\n  foo(\n    1\n  ),\n  "${H}"\n]`,
+      ],
+      ['secrets: ["use tokens: [12", "hunter2"]', `secrets: ["use tokens: [12", "${H}"]`],
+      [
+        'passwords: [\n  // passwords: ["swordfish"]\n  "hunter2"\n]',
+        `passwords: [\n  // passwords: ["${H}"]\n  "${H}"\n]`,
+      ],
+      ["passwords: [don't use, hunter2]", `passwords: [don't use, ${H}]`],
+      ['"db_password": ["swordfish"]', `"db_password": ["${H}"]`],
+      ['"userPassword": ["swordfish"]', `"userPassword": ["${H}"]`],
+      ['DB_PASSWORDS: ["swordfish"]', `DB_PASSWORDS: ["${H}"]`],
+    ];
+    for (const [input, want] of rows) {
+      const once = redact(input);
+      expect(once.text, input).toBe(want);
+      expect(once.text.split("\n").length).toBe(input.split("\n").length);
+      expect(redact(once.text).count).toBe(0);
+    }
+  });
+
+  test("fat-arrow list items that main hides stay hidden", () => {
+    const rows: { input: string; hidden: string[]; keep: string[] }[] = [
+      { input: "passwords = ['db_password' => 'swordfish']", hidden: ["swordfish"], keep: ["db_password"] },
+      { input: 'passwords = ["db_password" => "swordfish"]', hidden: ["swordfish"], keep: ["db_password"] },
+      {
+        input: "passwords = [\n  'db_password' => 'swordfish'\n]",
+        hidden: ["swordfish"],
+        keep: ["db_password"],
+      },
+      { input: "secrets = ['password1' => 'swordfish']", hidden: ["swordfish"], keep: ["password1"] },
+      { input: 'secrets = ["password1" => "swordfish"]', hidden: ["swordfish"], keep: ["password1"] },
+      {
+        input: "secrets = [\n  'password1' => 'swordfish'\n]",
+        hidden: ["swordfish"],
+        keep: ["password1"],
+      },
+    ];
+    const lists = ["passwords", "secrets"] as const;
+    const keys = ["db_password", "password1", "user_password", "api_secret"] as const;
+    const vals = ["swordfish", "s3cr3tx", "abc"] as const;
+    const quotes = ["'", '"'] as const;
+    const seps = [" => ", "=>", "  =>  "] as const;
+    for (const list of lists) {
+      for (const key of keys) {
+        for (const val of vals) {
+          for (const q of quotes) {
+            for (const sep of seps) {
+              const inner = `${q}${key}${q}${sep}${q}${val}${q}`;
+              rows.push({ input: `${list} = [${inner}]`, hidden: [val], keep: [key] });
+              rows.push({ input: `${list} = [\n  ${inner}\n]`, hidden: [val], keep: [key] });
+            }
+          }
+        }
+      }
+    }
+    expect(rows.length).toBeGreaterThanOrEqual(200);
+    for (const row of rows) {
+      const once = redact(row.input);
+      for (const v of row.hidden) expect(once.text, row.input).not.toContain(v);
+      for (const k of row.keep) expect(once.text, row.input).toContain(k);
+    }
+  });
+
+  test("deeply nested lists and objects do not throw", () => {
+    expect(() => redact("secrets: [" + '{"a":'.repeat(10_000))).not.toThrow();
+    expect(() => redact("secrets: [" + "[".repeat(10_000))).not.toThrow();
+  });
+});
+
+describe("short lists: the scan reads finished text (redact-short-list review)", () => {
+  const H = "[redacted:secret]";
+  const redact = everyEntryPoint;
+  const nl = "\\n";
+  const q = '\\"';
+
+  // [name, input, values that must not stay]
+  const hidden: [string, string, string[]][] = [
+    ["regression: token word before a piped value", "secrets: [token1 aB3dE5fG7hI9jK1l|x]", ["aB3dE5fG7hI9jK1l"]],
+    ["regression: quoted token word and piped value", 'secrets: ["token1 aB3dE5fG7hI9jK1l|x"]', ["aB3dE5fG7hI9jK1l"]],
+    ["regression: api2token before a quoted value", 'secrets: [api2token "aB3dE5fG7hI9jK1l|x"]', ["aB3dE5fG7hI9jK1l"]],
+    ["regression: escaped pass quote in a tokens list", `tokens:[ pass:${q}zq7x jKabc123`, ["zq7x"]],
+    ["regression: long pass value with token=", "pass:[3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9&token=swordfish=ter2", ["swordfish"]],
+  ];
+
+  test.each(hidden)("%s", (_name, input, values) => {
+    const once = redact(input);
+    for (const v of values) expect(once.text).not.toContain(v);
+    expect(redact(once.text)).toEqual({ text: once.text, count: 0 });
+  });
+
+  // [name, input, exact output]
+  const exact: [string, string, string][] = [
+    ["block comment on its own lines", 'passwords: [\n  /*\n   * staging\n   */\n  "hunter2",\n]', `passwords: [\n  /*\n   * staging\n   */\n  "${H}",\n]`],
+    ["comment line with a comma between items", 'passwords: [\n  "hunter2"\n  // , x\n  , "s3cr3t"\n]', `passwords: [\n  "${H}"\n  // , x\n  , "${H}"\n]`],
+    ["trailing comment after a comma", 'passwords: ["swordfish", // a\n  "mackerel"]', `passwords: ["${H}", // a\n  "${H}"]`],
+    ["// comment before a letters-only item", 'passwords: [\n  // staging\n  "swordfish"\n]', `passwords: [\n  // staging\n  "${H}"\n]`],
+    ["# comment before a letters-only item", 'passwords: [\n  # staging\n  "swordfish"\n]', `passwords: [\n  # staging\n  "${H}"\n]`],
+    ["block comment before a letters-only item", 'passwords: [\n  /* staging */\n  "swordfish"\n]', `passwords: [\n  /* staging */\n  "${H}"\n]`],
+    ["literal newlines in a string", `"passwords: [${nl}  hunter2${nl}]"`, `"passwords: [${nl}  ${H}${nl}]"`],
+    ["literal newlines in escaped JSON", `{${q}passwords${q}: [${nl}  hunter2,${nl}  abc123${nl}]}`, `{${q}passwords${q}: [${nl}  ${H},${nl}  ${H}${nl}]}`],
+    ["literal newlines in a content field", `{"content":"passwords = [${nl}    'hunter2',${nl}    'swordfish'${nl}]"}`, `{"content":"passwords = [${nl}    '${H}',${nl}    '${H}'${nl}]"}`],
+    ["backtick item", "passwords: [`hunter2`]", `passwords: [\`${H}\`]`],
+    ["brackets inside a quoted value", '"passwords": ["aB3(dE5)fG7"]', `"passwords": ["${H}"]`],
+    ["open bracket inside a quoted value", '"passwords": ["p@ss(w0rd"]', `"passwords": ["${H}"]`],
+    ["final backslash", `{${q}secrets${q}: [${q}hunter2\\`, `{${q}secrets${q}: [${q}${H}\\`],
+    ["ternary", 'passwords: [prod ? "s3cr3t" : "abc123"]', `passwords: [prod ? "${H}" : "${H}"]`],
+  ];
+
+  test.each(exact)("%s", (_name, input, expected) => {
+    const once = redact(input);
+    expect(once.text).toBe(expected);
+    expect(redact(once.text)).toEqual({ text: once.text, count: 0 });
+  });
+});
+describe("short lists: nothing the rules hide comes back (redact-short-list)", () => {
+  const heads = ["secrets: [", "passwords = [", "tokens:[ ", '{\\"passwords\\": [', "api_keys: [\n  ", "pass:["];
+  const words = ["token1 ", "api2token ", "pass:", "password=", "token=", "Bearer ", "key is ", "# ", "// ", "/* "];
+  const values = ["aB3dE5fG7hI9jK1l|x", '"zq7xjKabc123Lm"', '\\"swordfish9Q', "3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9&token=swordfish=ter2", "hunter2"];
+  const lists = ["passwords:\n- hunter2\n- swordfish", "pass:\n- y755", "secrets:\n  - s3cr3t # note", 'api_keys:\r\n- "abc123"'];
+  const after = ["\nkeys: aB3dE5fG7hI9jK1lM3nO5", "\nkey\nk95GHCmNLaKX2UJT", "\nkey is\nk95GHCmNLaKX2UJT", "\ntoken\n3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9"];
+  const tags = ["password", "secret", "apiKey"];
+  const inputs = [
+    ...heads.flatMap((h) => words.flatMap((w) => values.map((v) => `${h}${w}${v}`))),
+    ...lists.flatMap((l) => after.flatMap((a) => [`${l}${a}`, ...tags.map((t) => `<${t}>\n${l}${a}\n</${t}>`)])),
+  ];
+
+  // The old rules: `redactRules` and the two flattening entry points built from it as on main.
+  const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
+  const oldThenFlat = (s: string) => {
+    const first = /[\r\n]/.test(s) ? redactRules(s) : { text: s, count: 0 };
+    const second = redactRules(flat(first.text));
+    return { text: second.text, count: first.count + second.count };
+  };
+  const oldKeepBreaks = (s: string) => {
+    const kept = redactRules(s);
+    const flattened = oldThenFlat(s);
+    return /[\r\n]/.test(s) && flattened.count > kept.count ? flattened : kept;
+  };
+
+  test.each([
+    ["redact", redact, redactRules],
+    ["redactThenFlat", redactThenFlat, oldThenFlat],
+    ["redactKeepBreaks", redactKeepBreaks, oldKeepBreaks],
+  ] as const)(`%s: ${inputs.length} generated inputs`, (_name, entry, oldEntry) => {
+    expect(inputs.length).toBeGreaterThanOrEqual(360);
+    for (const input of inputs) {
+      const old = oldEntry(input).text;
+      const now = entry(input).text;
+      // Every word the rules removed is still absent.
+      for (const word of input.match(/[A-Za-z0-9]{4,}/g) ?? []) {
+        if (!old.includes(word)) expect(now, input).not.toContain(word);
+      }
+      // Every short value of a block list is hidden.
+      for (const value of ["hunter2", "y755", "s3cr3t", "abc123"]) if (input.includes(`- ${value}`) || input.includes(`- "${value}"`)) expect(now, input).not.toContain(value);
+      expect(entry(now), input).toEqual({ text: now, count: 0 });
+    }
+  });
+});
+
+describe("short lists: block items on finished text (redact-short-list review)", () => {
+  const H = "[redacted:secret]";
+  const fns = { redact, redactThenFlat, redactKeepBreaks };
+  const next = "passwords:\n- hunter2\nkeys: aB3dE5fG7hI9jK1lM3nO5";
+  const xml = "<password>\npasswords:\n- hunter2\n- swordfish\n</password>";
+  const key = "pass:\n- y755\nkey\nk95GHCmNLaKX2UJT";
+  const references = [
+    "apiKeys: [process.env.API_KEY_1, process.env.API_KEY_2]",
+    'apiKeys = [os.environ["KEY1"], os.environ["KEY2"]]',
+    "api_keys: [$KEY1, ${KEY2}]",
+  ];
+
+  // [function, input, exact output]; where main hides something, its output is what is pinned.
+  const rows: [keyof typeof fns, string, string][] = [
+    ["redact", next, `passwords:\n- ${H}\nkeys: aB3dE5fG7hI9jK1lM3nO5`],
+    ["redactThenFlat", next, `passwords: - ${H} keys: ${H}`],
+    ["redactKeepBreaks", next, `passwords: - ${H} keys: ${H}`],
+    ["redact", xml, `<password>\n${H}\n</password>`],
+    ["redactThenFlat", xml, `<password> ${H} </password>`],
+    ["redactKeepBreaks", xml, `<password>\n${H}\n</password>`],
+    ["redactThenFlat", key, `pass: - ${H} key ${H}`],
+    ["redactKeepBreaks", key, `pass: - ${H} key ${H}`],
+    ...references.flatMap((r) => (Object.keys(fns) as (keyof typeof fns)[]).map((f): [keyof typeof fns, string, string] => [f, r, r])),
+  ];
+
+  test.each(rows)("%s %j", (fn, input, expected) => {
+    const once = fns[fn](input);
+    expect(once.text).toBe(expected);
+    expect(fns[fn](once.text)).toEqual({ text: once.text, count: 0 });
+  });
+});
+
+describe("redactThenFlat hides list items, not the same words elsewhere", () => {
+  test.each([
+    [
+      'const passwords = ["test", "admin", "root"];\nRun the test suite as admin, then test the root path.',
+      'const passwords = ["[redacted:secret]", "[redacted:secret]", "[redacted:secret]"]; Run the test suite as admin, then test the root path.',
+    ],
+    ["secrets:\n  - db1pass\nservices:\n  db1pass:\n    image: x", "secrets: - [redacted:secret] services: db1pass: image: x"],
+    ["passwords:\n- hunter2\n(hunter2) aaaaaaaa: b", "passwords: - [redacted:secret] (hunter2) aaaaaaaa: b"],
+    ["passwords:\n- hunter2\n(hunter2) aaaaaaaaa: b", "passwords: - [redacted:secret] (hunter2) aaaaaaaaa: b"],
+  ])("%j", (input, expected) => {
+    expect(redactThenFlat(input).text).toBe(expected);
+  });
+
+  test.each([
+    [
+      'const passwords = [\n  // staging\n  "hunter2",\n];\nconst roles = ["editor", "viewer"];',
+      'const passwords = [ // staging "[redacted:secret]", ]; const roles = ["editor", "viewer"];',
+    ],
+    ['PASSWORDS = [\n    "hunter2",  # prod\n]\nUse python311, then run step2.', 'PASSWORDS = [ "[redacted:secret]", # prod ] Use python311, then run step2.'],
+    ['passwords: [\n  "a1b2", // x] y\n  "swordfish"\n]\nmode: node18', 'passwords: [ "[redacted:secret]", // x] y "[redacted:secret]" ] mode: node18'],
+  ])("a line comment does not keep a closed list open: %j", (input, expected) => {
+    const once = redactThenFlat(input).text;
+    expect(once).toBe(expected);
+    expect(redactThenFlat(once)).toEqual({ text: once, count: 0 });
+  });
+
+  test("redactKeepBreaks reads a line separator inside a list as a line break", () => {
+    const out = redactKeepBreaks("passwords:\u2028- hunter2\u2028- s3cr3t").text;
+    expect(out).not.toMatch(/hunter2|s3cr3t/);
+  });
+});
+
+describe("short lists: spans are carried into flattened text by position (redact-short-list review)", () => {
+  const H = "[redacted:secret]";
+  const forList = 'passwords: [\n  "for",\n  "get",\n  "new"\n]\nfor (const x of list) { const y = new Foo(); get(y); }';
+  const listOf = (...items: string[]): string => `passwords: [\n  ${items.map((v) => `"${v}"`).join(",\n  ")}\n]\n`;
+  const flatList = (n: number): string => `passwords: [ ${Array.from({ length: n }, () => `"${H}"`).join(", ")} ] `;
+
+  const rows: [string, typeof redactThenFlat, string, string][] = [
+    ["key check offset", redactThenFlat, 'passwords:\n- hunter2\npasswords: [\n  "swordfish\n] xxxxxxx:', `passwords: - ${H} passwords: [ "${H} ] xxxxxxx:`],
+    ["key check offset", redactKeepBreaks, 'password:\n"otherpw"\npasswords:\n- hunter2\npasswords: [\n  "swordfish\n] xxxxxxx:', `password: "${H}" passwords: - ${H} passwords: [ "${H} ] xxxxxxx:`],
+    ["a key that equals an item", redactThenFlat, "passwords:\n- hunter2\n- a1b2\na1b2: safe", `passwords: - ${H} - ${H} a1b2: safe`],
+    ["a later head keeps its key", redactThenFlat, 'passwords:\n- hunter2\npasswords: [\n  "pass"\n]\npass:\n\n[a1b2]', `passwords: - ${H} passwords: [ "${H}" ] pass: [${H}]`],
+    ["ordinary code words", redactThenFlat, forList, `${flatList(3)}for (const x of list) { const y = new Foo(); get(y); }`],
+    ["contractions", redactThenFlat, `${listOf("don", "can")}I don't think we can't do this.`, `${flatList(2)}I don't think we can't do this.`],
+    ["a quoted contraction", redactThenFlat, `${listOf("don")}"don't touch this"`, `${flatList(1)}"don't touch this"`],
+    ["a Windows path", redactThenFlat, `${listOf("temp")}C:\\temp`, `${flatList(1)}C:\\temp`],
+    ["a literal escape", redactThenFlat, `${listOf("n1a2")}foo\\n1a2`, `${flatList(1)}foo\\n1a2`],
+    ["a URL port", redactThenFlat, `${listOf("8080")}http://localhost:8080`, `${flatList(1)}http://localhost:8080`],
+    ["a glued item", redactThenFlat, "passwords:\n- hunter2\n-s3cr3t", `passwords: - ${H} -${H}`],
+    ["a glued item", redactKeepBreaks, 'password:\n"otherpw"\npasswords:\n- hunter2\n-s3cr3t', `password: "${H}" passwords: - ${H} -${H}`],
+    ["a quoted item cut at the line end", redactThenFlat, 'passwords: [\n  "aB3(dE5)fG7\n]', `passwords: [ "${H} ]`],
+    ["# inside a list is a value", redact, 'passwords: [#hunter2]\nusers: ["alice", "bob"]', `passwords: [${H}]\nusers: ["alice", "bob"]`],
+    ["# colour changes nothing", redact, 'passwords: [#fff]\nusers: ["alice", "bob"]', 'passwords: [#fff]\nusers: ["alice", "bob"]'],
+    ["subscripts", redact, 'passwords = [row["password"], row["salt"]]', 'passwords = [row["password"], row["salt"]]'],
+  ];
+
+  test.each(rows)("%s %#", (_name, entry, input, expected) => {
+    const once = entry(input);
+    expect(once.text).toBe(expected);
+    expect(entry(once.text)).toEqual({ text: once.text, count: 0 });
   });
 });
