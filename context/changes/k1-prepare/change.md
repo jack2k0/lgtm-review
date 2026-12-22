@@ -1,7 +1,7 @@
 ---
 change_id: k1-prepare
 title: Build the private K1 snapshot from local session logs
-status: planned
+status: impl_reviewed
 created: 2026-12-22
 updated: 2026-12-22
 archived_at: null

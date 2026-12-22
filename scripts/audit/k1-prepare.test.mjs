@@ -756,6 +756,18 @@ test("a different letter case does not hide the projects directory from the --ou
   });
 });
 
+test("an --out path that ends with a slash is refused", () => {
+  withTmp((dir, projects) => {
+    writeSession(projects, PROJ_A, SID_SOLO, [rec()]);
+    const r = spawnPrepare({
+      args: ["--as-of", CUTOFF1, "--tuned", writeTuned(dir, ""), "--out", join(dir, "snap.json") + "/", "--projects-dir", projects],
+      nowMs: AS_OF1 + 1000,
+    });
+    assert.equal(r.status, 1);
+    assert.equal(existsSync(join(dir, "snap.json")), false);
+  });
+});
+
 test("is_under is right for root /", () => {
   const code = `
 import importlib.util, sys

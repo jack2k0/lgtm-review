@@ -163,7 +163,7 @@ def in_git_checkout(path):
 def refuse_out(out_path, projects_dir):
     # No abspath(): it would collapse "link/.." before the link is resolved.
     real = os.path.realpath(out_path)
-    if os.path.islink(out_path) or in_git_checkout(real) or is_under(real, projects_dir):
+    if out_path.endswith(os.sep) or os.path.islink(out_path) or in_git_checkout(real) or is_under(real, projects_dir):
         raise PrepareError("refused --out")
     return real
 
