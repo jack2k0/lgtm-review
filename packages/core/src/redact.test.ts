@@ -2256,6 +2256,79 @@ describe("short values in lists under a secret key (redact-short-list)", () => {
     }
   });
 
+  test("round 2 inputs", () => {
+    const rows: [string, string][] = [
+      ['secrets: [/*.pem]\npasswords: ["hunter2"]', `secrets: [/*.pem]\npasswords: ["${H}"]`],
+      ['passwords: [!!str "hunter2", &a "s3cr3t"]', `passwords: [!!str "${H}", &a "${H}"]`],
+      [
+        'secrets: [\n  {\n    "name": "x"\n  },\n  "hunter2"\n]',
+        `secrets: [\n  {\n    "name": "x"\n  },\n  "${H}"\n]`,
+      ],
+      [
+        'passwords: [\n  foo(\n    1\n  ),\n  "hunter2"\n]',
+        `passwords: [\n  foo(\n    1\n  ),\n  "${H}"\n]`,
+      ],
+      ['secrets: ["use tokens: [12", "hunter2"]', `secrets: ["use tokens: [12", "${H}"]`],
+      [
+        'passwords: [\n  // passwords: ["swordfish"]\n  "hunter2"\n]',
+        `passwords: [\n  // passwords: ["${H}"]\n  "${H}"\n]`,
+      ],
+      ["passwords: [don't use, hunter2]", `passwords: [don't use, ${H}]`],
+      ['"db_password": ["swordfish"]', `"db_password": ["${H}"]`],
+      ['"userPassword": ["swordfish"]', `"userPassword": ["${H}"]`],
+      ['DB_PASSWORDS: ["swordfish"]', `DB_PASSWORDS: ["${H}"]`],
+    ];
+    for (const [input, want] of rows) {
+      const once = redact(input);
+      expect(once.text, input).toBe(want);
+      expect(once.text.split("\n").length).toBe(input.split("\n").length);
+      expect(redact(once.text).count).toBe(0);
+    }
+  });
+
+  test("fat-arrow list items that main hides stay hidden", () => {
+    const rows: { input: string; hidden: string[]; keep: string[] }[] = [
+      { input: "passwords = ['db_password' => 'swordfish']", hidden: ["swordfish"], keep: ["db_password"] },
+      { input: 'passwords = ["db_password" => "swordfish"]', hidden: ["swordfish"], keep: ["db_password"] },
+      {
+        input: "passwords = [\n  'db_password' => 'swordfish'\n]",
+        hidden: ["swordfish"],
+        keep: ["db_password"],
+      },
+      { input: "secrets = ['password1' => 'swordfish']", hidden: ["swordfish"], keep: ["password1"] },
+      { input: 'secrets = ["password1" => "swordfish"]', hidden: ["swordfish"], keep: ["password1"] },
+      {
+        input: "secrets = [\n  'password1' => 'swordfish'\n]",
+        hidden: ["swordfish"],
+        keep: ["password1"],
+      },
+    ];
+    const lists = ["passwords", "secrets"] as const;
+    const keys = ["db_password", "password1", "user_password", "api_secret"] as const;
+    const vals = ["swordfish", "s3cr3tx", "abc"] as const;
+    const quotes = ["'", '"'] as const;
+    const seps = [" => ", "=>", "  =>  "] as const;
+    for (const list of lists) {
+      for (const key of keys) {
+        for (const val of vals) {
+          for (const q of quotes) {
+            for (const sep of seps) {
+              const inner = `${q}${key}${q}${sep}${q}${val}${q}`;
+              rows.push({ input: `${list} = [${inner}]`, hidden: [val], keep: [key] });
+              rows.push({ input: `${list} = [\n  ${inner}\n]`, hidden: [val], keep: [key] });
+            }
+          }
+        }
+      }
+    }
+    expect(rows.length).toBeGreaterThanOrEqual(200);
+    for (const row of rows) {
+      const once = redact(row.input);
+      for (const v of row.hidden) expect(once.text, row.input).not.toContain(v);
+      for (const k of row.keep) expect(once.text, row.input).toContain(k);
+    }
+  });
+
   test("deeply nested lists and objects do not throw", () => {
     expect(() => redact("secrets: [" + '{"a":'.repeat(10_000))).not.toThrow();
     expect(() => redact("secrets: [" + "[".repeat(10_000))).not.toThrow();
