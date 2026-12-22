@@ -889,6 +889,40 @@ describe("CI gate (S-49)", () => {
     assert.match(concurrency ?? "", /^ {2}cancel-in-progress: true$/m);
   });
 
+  test("separates the dependency audit from check and covers Node 26", () => {
+    const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    assert.doesNotMatch(ci, /pnpm audit/);
+    assert.match(ci, /^ {8}node: \[22, 24, 26\]$/m);
+    for (const job of ["check", "coverage", "e2e", "other-os"]) {
+      assert.match(ci, new RegExp(`^ {2}${job}:$`, "m"));
+      assert.doesNotMatch(ci, new RegExp(`^ {2}${job}:\\n {4}name:`, "m"));
+    }
+    assert.match(ci, /^ {8}os: \[macos-latest\]$/m);
+
+    const audit = readFileSync(new URL("../.github/workflows/audit.yml", import.meta.url), "utf8");
+    assert.match(audit, /^ {2}audit:$/m);
+    const onBlock = /^on:\n((?: {2}\S[^\n]*\n(?: {4}[^\n]+\n)*)+)/m.exec(audit)?.[1] ?? "";
+    assert.deepEqual(
+      [...onBlock.matchAll(/^ {2}(\w+):/gm)].map((match) => match[1]),
+      ["push", "pull_request", "schedule", "workflow_dispatch"],
+    );
+    assert.match(onBlock, /^ {2}push:\n {4}branches: \[main, master\]$/m);
+    const permissions = /^permissions:\n((?: {2}[^\n]+\n)+)/m.exec(audit)?.[1] ?? "";
+    assert.equal(permissions.replace(/\n$/, ""), "  contents: read");
+    assert.match(audit, /persist-credentials: false/);
+    const used = (text) => [...text.matchAll(/^\s+- uses: ([^\s#]+)/gm)].map((match) => match[1]);
+    const ciPins = new Set(used(ci));
+    const auditUses = used(audit);
+    assert.ok(auditUses.length > 0);
+    for (const ref of auditUses) {
+      assert.match(ref, /@[0-9a-f]{40}$/, ref);
+      assert.ok(ciPins.has(ref), ref);
+    }
+    assert.match(audit, /pnpm install --frozen-lockfile --ignore-scripts/);
+    assert.match(audit, /pnpm audit --audit-level=high/);
+    assert.doesNotMatch(audit, /continue-on-error/);
+  });
+
   function history(runCase) {
     const dir = mkdtempSync(join(tmpdir(), "gate-ci-history-"));
     const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
