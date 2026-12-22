@@ -1493,12 +1493,14 @@ function hideFoundValues(flat: string, lines: string, st: State): string {
     st.count++;
     return ph("secret");
   };
+  // A letters-only value (`"admin"`) is also an ordinary word: outside quotes it stays.
+  const bare = (word: string): string => (/^[A-Za-z]+$/.test(word) ? word : hide(word));
   return flat
-    .replace(/\S+/g, hide)
+    .replace(/\S+/g, bare)
     .replace(/(?<=["'`])(?:[^\s"'`\\]|\\+(?![\\"'`]))+(?=\\*["'`])/g, hide)
-    .replace(new RegExp(`${LIST_MARKER.source}|${LIST_BARE.source}`, "g"), (word, at: number) => {
+    .replace(new RegExp(`${LIST_MARKER.source}|${LIST_BARE.source}`, "g"), (word, at: number, whole: string) => {
       LIST_KEY_NEXT.lastIndex = at + word.length;
-      return LIST_KEY_NEXT.test(flat) ? word : hide(word);
+      return LIST_KEY_NEXT.test(whole) ? word : bare(word);
     });
 }
 

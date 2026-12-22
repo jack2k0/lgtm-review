@@ -2465,3 +2465,22 @@ describe("short lists: block items on finished text (redact-short-list review)",
     expect(fns[fn](once.text)).toEqual({ text: once.text, count: 0 });
   });
 });
+
+describe("redactThenFlat hides found list values by value, not the words around them", () => {
+  test.each([
+    [
+      'const passwords = ["test", "admin", "root"];\nRun the test suite as admin, then test the root path.',
+      'const passwords = ["[redacted:secret]", "[redacted:secret]", "[redacted:secret]"]; Run the test suite as admin, then test the root path.',
+    ],
+    ["secrets:\n  - db1pass\nservices:\n  db1pass:\n    image: x", "secrets: - [redacted:secret] services: db1pass: image: x"],
+    ["passwords:\n- hunter2\n(hunter2) aaaaaaaa: b", "passwords: - [redacted:secret] ([redacted:secret]) aaaaaaaa: b"],
+    ["passwords:\n- hunter2\n(hunter2) aaaaaaaaa: b", "passwords: - [redacted:secret] ([redacted:secret]) aaaaaaaaa: b"],
+  ])("%j", (input, expected) => {
+    expect(redactThenFlat(input).text).toBe(expected);
+  });
+
+  test("redactKeepBreaks reads a line separator inside a list as a line break", () => {
+    const out = redactKeepBreaks("passwords:\u2028- hunter2\u2028- s3cr3t").text;
+    expect(out).not.toMatch(/hunter2|s3cr3t/);
+  });
+});
