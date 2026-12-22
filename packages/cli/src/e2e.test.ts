@@ -588,6 +588,8 @@ describe("built CLI, empty result and missing directory", () => {
     const h = await startCli(["--no-open", "--port", "0", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
     try {
       expect(h.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/);
+      // The URL is printed just before the signal handlers are installed; a served page proves the server is up.
+      expect((await fetch(new URL("/", h.url))).status).toBe(200);
     } finally {
       expect(await h.kill()).toBe(0);
     }
@@ -605,6 +607,8 @@ describe("built CLI, empty result and missing directory", () => {
     const h = await startCli(["--no-open", "--port", "0", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
     try {
       expect(h.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#k=[0-9a-f]{64}$/);
+      // The URL is printed just before the signal handlers are installed; a served page proves the server is up.
+      expect((await fetch(new URL("/", h.url))).status).toBe(200);
     } finally {
       expect(await h.kill()).toBe(0);
     }
