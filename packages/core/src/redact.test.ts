@@ -2083,8 +2083,17 @@ describe("redact: bare key and named key with the value on the next line (redact
   });
 });
 
+/** `redact`, checked against the other two entry points: the same text, flattened by `redactThenFlat`. */
+function everyEntryPoint(input: string): ReturnType<typeof redact> {
+  const result = redact(input);
+  expect(redactThenFlat(input).text, `redactThenFlat ${input}`).toBe(result.text.replace(/\s+/g, " ").trim());
+  expect(redactKeepBreaks(input).text, `redactKeepBreaks ${input}`).toBe(result.text);
+  return result;
+}
+
 describe("short values in lists under a secret key (redact-short-list)", () => {
   const H = "[redacted:secret]";
+  const redact = everyEntryPoint;
   const values = ["hunter2", "s3cr3t", "abc123", "Tr0ub4d", "password123X"] as const;
   const keys = ["password", "passwords", "secrets", "api_keys"] as const;
 
@@ -2337,6 +2346,7 @@ describe("short values in lists under a secret key (redact-short-list)", () => {
 
 describe("short lists: the scan reads finished text (redact-short-list review)", () => {
   const H = "[redacted:secret]";
+  const redact = everyEntryPoint;
   const nl = "\\n";
   const q = '\\"';
 
@@ -2383,18 +2393,75 @@ describe("short lists: nothing the rules hide comes back (redact-short-list)", (
   const heads = ["secrets: [", "passwords = [", "tokens:[ ", '{\\"passwords\\": [', "api_keys: [\n  ", "pass:["];
   const words = ["token1 ", "api2token ", "pass:", "password=", "token=", "Bearer ", "key is ", "# ", "// ", "/* "];
   const values = ["aB3dE5fG7hI9jK1l|x", '"zq7xjKabc123Lm"', '\\"swordfish9Q', "3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9&token=swordfish=ter2", "hunter2"];
-  const inputs = heads.flatMap((h) => words.flatMap((w) => values.map((v) => `${h}${w}${v}`)));
+  const lists = ["passwords:\n- hunter2\n- swordfish", "pass:\n- y755", "secrets:\n  - s3cr3t # note", 'api_keys:\r\n- "abc123"'];
+  const after = ["\nkeys: aB3dE5fG7hI9jK1lM3nO5", "\nkey\nk95GHCmNLaKX2UJT", "\nkey is\nk95GHCmNLaKX2UJT", "\ntoken\n3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9"];
+  const tags = ["password", "secret", "apiKey"];
+  const inputs = [
+    ...heads.flatMap((h) => words.flatMap((w) => values.map((v) => `${h}${w}${v}`))),
+    ...lists.flatMap((l) => after.flatMap((a) => [`${l}${a}`, ...tags.map((t) => `<${t}>\n${l}${a}\n</${t}>`)])),
+  ];
 
-  test(`${inputs.length} generated inputs`, () => {
-    expect(inputs.length).toBeGreaterThanOrEqual(300);
+  // The old rules: `redactRules` and the two flattening entry points built from it as on main.
+  const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
+  const oldThenFlat = (s: string) => {
+    const first = /[\r\n]/.test(s) ? redactRules(s) : { text: s, count: 0 };
+    const second = redactRules(flat(first.text));
+    return { text: second.text, count: first.count + second.count };
+  };
+  const oldKeepBreaks = (s: string) => {
+    const kept = redactRules(s);
+    const flattened = oldThenFlat(s);
+    return /[\r\n]/.test(s) && flattened.count > kept.count ? flattened : kept;
+  };
+
+  test.each([
+    ["redact", redact, redactRules],
+    ["redactThenFlat", redactThenFlat, oldThenFlat],
+    ["redactKeepBreaks", redactKeepBreaks, oldKeepBreaks],
+  ] as const)(`%s: ${inputs.length} generated inputs`, (_name, entry, oldEntry) => {
+    expect(inputs.length).toBeGreaterThanOrEqual(360);
     for (const input of inputs) {
-      const old = redactRules(input).text;
-      const now = redact(input).text;
+      const old = oldEntry(input).text;
+      const now = entry(input).text;
       // Every word the rules removed is still absent.
       for (const word of input.match(/[A-Za-z0-9]{4,}/g) ?? []) {
         if (!old.includes(word)) expect(now, input).not.toContain(word);
       }
-      expect(redact(now), input).toEqual({ text: now, count: 0 });
+      // Every short value of a block list is hidden.
+      for (const value of ["hunter2", "y755", "s3cr3t", "abc123"]) if (input.includes(`- ${value}`) || input.includes(`- "${value}"`)) expect(now, input).not.toContain(value);
+      expect(entry(now), input).toEqual({ text: now, count: 0 });
     }
+  });
+});
+
+describe("short lists: block items on finished text (redact-short-list review)", () => {
+  const H = "[redacted:secret]";
+  const fns = { redact, redactThenFlat, redactKeepBreaks };
+  const next = "passwords:\n- hunter2\nkeys: aB3dE5fG7hI9jK1lM3nO5";
+  const xml = "<password>\npasswords:\n- hunter2\n- swordfish\n</password>";
+  const key = "pass:\n- y755\nkey\nk95GHCmNLaKX2UJT";
+  const references = [
+    "apiKeys: [process.env.API_KEY_1, process.env.API_KEY_2]",
+    'apiKeys = [os.environ["KEY1"], os.environ["KEY2"]]',
+    "api_keys: [$KEY1, ${KEY2}]",
+  ];
+
+  // [function, input, exact output]; where main hides something, its output is what is pinned.
+  const rows: [keyof typeof fns, string, string][] = [
+    ["redact", next, `passwords:\n- ${H}\nkeys: aB3dE5fG7hI9jK1lM3nO5`],
+    ["redactThenFlat", next, `passwords: - ${H} keys: ${H}`],
+    ["redactKeepBreaks", next, `passwords: - ${H} keys: ${H}`],
+    ["redact", xml, `<password>\n${H}\n</password>`],
+    ["redactThenFlat", xml, `<password> ${H} </password>`],
+    ["redactKeepBreaks", xml, `<password>\n${H}\n</password>`],
+    ["redactThenFlat", key, `pass: - ${H} key ${H}`],
+    ["redactKeepBreaks", key, `pass: - ${H} key ${H}`],
+    ...references.flatMap((r) => (Object.keys(fns) as (keyof typeof fns)[]).map((f): [keyof typeof fns, string, string] => [f, r, r])),
+  ];
+
+  test.each(rows)("%s %j", (fn, input, expected) => {
+    const once = fns[fn](input);
+    expect(once.text).toBe(expected);
+    expect(fns[fn](once.text)).toEqual({ text: once.text, count: 0 });
   });
 });

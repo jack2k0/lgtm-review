@@ -1246,14 +1246,72 @@ function listQuoteRun(text: string, from: number, quote: string, depth: number):
   return { end, next: j, closed: false };
 }
 
+type Span = [start: number, end: number];
+
+/** A bare member access names a value (`process.env.API_KEY_1`), as for a scalar. */
+function isListReference(v: string): boolean {
+  return /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+$/.test(v) && !v.split(".").some(isRandomSegment);
+}
+
+/** `${NAME}` is one token. */
+const LIST_VARIABLE = /\$\{[A-Za-z_][\w.]*\}/y;
+/** The text before the quote of a subscript of a member access: `os.environ["`. */
+const LIST_SUBSCRIPT = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\[$/;
+
+/** The block-list items under a secret key, read as `redactNextLine` reads them; only what the item rule accepts. */
+function blockItemSpans(text: string): Span[] {
+  const spans: Span[] = [];
+  const head = /(?<![A-Za-z0-9_.-])(["']?)(-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,60})\1[ \t]*[:=][ \t]*(?:(""|'')[ \t]*)?(?=\r?\n)/g;
+  let m: RegExpExecArray | null;
+  while ((m = head.exec(text)) !== null) {
+    const ident = m[2]!;
+    const isSec = isSecretKey(ident);
+    const tokensKey = !isSec && !/authorization$/i.test(ident) && TOKENS_KEY.test(ident) && /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, m.index - 80), m.index));
+    if (!(isSec || tokensKey) || (m[3] !== undefined && !isSec)) continue;
+    let pos = text.indexOf("\n", m.index + m[0].length) + 1;
+    let indent = -1;
+    while (pos > 0 && pos < text.length) {
+      let end = pos;
+      while (end < text.length && text[end] !== "\r" && text[end] !== "\n") end++;
+      const line = text.slice(pos, end);
+      if (indent < 0) {
+        if (!LIST_LINE.test(line)) break;
+        indent = indentCols(line);
+      } else if (!(LIST_LINE.test(line) || GLUED_ITEM.test(line)) || indentCols(line) < indent) break;
+      // An item that is itself a key with an empty value is left to the next head.
+      if (/[:=][ \t]*(?:""|'')?[ \t]*$/.test(line) && LIST_LINE.test(line)) {
+        head.lastIndex = pos;
+        break;
+      }
+      head.lastIndex = end;
+      // No item matches a line with U+2028 or U+2029; testing one would take quadratic time.
+      const item = /[\u2028\u2029]/.test(line) ? null : /^([ \t]*[-*][ \t]+|[ \t]*-)(\S+)([ \t]*(?:#.*)?)$/.exec(line);
+      if (item !== null) {
+        const [, prefix, word] = item as unknown as [string, string, string];
+        const quoted = word.length >= 2 && (word[0] === '"' || word[0] === "'") && word[word.length - 1] === word[0];
+        const value = quoted ? word.slice(1, -1) : word;
+        const glued = !/[ \t]$/.test(prefix);
+        const hidden = tokensKey ? isTokenListValue(value) : hideListItem(value, BLOCK_ITEM, false) && (quoted || !isListReference(value));
+        if (hidden && (!glued || (!quoted && !word.startsWith("-")))) {
+          const start = pos + prefix.length + (quoted ? 1 : 0);
+          spans.push([start, start + value.length]);
+        }
+      }
+      pos = text[end] === "\r" ? end + 1 : end;
+      if (text[pos] !== "\n") break;
+      pos++;
+    }
+  }
+  return spans;
+}
+
 /**
  * Flow lists and JSON arrays after a secret or `tokens` key, as a token scan that parses no language: every token
- * between the head and the end of its list is tested. One forward loop; only values are replaced.
+ * between the head and the end of its list is tested. One forward loop; only values are reported.
  */
-function redactSecretLists(text: string, st: State): string {
-  const pieces: string[] = [];
+function flowItemSpans(text: string): Span[] {
+  const spans: Span[] = [];
   const stack: ListKeyInfo[] = [];
-  let from = 0;
   let i = 0;
   // Quoted text being entered: where it closes, the length of its closer and the list depth outside it.
   let limit = -1;
@@ -1284,10 +1342,9 @@ function redactSecretLists(text: string, st: State): string {
   };
   const check = (start: number, end: number, after: number, quoted: boolean): void => {
     if (!ternary && at(LIST_KEY_NEXT, after)) return;
-    if (!hideListItem(text.slice(start, end), stack[stack.length - 1]!, quoted && direct && at(LIST_ITEM_END, after))) return;
-    pieces.push(text.slice(from, start), ph("secret"));
-    from = end;
-    st.count++;
+    const value = text.slice(start, end);
+    if (!quoted && isListReference(value)) return;
+    if (hideListItem(value, stack[stack.length - 1]!, quoted && direct && at(LIST_ITEM_END, after))) spans.push([start, end]);
   };
 
   while (i < text.length) {
@@ -1353,6 +1410,9 @@ function redactSecretLists(text: string, st: State): string {
     if (at(LIST_MARKER, i)) {
       end = LIST_MARKER.lastIndex;
       direct = false;
+    } else if (c === "$" && at(LIST_VARIABLE, i)) {
+      end = LIST_VARIABLE.lastIndex;
+      direct = false;
     } else if (c === "[") {
       const info = listHead(text, i) ?? stack[stack.length - 1];
       if (info) stack.push(info);
@@ -1374,7 +1434,8 @@ function redactSecretLists(text: string, st: State): string {
         !/\s|\\[nrt]/.test(value) &&
         (!/[[\](){}]/.test(value) || (direct && info.passwordLike && at(LIST_ITEM_END, run.next) && hideListItem(value, info, true)));
       if (whole) {
-        check(start, run.end, run.next, true);
+        // `os.environ["KEY1"]` names the value.
+        if (!(text[run.next] === "]" && LIST_SUBSCRIPT.test(text.slice(Math.max(0, i - 100), i)))) check(start, run.end, run.next, true);
         end = run.next;
       } else {
         if (limit < 0) {
@@ -1401,20 +1462,58 @@ function redactSecretLists(text: string, st: State): string {
     if (comment === "") tail = text[end - 1]!;
     i = end;
   }
-  if (pieces.length === 0) return text;
-  pieces.push(text.slice(from));
-  return pieces.join("");
+  return spans;
+}
+
+/** Hides what either list reader reports. `lines` is `text`, or its twin with the same positions and more line breaks. */
+function hideListValues(text: string, lines: string, st: State, found?: Set<string>): string {
+  const spans = [...blockItemSpans(lines), ...flowItemSpans(lines)].sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let from = 0;
+  for (const [start, end] of spans) {
+    if (start < from) continue;
+    found?.add(text.slice(start, end));
+    out += text.slice(from, start) + ph("secret");
+    from = end;
+    st.count++;
+  }
+  return out + text.slice(from);
 }
 
 /**
- * The list scan on finished text, so that it cannot take context away from a rule. When it changes something, `entry`
- * (rules, then this scan) runs on the result, until nothing changes; both only add redactions.
+ * Flattening loses the line structure the readers need, so what they hide in the text with line breaks is hidden in the
+ * flat text too: as a block item, a quoted value or a bare token.
  */
-function redactFinishedLists(done: RedactResult, opts: RedactOptions, entry: (text: string, opts: RedactOptions) => RedactResult): RedactResult {
+function hideFoundValues(flat: string, lines: string, st: State): string {
+  const found = new Set<string>();
+  hideListValues(lines, lines, { count: 0 }, found);
+  if (found.size === 0) return flat;
+  const hide = (word: string): string => {
+    if (!found.has(word)) return word;
+    st.count++;
+    return ph("secret");
+  };
+  return flat
+    .replace(/\S+/g, hide)
+    .replace(/(?<=["'`])(?:[^\s"'`\\]|\\+(?![\\"'`]))+(?=\\*["'`])/g, hide)
+    .replace(new RegExp(`${LIST_MARKER.source}|${LIST_BARE.source}`, "g"), (word, at: number) => {
+      LIST_KEY_NEXT.lastIndex = at + word.length;
+      return LIST_KEY_NEXT.test(flat) ? word : hide(word);
+    });
+}
+
+/**
+ * The list readers on finished text, so that they cannot take context away from a rule. When they change something,
+ * `entry` (rules, then this step) runs on the result, until nothing changes; both only add redactions.
+ * `done.broken` is the text with line breaks that `done.text` was flattened from.
+ */
+function redactFinishedLists(done: RedactResult & { broken?: string | undefined }, opts: RedactOptions, entry: (text: string, opts: RedactOptions) => RedactResult): RedactResult {
   const st: State = { count: 0 };
-  const scanned = redactSecretLists(done.text, st);
-  if (scanned === done.text) return done;
-  const again = entry(scanned, opts);
+  let text = done.broken === undefined ? done.text : hideFoundValues(done.text, done.broken, st);
+  // `redactKeepBreaks` reads every line break as one, as its flattening does; the replacement is as long.
+  text = hideListValues(text, entry === redact ? text : normalizeBreaks(text), st);
+  if (text === done.text) return { text, count: done.count };
+  const again = entry(text, opts);
   return { text: again.text, count: done.count + st.count + again.count };
 }
 
@@ -1481,7 +1580,7 @@ function redactNextLine(text: string, st: State): string {
                 ? listWord[0]!
                 : null;
             const value = quote !== null ? listWord.slice(1, -1) : listWord;
-            if ((tokensKey ? isTokenListValue(value) : hideListItem(value, BLOCK_ITEM, false)) && (!glued || (quote === null && !listWord.startsWith("-")))) {
+            if ((tokensKey ? isTokenListValue(value) : isStrictValue(value)) && (!glued || (quote === null && !listWord.startsWith("-")))) {
               const replacedLine =
                 (quote !== null ? `${listPrefix}${quote}${ph("secret")}${quote}` : `${listPrefix}${ph("secret")}`) + listMatch[3]!;
               out += text.slice(from, pos) + replacedLine;
@@ -2522,13 +2621,14 @@ function collapseWs(s: string): string {
 export function redactThenFlat(input: string, opts: RedactOptions = {}): RedactResult {
   let count = 0;
   let text = input;
+  let broken: string | undefined;
   if (HAS_BREAK.test(input)) {
     const first = redactRules(normalizeBreaks(input), opts);
     count += first.count;
-    text = first.text;
+    text = broken = first.text;
   }
   const second = redactRules(collapseWs(text), opts);
-  return redactFinishedLists({ text: second.text, count: count + second.count }, opts, redactThenFlat);
+  return redactFinishedLists({ text: second.text, count: count + second.count, broken }, opts, redactThenFlat);
 }
 
 /** Flattened text for a later cut. Both passes when the input has a line break; otherwise collapse only. */
@@ -2550,7 +2650,7 @@ export function redactKeepBreaks(input: string, opts: RedactOptions = {}): Redac
   const first = normalized === input ? kept : redactRules(normalized, opts);
   const second = redactRules(collapseWs(first.text), opts);
   const total = first.count + second.count;
-  return redactFinishedLists(total > kept.count ? { text: second.text, count: total } : kept, opts, redactKeepBreaks);
+  return redactFinishedLists(total > kept.count ? { text: second.text, count: total, broken: first.text } : kept, opts, redactKeepBreaks);
 }
 
 /** Escaping is removed one level at a time; a level whose redaction finds nothing still drives the next level. */
