@@ -484,7 +484,7 @@ describe("built CLI, empty result and missing directory", () => {
         "--llm-model",
         "test",
         "--llm-cache-dir",
-        join(work, "titles"),
+        join(projectsDir, "titles"),
       ],
       {},
       { timeout: 5000 },

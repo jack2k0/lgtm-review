@@ -1,7 +1,7 @@
 ---
 change_id: first-run-errors
 title: Explain an empty result and a missing directory
-status: planned
+status: impl_reviewed
 created: 2026-12-22
 updated: 2026-12-22
 archived_at: null
