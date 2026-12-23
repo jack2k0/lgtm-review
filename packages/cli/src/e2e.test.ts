@@ -87,9 +87,9 @@ describe("built CLI", () => {
     expect(sumEdits.stdout).toContain("1 edit after last check (by subagent Implement multiply helper)");
   });
 
-  test("no sessions => message, exit 0", () => {
+  test("no sessions in a missing directory => message, exit 1", () => {
     const r = run(["--list", "--projects-dir", projects, "--dir", "/home/user/other"]);
-    expect(r.status).toBe(0);
+    expect(r.status).toBe(1);
     expect(r.stdout).toContain("No Claude Code sessions found for /home/user/other");
   });
 
@@ -502,7 +502,7 @@ describe("built CLI, empty result and missing directory", () => {
     writeFileSync(file, "x");
     const child = join(file, "child");
     const list = run(["--list", "--dir", child, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
-    expect(list.status).toBe(0);
+    expect(list.status).toBe(1);
     expect(list.stderr).toContain(`lgtm-review: directory does not exist: ${child}`);
     expect(list.stdout).toBe(`No Claude Code sessions found for ${child}\n`);
     const srv = run(
@@ -528,15 +528,15 @@ describe("built CLI, empty result and missing directory", () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  test("--list and --json of a missing directory keep exit 0, valid stdout, and the message on stderr", () => {
+  test("--list and --json of a missing directory exit 1 with valid stdout and the message on stderr", () => {
     const { projectsDir, archiveRoot } = isolated("list-miss");
     const gone = join(work, "gone-list");
     const list = run(["--list", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot], { NO_COLOR: "1" });
-    expect(list.status).toBe(0);
+    expect(list.status).toBe(1);
     expect(list.stdout).toBe(`No Claude Code sessions found for ${gone}\n`);
     expect(list.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
     const json = run(["--json", "--dir", gone, "--projects-dir", projectsDir, "--archive-dir", archiveRoot]);
-    expect(json.status).toBe(0);
+    expect(json.status).toBe(1);
     expect(json.stderr).toContain(`lgtm-review: directory does not exist: ${gone}`);
     const parsed = Analysis.parse(JSON.parse(json.stdout));
     expect(parsed.sessions).toEqual([]);

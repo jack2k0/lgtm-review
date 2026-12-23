@@ -42,7 +42,7 @@ Without a mode flag, the command starts a local web UI for the Claude Code sessi
 
 ### Selection
 
-- `--dir <path>` sets the repository to inspect (default: current directory). If the path does not exist (or is a path under a file) and no live or archived session is found, stderr prints `lgtm-review: directory does not exist: <dir>`. Server mode, `--summary`, `--export` and `--archive` then exit 1 without starting a server or writing an archive; `--list` and `--json` still print the empty result and exit 0. An existing directory with no sessions keeps `--list` and `--json` at exit 0; `--list` then prints the Claude Code project directory that was searched and what to do next.
+- `--dir <path>` sets the repository to inspect (default: current directory). If the path does not exist (or is a path under a file) and no live or archived session is found, stderr prints `lgtm-review: directory does not exist: <dir>`. Every mode then exits 1, without starting a server or writing an archive; `--list` and `--json` still print the empty result. An existing directory with no sessions keeps `--list` and `--json` at exit 0; `--list` then prints the Claude Code project directory that was searched and what to do next.
 - `--projects-dir <path>` sets the Claude Code projects directory (default: `~/.claude/projects`).
 - `--archive-dir <path>` sets the local archive root directory (default: `$LGTM_REVIEW_ARCHIVE` or `~/.lgtm-review/archive`).
 - `--session <id-prefix>` picks the session for `--summary` (default: the newest).
