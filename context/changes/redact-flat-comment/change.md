@@ -1,7 +1,7 @@
 ---
 change_id: redact-flat-comment
 title: Close a list from a line comment only in flattened text
-status: implementing
+status: impl_reviewed
 created: 2026-12-23
 updated: 2026-12-23
 archived_at: null
