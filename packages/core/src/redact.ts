@@ -1311,7 +1311,7 @@ function blockItemSpans(text: string): Span[] {
  * Flow lists and JSON arrays after a secret or `tokens` key, as a token scan that parses no language: every token
  * between the head and the end of its list is tested. One forward loop; only values are reported.
  */
-function flowItemSpans(text: string): Span[] {
+function flowItemSpans(text: string, flattened: boolean): Span[] {
   const spans: Span[] = [];
   const stack: ListKeyInfo[] = [];
   let i = 0;
@@ -1336,8 +1336,8 @@ function flowItemSpans(text: string): Span[] {
   let skipFrom = 0;
   let skipTo = 0;
   const lastClose = text.lastIndexOf("*/");
-  /** Flattened text: a line comment has no end there, so a `]` in it closes the list. */
-  const oneLine = !/[\r\n]/.test(text);
+  /** From here on a line comment has no end (flattened text, no literal line break ahead), so a `]` in it closes the list. */
+  const endless = flattened && !/[\r\n]/.test(text) ? Math.max(text.lastIndexOf("\\n"), text.lastIndexOf("\\r"), text.lastIndexOf("\\t")) : Infinity;
   const goesOn = (nl: number): boolean => {
     if (nl < skipFrom || nl >= skipTo) {
       const skip = nl < lastClose ? LIST_SKIP : LIST_SKIP_LINE;
@@ -1436,7 +1436,10 @@ function flowItemSpans(text: string): Span[] {
       direct = true;
     } else if (c === "]") {
       // A bracket inside quoted text or a comment does not close a list opened outside it.
-      if (stack.length > (limit >= 0 ? base : comment && !(oneLine && comment === "line") ? commentBase : 0)) stack.pop();
+      const closes = limit < 0 && comment === "line" && i > endless;
+      if (stack.length > (limit >= 0 ? base : comment && !closes ? commentBase : 0)) stack.pop();
+      // It closed a list from outside the comment, so the comment is over as well.
+      if (closes && stack.length < commentBase) comment = "";
       direct = false;
     } else if ("{}(),".includes(c)) {
       direct = c === ",";
@@ -1483,9 +1486,9 @@ function flowItemSpans(text: string): Span[] {
 }
 
 /** What either list reader reports, in order and without overlaps. */
-function listSpans(lines: string): Span[] {
+function listSpans(lines: string, flattened = false): Span[] {
   let end = 0;
-  return [...blockItemSpans(lines), ...flowItemSpans(lines)]
+  return [...blockItemSpans(lines), ...flowItemSpans(lines, flattened)]
     .sort((a, b) => a[0] - b[0])
     .filter(([from, to]) => from >= end && (end = to) > 0);
 }
@@ -1554,7 +1557,7 @@ function redactFinishedLists(done: RedactResult & { broken?: string | undefined 
   const st: State = { count: 0 };
   let text = done.broken === undefined ? done.text : hideSpans(done.text, carriedSpans(done.broken, done.text), st);
   // `redactKeepBreaks` reads every line break as one, as its flattening does; the replacement is as long.
-  text = hideSpans(text, listSpans(entry === redact ? text : normalizeBreaks(text)), st);
+  text = hideSpans(text, listSpans(entry === redact ? text : normalizeBreaks(text), entry !== redact), st);
   if (text === done.text) return { text, count: done.count };
   const again = entry(text, opts);
   return { text: again.text, count: done.count + st.count + again.count };
