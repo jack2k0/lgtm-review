@@ -19,7 +19,8 @@ Accepted: a list head that matches only after flattening (a blank line before `[
 ## Acceptance
 
 - The new rows fail on the old code; no existing expectation changes; `pnpm check` passes.
-- Fuzz: no value that `a5350c4` or `81758b7` hides becomes visible.
+- Fuzz: no value that `a5350c4` (before `redact-short-list`) hides becomes visible.
+- Against `81758b7` some generated inputs show a value again: a list head written inside a line comment of another list. There `81758b7` hid it only because the bracket had wrongly closed the outer list. The commit before `325e578` gives the same result as this change.
 
 ```gate
 allow: ^packages/core/src/redact(\.test)?\.ts$
