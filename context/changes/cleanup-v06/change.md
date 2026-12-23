@@ -1,7 +1,7 @@
 ---
 change_id: cleanup-v06
 title: Move osUsernames out of export.ts and share the whitespace collapse
-status: planned
+status: implemented
 created: 2026-12-23
 updated: 2026-12-23
 archived_at: null

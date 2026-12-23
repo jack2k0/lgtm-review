@@ -1,4 +1,4 @@
-import { cutForDisplay, stripAnsi } from "./redact.js";
+import { collapseWs, cutForDisplay, stripAnsi } from "./redact.js";
 import type {
   FileDiff,
   ImportMapResponse,
@@ -32,9 +32,8 @@ function basename(path: string): string {
   return i === -1 ? path : path.slice(i + 1);
 }
 
-function oneLine(s: string, max: number): string {
-  const t = s.replace(/\s+/g, " ").trim();
-  return cutForDisplay(t, max, "", Infinity);
+function collapseAndCut(s: string, max: number): string {
+  return cutForDisplay(collapseWs(s), max, "", Infinity);
 }
 
 function countDiffLines(diff: FileDiff | null): { added: number; removed: number } {
@@ -158,7 +157,7 @@ export function buildBeats(input: BuildBeatsInput): BuildBeatsResult {
           kind: beatKind,
           fix: isFix,
           step: step.n,
-          text: oneLine(text, 160),
+          text: collapseAndCut(text, 160),
           path,
           focus: { nodes: focusNodes, edges: focusEdges },
         })) {
@@ -179,7 +178,7 @@ export function buildBeats(input: BuildBeatsInput): BuildBeatsResult {
             kind: "import-added",
             fix: isFix,
             step: step.n,
-            text: oneLine(importText, 160),
+            text: collapseAndCut(importText, 160),
             path: e.from,
             focus: { nodes: importFocusNodes, edges: importFocusEdges },
           })) {
@@ -217,7 +216,7 @@ export function buildBeats(input: BuildBeatsInput): BuildBeatsResult {
           kind: beatKind,
           fix: true,
           step: step.n,
-          text: oneLine(text, 160),
+          text: collapseAndCut(text, 160),
           path,
           focus: { nodes: focusNodes, edges: focusEdges },
         })) {
@@ -228,7 +227,7 @@ export function buildBeats(input: BuildBeatsInput): BuildBeatsResult {
 
     // Process check if present in this step
     if (step.check) {
-      const cmd = oneLine(step.check.command, 80);
+      const cmd = collapseAndCut(step.check.command, 80);
       let beatKind: PlayBeatKind;
       let outcome: string;
       let detail: string | undefined;
@@ -240,7 +239,7 @@ export function buildBeats(input: BuildBeatsInput): BuildBeatsResult {
         beatKind = "check-failed";
         outcome = "failed";
         if (step.check.excerpt) {
-          detail = oneLine(stripAnsi(step.check.excerpt), 200);
+          detail = collapseAndCut(stripAnsi(step.check.excerpt), 200);
         }
       } else {
         beatKind = "check-unknown";
@@ -253,7 +252,7 @@ export function buildBeats(input: BuildBeatsInput): BuildBeatsResult {
         kind: beatKind,
         fix: isFix,
         step: step.n,
-        text: oneLine(text, 160),
+        text: collapseAndCut(text, 160),
         ...(detail !== undefined ? { detail } : {}),
         focus: { nodes: changedNodes, edges: [] },
       })) {

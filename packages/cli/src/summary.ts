@@ -2,8 +2,7 @@ import { inheritedInfo, inheritedOthers } from "./format.js";
 import { cutForDisplay, dropControlsKeepEscapes, needsAttention, redact as coreRedact, redactThenFlat } from "@lgtm/core";
 import type { Hint, PromptAnalysis, RedactOptions, Recommendation, SessionAnalysis, Status } from "@lgtm/core";
 import { stripDroppedControls } from "./export-html.js";
-import { osUsernames } from "./export.js";
-import { repoDirOpts } from "./paths.js";
+import { osUsernames, repoDirOpts } from "./paths.js";
 
 export interface SummaryOptions {
   /** Show (redacted, shortened) prompt titles; false prints "Prompt N" instead. */

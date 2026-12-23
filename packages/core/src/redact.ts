@@ -2655,7 +2655,8 @@ const HAS_BREAK = /[\r\n\v\f\u0085\u2028\u2029]/;
 const EXOTIC_BREAKS = /[\v\f\u0085\u2028\u2029]/g;
 const normalizeBreaks = (s: string): string => s.replace(EXOTIC_BREAKS, "\n");
 
-function collapseWs(s: string): string {
+/** Every whitespace run becomes one space, ends trimmed. It does not redact. */
+export function collapseWs(s: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 

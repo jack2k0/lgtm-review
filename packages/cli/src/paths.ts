@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /**
@@ -27,6 +28,21 @@ export function isInside(child: string, parent: string): boolean {
   // On POSIX, a colon in a component of an absolute path is an ordinary filename character.
   const drive = /^[A-Za-z]:/.test(process.platform === "win32" ? rel : child);
   return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || drive);
+}
+
+/** OS user names whose occurrences are replaced in free text: `os.userInfo()` plus `USER`, `USERNAME`, `LOGNAME`. */
+export function osUsernames(env: NodeJS.ProcessEnv = process.env): string[] {
+  const names: string[] = [];
+  try {
+    names.push(userInfo().username);
+  } catch {
+    // no passwd entry for this uid
+  }
+  for (const k of ["USER", "USERNAME", "LOGNAME"]) {
+    const v = env[k];
+    if (v) names.push(v);
+  }
+  return [...new Set(names)];
 }
 
 const physicalCache = new Map<string, readonly string[]>();

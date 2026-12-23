@@ -12,12 +12,12 @@ import {
 } from "@lgtm/core/node";
 import { markInherited } from "@lgtm/core";
 import type { Analysis } from "@lgtm/core";
-import { osUsernames, runExport } from "./export.js";
+import { runExport } from "./export.js";
 import { formatText, redactAnalysis, sortSessions } from "./format.js";
 import { formatSummary } from "./summary.js";
 import { createTitler, defaultTitleCacheDir, parseLlmUrl, resolveTitleCacheDir, type TitlerOptions } from "./llm.js";
 import { createLauncher, openBrowser, type Launcher } from "./open.js";
-import { isInside, realResolve, repoDirOpts } from "./paths.js";
+import { isInside, osUsernames, realResolve, repoDirOpts } from "./paths.js";
 import { startServer } from "./server.js";
 import { analyzeSessions } from "./sessions.js";
 

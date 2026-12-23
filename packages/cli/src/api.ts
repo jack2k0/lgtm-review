@@ -7,8 +7,7 @@ import { discoverRootSessions, gitCrosscheck, loadRepoScripts, projectDirFor, su
 import { buildBeats, condenseForTitle, inheritedSource, markInherited, needsAttention, ownershipRanks } from "@lgtm/core";
 import type { Analyzer, GitCrosscheckResponse, ImportMapResponse, PlayResponse, PromptDetail, RedactOptions, SessionAnalysis, SessionSummary, Status } from "@lgtm/core";
 import { planImportMap, toRepoRelative } from "./map.js";
-import { osUsernames } from "./export.js";
-import { repoDirOpts } from "./paths.js";
+import { osUsernames, repoDirOpts } from "./paths.js";
 import { sortSessions } from "./format.js";
 import { debugSessionReadFailure, readSession, readSessionDetail } from "./sessions.js";
 import { etagFor, ifNoneMatch, sendJson, sendNotModified, type ApiHandler } from "./http.js";
