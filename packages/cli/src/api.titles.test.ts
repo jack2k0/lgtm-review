@@ -19,7 +19,8 @@ import {
 } from "@lgtm/core";
 import type { SessionsResponse } from "@lgtm/core";
 import { analyzeFile, loadRepoScripts, projectDirFor } from "@lgtm/core/node";
-import { osUsernames, runExport } from "./export.js";
+import { runExport } from "./export.js";
+import { osUsernames } from "./paths.js";
 import { createTitler, parseLlmUrl } from "./llm.js";
 import { startServer, type RunningServer } from "./server.js";
 import { formatSummary } from "./summary.js";

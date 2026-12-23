@@ -1,7 +1,6 @@
-import { cutForDisplay, dropControlsKeepEscapes, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
+import { collapseWs, cutForDisplay, dropControlsKeepEscapes, inheritedSource, redactKeepBreaks, redactThenFlat } from "@lgtm/core";
 import type { Analysis, FileChange, PromptAnalysis, RedactOptions, SessionAnalysis, Status } from "@lgtm/core";
-import { osUsernames } from "./export.js";
-import { repoDirOpts } from "./paths.js";
+import { osUsernames, repoDirOpts } from "./paths.js";
 import { stripDroppedControls } from "./export-html.js";
 
 export interface FormatOptions {
@@ -18,11 +17,6 @@ const CODES: Record<Status, string> = { checked: "32", unchecked: "33", failing:
 
 function paint(opts: FormatOptions, code: string, text: string): string {
   return opts.color ? `\u001b[${code}m${text}\u001b[0m` : text;
-}
-
-function oneLine(s: string, max: number): string {
-  const t = s.replace(/\s+/g, " ").trim();
-  return cutForDisplay(t, max);
 }
 
 function fileLine(f: FileChange, red: (s: string) => string = (s) => s): string {
@@ -130,12 +124,12 @@ export function formatText(sessions: SessionAnalysis[], opts: FormatOptions): st
       .join(", ");
     const archived = (s.archived ? " (archived)" : "") + (s.worktree !== undefined && s.worktree !== "." ? ` [worktree ${s.worktree}]` : "");
     out.push(
-      `${paint(opts, "1", clean(s.sessionId).slice(0, 8))}  ${oneLine(redFlat(s.title), 60)}  [${red(s.branch)}]  ${red(s.startedAt ?? "unknown start")}${red(archived)}`,
+      `${paint(opts, "1", clean(s.sessionId).slice(0, 8))}  ${cutForDisplay(collapseWs(redFlat(s.title)), 60)}  [${red(s.branch)}]  ${red(s.startedAt ?? "unknown start")}${red(archived)}`,
     );
     out.push(`  ${own.length} prompt(s)${counts ? `: ${counts}` : ""}${inh ? ` (+${inh.count} inherited from ${clean(inh.from).slice(0, 8)}${inheritedOthers(inh)})` : ""}`);
     for (const p of s.prompts) {
       const mark = p.inheritedFrom === undefined ? "" : ` (inherited from ${clean(p.inheritedFrom).slice(0, 8)})`;
-      out.push(`  ${p.index + 1}. ${paint(opts, CODES[p.status], p.status.padEnd(10))} ${oneLine(redFlat(p.text), 200)}${mark}`);
+      out.push(`  ${p.index + 1}. ${paint(opts, CODES[p.status], p.status.padEnd(10))} ${cutForDisplay(collapseWs(redFlat(p.text)), 200)}${mark}`);
       out.push(`       ${red(p.reason)}`);
       for (const f of p.files) out.push(`       ${fileLine(f, red)}`);
     }
