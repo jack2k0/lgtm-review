@@ -501,7 +501,6 @@ async function main(): Promise<number> {
       console.error(`lgtm-review: directory does not exist: ${dir}`);
       if (values.list || values.json) {
         printEmptySessions(dir, values.json === true, values.raw === true);
-        return 0;
       }
       if (values.summary || values.export !== undefined) {
         console.error(`lgtm-review: no Claude Code sessions found for ${dir}`);
