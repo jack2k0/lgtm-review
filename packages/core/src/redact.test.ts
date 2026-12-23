@@ -2530,3 +2530,23 @@ describe("short lists: spans are carried into flattened text by position (redact
     expect(entry(once.text)).toEqual({ text: once.text, count: 0 });
   });
 });
+
+describe("a bracket in a line comment closes a list only in flattened text (redact-flat-comment)", () => {
+  const fns = { redact, redactThenFlat, redactKeepBreaks };
+  const everywhere: [string, string][] = [
+    [String.raw`passwords: [\n  "a1b2", // x] y\n  "swordfish"\n]\nmode: node18`, String.raw`passwords: [\n  "[redacted:secret]", // x] y\n  "[redacted:secret]"\n]\nmode: node18`],
+    [String.raw`{"content": "passwords: [\n  // note ]\n  \"hunter2\"\n]"}`, String.raw`{"content": "passwords: [\n  // note ]\n  \"[redacted:secret]\"\n]"}`],
+    ['passwords: [ [ "a1b2" // note ], /* ] */ "hunter2" ]', 'passwords: [ [ "[redacted:secret]" // note ], /* ] */ "[redacted:secret]" ]'],
+  ];
+  for (const fn of ["redact", "redactThenFlat", "redactKeepBreaks"] as const) {
+    test.each(everywhere)(`${fn}: %s`, (input, expected) => {
+      const text = fn === "redactThenFlat" ? expected.replace(/ +/g, " ") : expected;
+      expect(fns[fn](input).text).toBe(text);
+      expect(fns[fn](text)).toEqual({ text, count: 0 });
+    });
+  }
+
+  test("redact does not flatten, so the comment runs to the end of the line", () => {
+    expect(redact("passwords: [ # prod] hunter2").text).toBe("passwords: [ # prod] [redacted:secret]");
+  });
+});
