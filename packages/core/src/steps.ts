@@ -68,7 +68,7 @@ export interface ActionRec {
   analysed?: boolean;
 }
 
-/** Multi-line input is redacted before the cut; single-line input is only collapsed and cut, and the output redacts it. */
+/** Multi-line input is redacted before the cut; single-line input is only collapsed and cut, so an output that must hide secrets redacts it itself. */
 export function oneLine(s: string, max: number): string {
   return cutForDisplay(flatRedacted(s), max, "", Infinity);
 }

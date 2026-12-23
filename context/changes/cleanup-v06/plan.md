@@ -11,7 +11,7 @@ One phase on `change/cleanup-v06` in `../lgtm-review-cleanup-v06`, base `14019a3
 
 1. Move `osUsernames` unchanged, with its comment, to `packages/cli/src/paths.ts`, next to `repoDirOpts`. That file is already High tier, so later changes to the helper keep two reviewers. Update the imports in `format.ts`, `summary.ts`, `api.ts`, `cli.ts`, `export.ts`, and the import line (only that line) in `api.titles.test.ts`. No re-export from `export.ts`; drop its unused `userInfo` import.
 2. Export `collapseWs` from `redact.ts` and `packages/core/src/index.ts`, with a comment: it does not redact.
-3. `play.ts`: rename the local `oneLine` to `collapseAndCut`, body `cutForDisplay(collapseWs(s), max, "", Infinity)`. `format.ts`: delete `oneLine`; its two callers use `cutForDisplay(collapseWs(…), n)`. `steps.ts` `oneLine` stays, with a comment: multi-line input is redacted before the cut; single-line input is only collapsed and cut, and the output redacts it.
+3. `play.ts`: rename the local `oneLine` to `collapseAndCut`, body `cutForDisplay(collapseWs(s), max, "", Infinity)`. `format.ts`: delete `oneLine`; its two callers use `cutForDisplay(collapseWs(…), n)`. `steps.ts` `oneLine` stays, with a comment: multi-line input is redacted before the cut; single-line input is only collapsed and cut, so an output that must hide secrets redacts it itself (the local API and `--raw` do not).
 
 ## Must stay true
 
